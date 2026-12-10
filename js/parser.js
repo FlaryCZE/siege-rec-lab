@@ -475,10 +475,18 @@ export function normalizeRound({ matchKey, roundKey, roundInfo, identity, tables
   };
 }
 
-// Collect files recursively from DataTransferItems (folder drag-and-drop)
+// Collect files recursively from DataTransferItems (supports dragging multiple folders at once)
 export async function collectDroppedFiles(dataTransfer) {
   const files = [];
-  const items = Array.from(dataTransfer.items || []);
+  const items = Array.from(dataTransfer?.items || []);
+  // MUST grab all entries & fallback files synchronously before the first await;
+  // browsers clear DataTransfer once the drop event tick yields.
+  const entries = [];
+  for (const item of items) {
+    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+    if (entry) entries.push(entry);
+  }
+  const fallbackFiles = Array.from(dataTransfer?.files || []);
 
   const walkEntry = async (entry, pathPrefix) => {
     if (!entry) return;
@@ -500,16 +508,16 @@ export async function collectDroppedFiles(dataTransfer) {
     }
   };
 
-  let usedEntries = false;
-  for (const item of items) {
-    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
-    if (entry) {
-      usedEntries = true;
-      await walkEntry(entry, '');
+  if (entries.length > 0) {
+    for (const entry of entries) {
+      try {
+        await walkEntry(entry, '');
+      } catch (err) {
+        console.warn('Could not traverse dropped entry:', entry?.name, err);
+      }
     }
-  }
-  if (!usedEntries) {
-    for (const f of Array.from(dataTransfer.files || [])) {
+  } else {
+    for (const f of fallbackFiles) {
       Object.defineProperty(f, '_relPath', { value: f.webkitRelativePath || f.name, configurable: true });
       files.push(f);
     }

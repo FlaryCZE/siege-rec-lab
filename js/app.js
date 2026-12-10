@@ -1,19 +1,19 @@
 // app.js — Main state controller: Match Log, Player Profiles (Flary.RJCT pre-pinned),
 // bulk multi-folder import with additive merging & progress bar, IndexedDB persistence, and tab routing.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js';
-import { RecExportWasmBridge } from './wasm-bridge.js';
-import { createDemoDataset } from './sample-data.js';
-import { computeAnalytics } from './analytics.js';
-import { loadTrackedProfiles, saveTrackedProfiles, loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB } from './storage.js';
-import { renderMatchLogView } from './render-matchlog.js';
-import { renderProfilesView } from './render-profiles.js';
-import { renderOverview } from './render-overview.js';
-import { renderHeatmapView } from './render-heatmap.js';
-import { renderReplayView, stopReplayLoop } from './render-replay.js';
-import { renderWeaponsView } from './render-weapons.js';
-import { renderPacingView } from './render-pacing.js';
-import { renderIntelView } from './render-intel.js';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=3';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=3';
+import { createDemoDataset } from './sample-data.js?v=3';
+import { computeAnalytics } from './analytics.js?v=3';
+import { loadTrackedProfiles, saveTrackedProfiles, loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB } from './storage.js?v=3';
+import { renderMatchLogView } from './render-matchlog.js?v=3';
+import { renderProfilesView } from './render-profiles.js?v=3';
+import { renderOverview } from './render-overview.js?v=3';
+import { renderHeatmapView } from './render-heatmap.js?v=3';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=3';
+import { renderWeaponsView } from './render-weapons.js?v=3';
+import { renderPacingView } from './render-pacing.js?v=3';
+import { renderIntelView } from './render-intel.js?v=3';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -474,85 +474,117 @@ async function initUI() {
     });
   });
 
-  document.getElementById('btn-privacy').addEventListener('click', () => {
+  document.getElementById('btn-privacy')?.addEventListener('click', () => {
     state.anonymize = !state.anonymize;
     syncSelectors();
     renderActiveView();
   });
 
-  document.getElementById('btn-export-csv').addEventListener('click', exportScoreboardCSV);
-  document.getElementById('btn-clear-matches').addEventListener('click', clearAllMatches);
-  document.getElementById('btn-banner-clear').addEventListener('click', clearAllMatches);
-  document.getElementById('btn-modal-clear').addEventListener('click', async () => {
+  document.getElementById('btn-export-csv')?.addEventListener('click', exportScoreboardCSV);
+  document.getElementById('btn-clear-matches')?.addEventListener('click', clearAllMatches);
+  document.getElementById('btn-banner-clear')?.addEventListener('click', clearAllMatches);
+  document.getElementById('btn-modal-clear')?.addEventListener('click', async () => {
     await clearAllMatches();
     closeModal();
   });
 
-  document.getElementById('btn-open-import').addEventListener('click', openModal);
-  document.getElementById('btn-close-modal').addEventListener('click', closeModal);
-  document.getElementById('btn-cancel-import').addEventListener('click', () => {
+  document.getElementById('btn-open-import')?.addEventListener('click', openModal);
+  document.getElementById('btn-close-modal')?.addEventListener('click', closeModal);
+  document.getElementById('btn-cancel-import')?.addEventListener('click', () => {
     state.importCancelRequested = true;
   });
-  document.getElementById('import-modal').addEventListener('click', (e) => {
+  document.getElementById('import-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'import-modal') closeModal();
   });
-  document.getElementById('btn-load-demo').addEventListener('click', async () => {
+  document.getElementById('btn-load-demo')?.addEventListener('click', async () => {
     await setDataset(createDemoDataset(), true, false);
     closeModal();
   });
 
-  // File & folder pickers
+  // File & folder pickers (clone FileList BEFORE clearing input.value!)
   const inputRec = document.getElementById('input-rec-files');
   const inputFolder = document.getElementById('input-export-folder');
   const inputLoose = document.getElementById('input-loose-files');
 
-  document.getElementById('pick-rec-btn').addEventListener('click', (e) => { e.stopPropagation(); inputRec.click(); });
-  document.getElementById('pick-folder-btn').addEventListener('click', (e) => { e.stopPropagation(); inputFolder.click(); });
-  document.getElementById('pick-loose-btn').addEventListener('click', (e) => { e.stopPropagation(); inputLoose.click(); });
+  document.getElementById('pick-rec-btn')?.addEventListener('click', (e) => { e.stopPropagation(); inputRec?.click(); });
+  document.getElementById('pick-folder-btn')?.addEventListener('click', (e) => { e.stopPropagation(); inputFolder?.click(); });
+  document.getElementById('pick-loose-btn')?.addEventListener('click', (e) => { e.stopPropagation(); inputLoose?.click(); });
 
   for (const inp of [inputRec, inputFolder, inputLoose]) {
+    if (!inp) continue;
     inp.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files.length) handleIncomingFiles(e.target.files);
+      const picked = Array.from(e.target.files || []);
       e.target.value = '';
+      if (picked.length) handleIncomingFiles(picked);
     });
   }
 
-  // Modal dropzone
+  // Modal dropzone (clicking background opens folder picker; dropping supports multiple folders!)
   const dz = document.getElementById('modal-dropzone');
-  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
-  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
-  dz.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    dz.classList.remove('dragover');
-    const files = await collectDroppedFiles(e.dataTransfer);
-    if (files.length) handleIncomingFiles(files);
-  });
+  const overlay = document.getElementById('global-drag-overlay');
+  let dragDepth = 0;
+
+  if (dz) {
+    dz.addEventListener('click', (e) => {
+      if (e.target.closest('button') || e.target.closest('input')) return;
+      inputFolder?.click();
+    });
+    dz.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    });
+    dz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      dz.classList.add('dragover');
+    });
+    dz.addEventListener('dragleave', (e) => {
+      if (!dz.contains(e.relatedTarget)) dz.classList.remove('dragover');
+    });
+    dz.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepth = 0;
+      overlay?.classList.remove('active');
+      dz.classList.remove('dragover');
+      const files = await collectDroppedFiles(e.dataTransfer);
+      if (files.length) handleIncomingFiles(files);
+    });
+  }
 
   // Full-window drag and drop (supports dragging multiple Match folders at once!)
-  let dragDepth = 0;
-  const overlay = document.getElementById('global-drag-overlay');
+  const hasFilesDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  const isModalOpen = () => document.getElementById('import-modal')?.classList.contains('open');
+
   window.addEventListener('dragenter', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) {
+    if (hasFilesDrag(e)) {
       dragDepth++;
-      overlay.classList.add('active');
+      if (!isModalOpen()) overlay?.classList.add('active');
     }
   });
-  window.addEventListener('dragover', (e) => { e.preventDefault(); });
+  window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
   window.addEventListener('dragleave', () => {
     dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) overlay.classList.remove('active');
+    if (dragDepth === 0) overlay?.classList.remove('active');
   });
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     dragDepth = 0;
-    overlay.classList.remove('active');
+    overlay?.classList.remove('active');
     if (e.target.closest('#modal-dropzone')) return;
     const files = await collectDroppedFiles(e.dataTransfer);
     if (files.length) handleIncomingFiles(files);
   });
 
-  // Keyboard shortcuts for replay (Space = Play/Pause)
+  // Keyboard shortcuts: Escape closes modal, Space toggles 2D Replay
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isModalOpen()) {
+      closeModal();
+      return;
+    }
     if (state.activeTab === 'replay' && e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       e.preventDefault();
       document.getElementById('rp-play')?.click();

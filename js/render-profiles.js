@@ -1,7 +1,7 @@
 // render-profiles.js — Dedicated Player Profiles view for tracking exact players (e.g., Flary.RJCT)
 // across matches with ATK/DEF splits, match trend SVG, signature weapons/operators, maps, and Combat DNA.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=3';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

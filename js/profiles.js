@@ -1,7 +1,7 @@
 // profiles.js — Dedicated Player Profile analytics engine for tracking exact players
 // (e.g. Flary.RJCT) across matches, maps, ATK/DEF splits, signature weapons & operators, and trends.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D } from './analytics.js';
+import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D } from './analytics.js?v=3';
 
 // Resolve which canonical player label(s) in each match correspond to a target profile query
 // (matches exact case-insensitive name, account_id, P# label, or unambiguous partial handle).

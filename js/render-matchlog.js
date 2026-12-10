@@ -1,8 +1,8 @@
 // render-matchlog.js — Proper Match Log with multi-folder onboarding dropzone,
 // W/L perspective tracking, search/filters, round pip strip, and expandable full match box scores.
 
-import { computeAnalytics } from './analytics.js';
-import { resolvePlayerInMatch } from './profiles.js';
+import { computeAnalytics } from './analytics.js?v=3';
+import { resolvePlayerInMatch } from './profiles.js?v=3';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

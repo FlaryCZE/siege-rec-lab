@@ -1,8 +1,8 @@
 // render-profiles.js — Multi-alias Player Profiles (Flary.RJCT, UncleRemix + TotallyNotRemix),
 // Season-by-Season Breakdown, Manual Ranked 2.0 RP & Rank Progression, ATK/DEF Splits, and Combat DNA.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=7';
-import { allProfileHandles, rpToRank } from './storage.js?v=7';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=8';
+import { allProfileHandles, rpToRank } from './storage.js?v=8';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -175,14 +175,32 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
                     </div>
                   ` : ''}
 
+                  ${Array.isArray(data.recentMatches) && data.recentMatches.length > 0 ? `
+                    <div class="rp-snap-strip">
+                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Recent Ranked:</span>
+                      ${data.recentMatches.slice(0, 5).map((rm) => {
+                        const mapClean = String(rm.map || '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+                        const scoreTxt = Array.isArray(rm.scores) ? `${rm.scores[0]}-${rm.scores[1]}` : '';
+                        const dTxt = rm.rpDelta !== null && rm.rpDelta !== undefined
+                          ? `<span style="color:${rm.rpDelta > 0 ? 'var(--good)' : rm.rpDelta < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${rm.rpDelta > 0 ? '+' : ''}${rm.rpDelta}</span>`
+                          : '';
+                        const resCol = rm.outcome === 'win' ? 'var(--good)' : rm.outcome === 'loss' ? 'var(--bad)' : 'var(--text-secondary)';
+                        return `<span class="rp-snap-chip mono" title="${esc(formatShortTime(rm.startedAt))} · ${rm.kills}K/${rm.deaths}D">${esc(mapClean)} <span style="color:${resCol}">${esc(scoreTxt)}</span> ${dTxt}</span>`;
+                      }).join('')}
+                    </div>
+                  ` : ''}
+
                   ${data.updateQueued ? `
                     <div class="mono" style="font-size:11px;color:var(--atk)">
-                      ↻ Background Ubisoft refresh queued on stats.cc — click <strong>Refresh Live Rank</strong> again in ~10s to pull latest matches.
+                      ↻ Background Ubisoft refresh queued on <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a> — click <strong>Refresh Live Rank</strong> again in ~10s to pull latest matches.
                     </div>
                   ` : ''}
                 </div>
               `;
             }).join('')}
+          </div>
+          <div style="margin-top:8px;font-size:11px;color:var(--text-muted);text-align:right">
+            Live Ranked stats &amp; match RP powered by <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>
           </div>
         `}
       </div>

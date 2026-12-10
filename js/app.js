@@ -1,31 +1,31 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=7';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=7';
-import { createDemoDataset } from './sample-data.js?v=7';
-import { computeAnalytics } from './analytics.js?v=7';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=8';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=8';
+import { createDemoDataset } from './sample-data.js?v=8';
+import { computeAnalytics } from './analytics.js?v=8';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
   loadRpStore, saveRpStore, mergeRpStores, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=7';
+} from './storage.js?v=8';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
-  syncLiveRanks, downloadBackupJSON, parseBackupJSON,
-} from './cloud.js?v=7';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=7';
-import { renderMatchLogView } from './render-matchlog.js?v=7';
-import { renderProfilesView } from './render-profiles.js?v=7';
-import { renderOverview } from './render-overview.js?v=7';
-import { renderHeatmapView } from './render-heatmap.js?v=7';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=7';
-import { renderWeaponsView } from './render-weapons.js?v=7';
-import { renderPacingView } from './render-pacing.js?v=7';
-import { renderIntelView } from './render-intel.js?v=7';
+  syncLiveRanks, downloadBackupJSON, parseBackupJSON, autoMatchStatsCcRp,
+} from './cloud.js?v=8';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=8';
+import { renderMatchLogView } from './render-matchlog.js?v=8';
+import { renderProfilesView } from './render-profiles.js?v=8';
+import { renderOverview } from './render-overview.js?v=8';
+import { renderHeatmapView } from './render-heatmap.js?v=8';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=8';
+import { renderWeaponsView } from './render-weapons.js?v=8';
+import { renderPacingView } from './render-pacing.js?v=8';
+import { renderIntelView } from './render-intel.js?v=8';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -303,16 +303,19 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
       const baseDs = state.isDemo ? emptyDataset() : state.dataset;
       const merged = mergeDatasets(baseDs, remoteDs);
       await setDataset(merged.dataset, false, true);
+      if (applyAutoMatchedRp() > 0) renderActiveView();
       if (!silent) {
         logFn?.(`Pulled ${remote.fetchedMatches} new match(es) from website cloud (${merged.addedRounds} round(s) merged · ${remote.matchCount} total on website).`);
       }
     } else if (!silent) {
+      applyAutoMatchedRp();
       logFn?.(remote.matchCount > 0
         ? `Already up to date (${remote.matchCount} match(es) on website cloud).`
         : 'Connected to website cloud (0 matches stored on server yet).');
       syncSelectors();
       renderActiveView();
     } else {
+      applyAutoMatchedRp();
       syncSelectors();
       renderActiveView();
     }
@@ -326,6 +329,21 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
     updateCloudUI();
     syncSelectors();
   }
+}
+
+function applyAutoMatchedRp() {
+  if (state.isDemo) return 0;
+  const { matchedCount, rpStore } = autoMatchStatsCcRp({
+    dataset: state.dataset,
+    trackedProfiles: state.trackedProfiles,
+    liveRanks: state.liveRanks,
+    rpStore: state.rpStore,
+  });
+  if (matchedCount > 0) {
+    state.rpStore = saveRpStore(rpStore);
+    scheduleCloudMetaSync();
+  }
+  return matchedCount;
 }
 
 async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog } = {}) {
@@ -354,8 +372,9 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
     state.liveRanks = saveLiveRanks(nextMap);
     state.cloudConnected = true;
     state.cloudHasUbisoft = true;
+    const matchedRp = applyAutoMatchedRp();
     const queuedCount = (res.ranks || []).filter((r) => r.updateQueued).length;
-    logFn?.(`Synced live Ranked data for ${(res.ranks || []).length} account(s)${res.provider ? ` via ${res.provider}` : ''}.${queuedCount ? ' Background Ubisoft refresh queued on stats.cc — click Refresh again in ~10s for newest matches.' : ''}`);
+    logFn?.(`Synced live Ranked data for ${(res.ranks || []).length} account(s)${res.provider ? ` via ${res.provider}` : ''}${matchedRp ? ` · auto-matched ±RP on ${matchedRp} replay(s)` : ''}.${queuedCount ? ' Background Ubisoft refresh queued on stats.cc — click Refresh again in ~10s for newest matches.' : ''}`);
     if (res.warning) logFn?.(`Note: ${res.warning}`);
   } catch (err) {
     logFn?.(`Live rank sync failed: ${err.message || err}`);

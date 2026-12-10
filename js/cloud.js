@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { dehydrateRound, hydrateRound } from './storage.js?v=7';
+import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=8';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=7', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=8', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -201,3 +201,78 @@ export function parseBackupJSON(text) {
     liveRanks: parsed.liveRanks && typeof parsed.liveRanks === 'object' ? parsed.liveRanks : null,
   };
 }
+
+// ---- Auto-match imported .rec replays against stats.cc recent Ranked matches to auto-fill ±RP ----
+function normMapName(s) {
+  return String(s || '').toLowerCase().replace(/y\d+$/i, '').replace(/[^a-z0-9]/g, '');
+}
+
+function scoresCompatible(recScore, ccScores) {
+  if (!recScore || !Array.isArray(ccScores) || ccScores.length < 2) return true;
+  const a = [Number(recScore.team0 || 0), Number(recScore.team1 || 0)].sort((x, y) => x - y);
+  const b = [Number(ccScores[0] || 0), Number(ccScores[1] || 0)].sort((x, y) => x - y);
+  return Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1;
+}
+
+export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStore }) {
+  const matches = dataset?.matches || [];
+  if (!matches.length || !trackedProfiles?.length || !liveRanks) return { matchedCount: 0, rpStore };
+
+  const nextStore = {
+    matchRp: { ...(rpStore?.matchRp || {}) },
+    seasonStartRp: { ...(rpStore?.seasonStartRp || {}) },
+  };
+  let matchedCount = 0;
+
+  for (const prof of trackedProfiles) {
+    const handles = allProfileHandles(prof);
+    const ccPool = [];
+    for (const h of handles) {
+      const lr = liveRanks[h.toLowerCase()];
+      if (lr && Array.isArray(lr.recentMatches)) {
+        for (const m of lr.recentMatches) ccPool.push(m);
+      }
+    }
+    if (!ccPool.length) continue;
+
+    const profKey = prof.name.toLowerCase();
+    const usedCcIds = new Set();
+
+    for (const recMatch of matches) {
+      const storeKey = `${profKey}::${recMatch.key}`;
+      if (typeof nextStore.matchRp[storeKey] === 'number' && Number.isFinite(nextStore.matchRp[storeKey])) {
+        continue; // Never overwrite an already-logged or manually-entered RP delta
+      }
+      const recMap = normMapName(recMatch.map);
+      if (!recMap) continue;
+      const recTs = Number(recMatch.timestamp || 0);
+
+      let best = null;
+      let bestDiff = Infinity;
+      for (const cm of ccPool) {
+        if (!cm || usedCcIds.has(cm.id)) continue;
+        if (cm.rpDelta === null || cm.rpDelta === undefined) continue;
+        if (cm.sessionMatches > 1) continue; // Multi-match aggregated session delta isn't a single match's RP
+        if (normMapName(cm.map) !== recMap) continue;
+        if (!scoresCompatible(recMatch.finalScore, cm.scores)) continue;
+        const ccTs = Date.parse(cm.startedAt || cm.endedAt || '');
+        if (!Number.isFinite(ccTs)) continue;
+        const diff = recTs > 0 ? Math.abs(recTs - ccTs) : 0;
+        // Allow up to 15 hours to accommodate local PC clock timezone vs UTC timestamps
+        if (diff <= 15 * 3600_000 && diff < bestDiff) {
+          best = cm;
+          bestDiff = diff;
+        }
+      }
+
+      if (best) {
+        usedCcIds.add(best.id);
+        nextStore.matchRp[storeKey] = Math.round(Number(best.rpDelta));
+        matchedCount++;
+      }
+    }
+  }
+
+  return { matchedCount, rpStore: nextStore };
+}
+

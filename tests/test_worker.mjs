@@ -293,11 +293,32 @@ globalThis.fetch = async (url, init = {}) => {
     updateCalls++;
     return new Response(null, { status: 204 });
   }
-  if (u.includes('/v2/profiles/uuid-flary/sessions')) {
+  if (u.includes('/v2/profiles/uuid-flary/matches')) {
     return new Response(JSON.stringify([
-      { created_at: '2026-12-10T14:00:00Z', rank_points: 3755, rank_points_delta: 41, wins: 1, losses: 0 },
-      { created_at: '2026-12-10T13:00:00Z', rank_points: 3714, rank_points_delta: -22, wins: 0, losses: 1 },
+      {
+        id: 'ubi-match-1',
+        map: 'consulate',
+        playlist: 'ranked',
+        started_at: '2026-12-07T22:13:00Z',
+        ended_at: '2026-12-07T22:48:00Z',
+        scores: [5, 4],
+        player_summary: { outcome: 'win', kills: 9, deaths: 5 },
+        ranked_session: { created_at: '2026-12-07T22:48:00Z', rank: 'v7-emerald-iii', rank_points: 3755, rank_points_delta: 41, wins: 1, losses: 0, abandons: 0 },
+      },
+      {
+        id: 'ubi-match-2',
+        map: 'oregon',
+        playlist: 'ranked',
+        started_at: '2026-12-07T21:10:00Z',
+        ended_at: '2026-12-07T21:40:00Z',
+        scores: [2, 4],
+        player_summary: { outcome: 'loss', kills: 4, deaths: 5 },
+        ranked_session: { created_at: '2026-12-07T21:40:00Z', rank: 'v7-emerald-iii', rank_points: 3714, rank_points_delta: -22, wins: 0, losses: 1, abandons: 0 },
+      },
     ]), { status: 200 });
+  }
+  if (u.includes('/v2/profiles/uuid-flary/sessions')) {
+    return new Response(JSON.stringify([]), { status: 200 });
   }
   throw new Error(`Unexpected stats.cc fetch: ${u}`);
 };
@@ -322,17 +343,36 @@ try {
   assert.equal(f.rankPoints, 3755);
   assert.equal(f.wins, 31);
   assert.equal(f.losses, 19);
-  assert.equal(f.lastDelta, 41, 'Expected +41 RP delta from stats.cc /sessions');
+  assert.equal(f.lastDelta, 41, 'Expected +41 RP delta from stats.cc /matches ranked_session');
+  assert.equal(f.recentMatches.length, 2, 'Expected 2 recent Ranked matches');
   assert.equal(f.updateQueued, true);
   assert.equal(f.seasonRanks.length, 2, 'Expected both Y11S4 and Y11S3 in seasonRanks');
   assert.equal(configCalls, 1);
   assert.equal(updateCalls, 1);
 
+  // Verify autoMatchStatsCcRp matches a ConsulateY10 .rec replay to ubi-match-1 (+41 RP) automatically!
+  const { autoMatchStatsCcRp } = await import('../js/cloud.js');
+  const autoRes = autoMatchStatsCcRp({
+    dataset: {
+      matches: [{
+        key: 'Match-2026-12-07_23-13-20-30896',
+        map: 'ConsulateY10',
+        timestamp: Date.parse('2026-12-07T23:13:20Z'),
+        finalScore: { team0: 4, team1: 5 },
+      }],
+    },
+    trackedProfiles: [{ name: 'Flary.RJCT', aliases: [] }],
+    liveRanks: { 'flary.rjct': f },
+    rpStore: { matchRp: {}, seasonStartRp: {} },
+  });
+  assert.equal(autoRes.matchedCount, 1, 'Expected autoMatchStatsCcRp to match ConsulateY10 replay');
+  assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_23-13-20-30896'], 41);
+
   // Second call reuses KV cached config AND KV cached profile UUID via single POST /v2/profiles/batch!
   await worker.fetch(new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay'), statsCcEnv);
   assert.equal(configCalls, 1, 'Expected stats.cc config cached in KV');
   assert.equal(batchCalls, 1, 'Expected second lookup to use 1-call POST /v2/profiles/batch');
-  console.log('✓ stats.cc v2 batch API, Y11S4 season priority, POST /update & /sessions RP deltas verified');
+  console.log('✓ stats.cc v2 batch API, Y11S4 season priority, POST /update, /matches RP & auto-matching verified');
 } finally {
   globalThis.fetch = origFetch;
 }

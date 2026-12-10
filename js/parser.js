@@ -777,14 +777,28 @@ export function mergeDatasets(existingDataset, incomingDataset) {
   return { dataset: merged, addedRounds, skippedDupes };
 }
 
+function isUuid(s) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
+}
+
 export function removeMatchFromDataset(dataset, matchKey) {
-  const remaining = (dataset?.rounds || []).filter((r) => r.matchKey !== matchKey);
+  const target = (dataset?.matches || []).find((m) => m.key === matchKey);
+  const dropKeys = new Set([matchKey, ...(target?.sourceMatchKeys || [])]);
+  const targetUuid = target && isUuid(target.matchId) ? target.matchId.toLowerCase() : null;
+  const remaining = (dataset?.rounds || []).filter((r) => {
+    if (dropKeys.has(r.matchKey) || (r.sourceMatchKey && dropKeys.has(r.sourceMatchKey))) return false;
+    if (targetUuid && String(r.matchId || r.identity?.match_id || '').toLowerCase() === targetUuid) return false;
+    return true;
+  });
   return organizeDataset(remaining);
 }
 
 function unifyIdentitiesAcrossMatches(rounds) {
-  const matchKeys = new Set(rounds.map((r) => r.matchKey));
-  if (matchKeys.size < 2) return;
+  for (const r of rounds) {
+    if (!r.sourceMatchKey) r.sourceMatchKey = r.matchKey;
+  }
+  const scopeKeys = new Set(rounds.map((r) => r.sourceMatchKey || r.matchKey));
+  if (scopeKeys.size < 2) return;
   if (!rounds.some((r) => r.identity && Array.isArray(r.identity.players) && r.identity.players.length)) return;
 
   const globalIdToLabel = new Map();
@@ -798,37 +812,56 @@ function unifyIdentitiesAcrossMatches(rounds) {
     return lb;
   };
 
-  // Reserve P1 for recorded_by if present
+  // Reserve P1 for recorded_by if present (prefer permanent profile_id over reconnect-ephemeral account_id)
   for (const r of rounds) {
     const rec = r.identity?.recorded_by;
     if (!rec) continue;
-    const recUid = rec.account_id || rec.profile_id || '';
-    if (recUid) getCanonical(`acc:${recUid}`);
+    const recUid = rec.profile_id ? `pid:${rec.profile_id.toLowerCase()}`
+      : rec.name ? `name:${rec.name.toLowerCase()}`
+      : rec.account_id ? `acc:${rec.account_id}`
+      : '';
+    if (recUid) getCanonical(recUid);
+  }
+
+  // Pre-scan all rounds so if one round omits profile_id (e.g. partial header) we still resolve via name/account_id
+  const nameToUid = new Map();
+  const accToUid = new Map();
+  for (const r of rounds) {
+    for (const ip of r.identity?.players || []) {
+      if (!ip.profile_id) continue;
+      const uid = `pid:${ip.profile_id.toLowerCase()}`;
+      if (ip.name) nameToUid.set(ip.name.toLowerCase(), uid);
+      if (ip.account_id) accToUid.set(String(ip.account_id), uid);
+    }
   }
 
   const matchRemap = new Map();
   for (const r of rounds) {
-    if (!matchRemap.has(r.matchKey)) matchRemap.set(r.matchKey, new Map());
-    const rm = matchRemap.get(r.matchKey);
+    const scopeKey = r.sourceMatchKey || r.matchKey;
+    if (!matchRemap.has(scopeKey)) matchRemap.set(scopeKey, new Map());
+    const rm = matchRemap.get(scopeKey);
     if (r.identity && Array.isArray(r.identity.players)) {
       for (const ip of r.identity.players) {
         if (!ip.player || rm.has(ip.player)) continue;
-        const uid = ip.account_id ? `acc:${ip.account_id}`
-          : ip.profile_id ? `acc:${ip.profile_id}`
-          : ip.name ? `name:${ip.name.toLowerCase()}`
-          : `anon:${r.matchKey}:${ip.player}`;
+        const uid = ip.profile_id ? `pid:${ip.profile_id.toLowerCase()}`
+          : (ip.name && nameToUid.get(ip.name.toLowerCase()))
+          || (ip.account_id && accToUid.get(String(ip.account_id)))
+          || (ip.name ? `name:${ip.name.toLowerCase()}` : '')
+          || (ip.account_id ? `acc:${ip.account_id}` : '')
+          || `anon:${scopeKey}:${ip.player}`;
         rm.set(ip.player, getCanonical(uid));
       }
     }
     for (const p of r.players) {
       if (p.player && !rm.has(p.player)) {
-        rm.set(p.player, getCanonical(`anon:${r.matchKey}:${p.player}`));
+        rm.set(p.player, getCanonical(`anon:${scopeKey}:${p.player}`));
       }
     }
   }
 
   for (const r of rounds) {
-    const rm = matchRemap.get(r.matchKey);
+    const scopeKey = r.sourceMatchKey || r.matchKey;
+    const rm = matchRemap.get(scopeKey);
     if (!rm || rm.size === 0) continue;
     const mapP = (s) => (s && rm.has(s) ? rm.get(s) : s);
 
@@ -866,21 +899,28 @@ function unifyIdentitiesAcrossMatches(rounds) {
   }
 }
 
-// Organize rounds into structured Matches map + sorted list (newest first by timestamp)
+// Organize rounds into structured Matches map + sorted list (newest first by timestamp).
+// Automatically stitches disconnected/split .rec folders that share the same Ubisoft matchId UUID.
 export function organizeDataset(rounds) {
   unifyIdentitiesAcrossMatches(rounds);
   const matchMap = new Map();
   for (const r of rounds) {
-    if (!matchMap.has(r.matchKey)) {
-      matchMap.set(r.matchKey, {
-        key: r.matchKey,
-        matchId: r.matchId || r.identity?.match_id || r.matchKey,
+    const srcKey = r.sourceMatchKey || r.matchKey;
+    const rawMid = r.matchId || r.identity?.match_id || '';
+    const groupKey = isUuid(rawMid) ? `uuid:${rawMid.toLowerCase()}` : srcKey;
+
+    if (!matchMap.has(groupKey)) {
+      matchMap.set(groupKey, {
+        key: srcKey,
+        sourceKeySet: new Set([srcKey]),
+        matchId: rawMid || srcKey,
         map: r.info.map || 'UnknownMap',
         season: r.info.season || '',
         mode: r.info.mode || 'Bomb',
         matchType: r.info.match_type || 'Ranked',
         rounds: [],
         identities: new Map(), // P1 -> name
+        profileIds: new Map(), // P1 -> Ubisoft profile_id UUID
         recordedBy: '',
         teamNames: ['', ''],
         datetime: '',
@@ -889,7 +929,8 @@ export function organizeDataset(rounds) {
         bans: [],
       });
     }
-    const m = matchMap.get(r.matchKey);
+    const m = matchMap.get(groupKey);
+    m.sourceKeySet.add(srcKey);
     m.rounds.push(r);
     if (r.info.map && m.map === 'UnknownMap') m.map = r.info.map;
     if (r.info.season && !m.season) m.season = r.info.season;
@@ -898,28 +939,73 @@ export function organizeDataset(rounds) {
       if (r.identity.recorded_by && r.identity.recorded_by.player && !m.recordedBy) {
         m.recordedBy = r.identity.recorded_by.player;
       }
-      if (r.identity.datetime && !m.datetime) m.datetime = r.identity.datetime;
+      if (r.identity.datetime && (!m.datetime || r.identity.datetime < m.datetime)) m.datetime = r.identity.datetime;
       if (Array.isArray(r.identity.team_names)) {
         if (r.identity.team_names[0] && !m.teamNames[0]) m.teamNames[0] = r.identity.team_names[0];
         if (r.identity.team_names[1] && !m.teamNames[1]) m.teamNames[1] = r.identity.team_names[1];
       }
       for (const ip of r.identity.players || []) {
         if (ip.player && ip.name) m.identities.set(ip.player, ip.name);
+        if (ip.player && ip.profile_id) m.profileIds.set(ip.player, ip.profile_id);
       }
     }
-    if (!m.timestamp) {
-      const parsed = parseReplayDateTime(m.datetime, r.sourceHint || r.matchKey);
-      if (parsed.timestamp) {
-        m.timestamp = parsed.timestamp;
-        m.dateLabel = parsed.dateLabel;
-      }
+    const parsed = parseReplayDateTime(r.identity?.datetime || '', r.sourceHint || srcKey);
+    if (parsed.timestamp && (!m.timestamp || parsed.timestamp < m.timestamp)) {
+      m.timestamp = parsed.timestamp;
+      m.dateLabel = parsed.dateLabel;
     }
   }
 
   const matches = Array.from(matchMap.values()).map((m) => {
-    m.rounds.sort((a, b) => a.roundNum - b.roundNum || a.roundKey.localeCompare(b.roundKey));
-    const last = m.rounds[m.rounds.length - 1];
-    m.finalScore = (last && last.info.score_after) || computeScoreFromWinners(m.rounds);
+    const sourceMatchKeys = Array.from(m.sourceKeySet).sort((a, b) => {
+      const pa = parseReplayDateTime('', a).timestamp || 0;
+      const pb = parseReplayDateTime('', b).timestamp || 0;
+      return (pa - pb) || a.localeCompare(b);
+    });
+    delete m.sourceKeySet;
+    m.sourceMatchKeys = sourceMatchKeys;
+    m.key = sourceMatchKeys[0] || m.key;
+
+    // Deduplicate rounds by roundNum (preferring real .rec rounds over any synthetic stats.cc fill rounds)
+    const byRoundNum = new Map();
+    for (const r of m.rounds) {
+      r.matchKey = m.key;
+      const prev = byRoundNum.get(r.roundNum);
+      if (!prev || (prev.isStatsCcFill && !r.isStatsCcFill)) {
+        byRoundNum.set(r.roundNum, r);
+      }
+    }
+    m.rounds = Array.from(byRoundNum.values()).sort((a, b) => a.roundNum - b.roundNum || a.roundKey.localeCompare(b.roundKey));
+
+    // Pick finalScore from the round with highest cumulative score (accurate even when reconnected or filled)
+    let bestScore = null;
+    let bestSum = -1;
+    for (const r of m.rounds) {
+      const sa = r.info?.score_after;
+      if (sa && Number.isFinite(Number(sa.team0)) && Number.isFinite(Number(sa.team1))) {
+        const sum = Number(sa.team0) + Number(sa.team1);
+        if (sum >= bestSum) {
+          bestSum = sum;
+          bestScore = { team0: Number(sa.team0), team1: Number(sa.team1) };
+        }
+      }
+    }
+    m.finalScore = bestScore || computeScoreFromWinners(m.rounds);
+
+    // Detect missing rounds (e.g. R2 & R3 missing after a mid-game disconnect)
+    const maxRn = m.rounds.reduce((mx, r) => Math.max(mx, Number(r.roundNum || 0)), 0);
+    const scoreTotal = (m.finalScore?.team0 || 0) + (m.finalScore?.team1 || 0);
+    const expectedTotal = Math.max(maxRn, scoreTotal);
+    const haveSet = new Set(m.rounds.map((r) => r.roundNum));
+    const missingRoundNums = [];
+    for (let rn = 1; rn <= expectedTotal; rn++) {
+      if (!haveSet.has(rn)) missingRoundNums.push(rn);
+    }
+    m.missingRoundNums = missingRoundNums;
+    m.stitchedFromCount = sourceMatchKeys.length;
+    m.recRoundCount = m.rounds.filter((r) => !r.isStatsCcFill).length;
+    m.ccFillRoundCount = m.rounds.filter((r) => r.isStatsCcFill).length;
+
     if (!m.dateLabel) {
       const parsed = parseReplayDateTime(m.datetime, m.key);
       m.timestamp = parsed.timestamp;
@@ -927,6 +1013,17 @@ export function organizeDataset(rounds) {
     }
     return m;
   });
+
+  // Ensure every match has a strictly unique key (guards against legacy non-UUID + UUID folders sharing a name)
+  const seenKeys = new Set();
+  for (const m of matches) {
+    if (seenKeys.has(m.key)) {
+      const suffix = m.matchId && m.matchId !== m.key ? m.matchId.slice(0, 8) : String(seenKeys.size + 1);
+      m.key = `${m.key}__${suffix}`;
+      for (const r of m.rounds) r.matchKey = m.key;
+    }
+    seenKeys.add(m.key);
+  }
 
   // Newest matches first in Match Log
   matches.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0) || b.key.localeCompare(a.key));

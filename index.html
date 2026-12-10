@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
-  <script src="./wasm/wasm_exec.js?v=10"></script>
+  <link rel="stylesheet" href="./styles.css?v=11" />
+  <script src="./wasm/wasm_exec.js?v=11"></script>
 </head>
 <body>
   <header class="topbar">
@@ -118,6 +118,7 @@
         <button class="btn btn-sm btn-ghost" id="btn-close-modal">Close</button>
       </div>
       <div class="panel-body">
+        <div class="import-target-banner" id="import-target-banner" style="display:none"></div>
         <div class="dropzone" id="modal-dropzone">
           <h3>Drop your MatchReplay folder or multiple Match folders here</h3>
           <p>
@@ -259,6 +260,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=10"></script>
+  <script type="module" src="./js/app.js?v=11"></script>
 </body>
 </html>

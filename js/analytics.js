@@ -160,6 +160,92 @@ export function getFloorLabel(z, bands) {
   return `${z.toFixed(1)}m`;
 }
 
+// Resolve official Rainbow Six Siege kill/death attribution for a .rec round:
+// - When player A downs (DBNO) an enemy V and teammate B finishes V (or V bleeds out without revive),
+//   Siege & stats.cc credit the official KILL to A (downer), not finisher B.
+// - Team kills & self-kills count as deaths for the victim, NOT as kills for the killer.
+// - Unattributed death events (bleedout/suicide without a kill event) are still counted as deaths.
+export function resolveRoundKills(round) {
+  const evs = Array.isArray(round?.events) ? round.events : [];
+  const pMap = round?.playerMap || new Map();
+  const teamOf = (lbl) => {
+    const po = pMap.get(lbl);
+    return po && (po.team === 0 || po.team === 1) ? po.team : null;
+  };
+
+  const downedBy = new Map(); // victim -> { player, t }
+  const killedVictims = new Set();
+  const kills = [];
+  const teamKills = [];
+
+  for (const ev of evs) {
+    if (ev.type === 'dbno' && ev.player && ev.target) {
+      const pt = teamOf(ev.player);
+      const vt = teamOf(ev.target);
+      if (pt !== null && vt !== null && pt !== vt) {
+        downedBy.set(ev.target, { player: ev.player, t: ev.t });
+      }
+    } else if (ev.type === 'revive' && ev.target) {
+      downedBy.delete(ev.target);
+    } else if (ev.type === 'kill' && ev.target) {
+      const victim = ev.target;
+      const finisher = ev.player || '';
+      killedVictims.add(victim);
+      const down = downedBy.get(victim);
+      downedBy.delete(victim);
+
+      const ft = teamOf(finisher);
+      const vt = teamOf(victim);
+      const dt = down ? teamOf(down.player) : null;
+      const isTeamKill = Boolean(finisher && ft !== null && vt !== null && ft === vt);
+
+      if (isTeamKill) {
+        teamKills.push({ ...ev, isTeamKill: true });
+      } else {
+        const creditedKiller = down && down.player !== finisher && dt !== null && dt === ft
+          ? down.player
+          : finisher;
+        kills.push({
+          ...ev,
+          player: creditedKiller,
+          finisher,
+          wasDbnoFinish: creditedKiller !== finisher,
+          isTeamKill: false,
+        });
+      }
+    }
+  }
+
+  const unattributedDeaths = [];
+  for (const ev of evs) {
+    if (ev.type === 'death' && ev.player && !killedVictims.has(ev.player)) {
+      const victim = ev.player;
+      killedVictims.add(victim);
+      const down = downedBy.get(victim);
+      downedBy.delete(victim);
+      if (down && down.player) {
+        kills.push({
+          t: ev.t,
+          type: 'kill',
+          player: down.player,
+          target: victim,
+          weapon: 'Bleedout',
+          weapon_id: '',
+          headshot: false,
+          confidence: 'deduced',
+          wasBleedout: true,
+          isTeamKill: false,
+        });
+      } else {
+        unattributedDeaths.push({ t: ev.t, target: victim });
+      }
+    }
+  }
+
+  kills.sort((a, b) => a.t - b.t);
+  return { kills, teamKills, unattributedDeaths };
+}
+
 export function matchesPlayerFilter(label, playerFilter) {
   if (!playerFilter || playerFilter === 'all') return true;
   if (playerFilter instanceof Set) return playerFilter.has(label);
@@ -293,7 +379,85 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       return true;
     });
 
-    const roundKills = r.events.filter((e) => e.type === 'kill' && e.target);
+    // Special fast path for missing disconnected rounds backfilled from official stats.cc match details
+    if (r.isStatsCcFill && r.ccRoundStats) {
+      let ccKillsSum = 0;
+      let ccHsSum = 0;
+      for (const p of activePlayers) {
+        const st = r.ccRoundStats.get(p.player);
+        if (!st || st.abandoned) continue;
+        const ps = ensurePlayer(p.player, p.team);
+        ps.rounds++;
+        if (p.operator && p.operator !== 'Disconnected' && p.operator !== 'Unknown') {
+          ps.operators.set(p.operator, (ps.operators.get(p.operator) || 0) + 1);
+        }
+        ps.kills += st.kills;
+        ps.deaths += st.deaths;
+        ps.headshots += st.headshots;
+        ps.openingKills += st.openingKills;
+        ps.openingDeaths += st.openingDeaths;
+        ps.trades += st.trades;
+        if (st.survived) ps.survivedRounds++;
+        if (st.clutch > 0) {
+          ps.clutchesAttempted++;
+          if (p.team === winnerTeam) ps.clutchesWon++;
+        }
+        if (st.kills > 0 || st.survived || st.trades > 0) ps.kostRounds++;
+
+        if (matchP(p.player)) {
+          totalKillsFiltered += st.kills;
+          totalHSFiltered += st.headshots;
+          totalDeathsFiltered += st.deaths;
+        }
+        ccKillsSum += st.kills;
+        ccHsSum += st.headshots;
+        if (st.openingKills > 0) {
+          openingKillTotal++;
+          if (p.team === winnerTeam) openingKillWins++;
+        }
+
+        if (p.operator && p.operator !== 'Disconnected' && p.operator !== 'Unknown') {
+          const opKey = `${p.operator}|${p.side}`;
+          const os = operatorStats.get(opKey) || {
+            operator: p.operator, side: p.side, picks: 0, wins: 0, kills: 0, deaths: 0, headshots: 0,
+          };
+          os.picks++;
+          if (p.team === winnerTeam) os.wins++;
+          os.kills += st.kills;
+          os.deaths += st.deaths;
+          os.headshots += st.headshots;
+          operatorStats.set(opKey, os);
+        }
+      }
+
+      roundSummaries.push({
+        id: r.id,
+        matchKey: r.matchKey,
+        roundNum: r.roundNum,
+        map: r.info.map,
+        season: r.info.season,
+        scoreAfter: r.info.score_after,
+        winnerTeam,
+        winnerSide,
+        winCondition: r.info.winCondition || 'Elimination',
+        prepDuration: 0,
+        actionDuration: 0,
+        totalDuration: 0,
+        firstBloodSec: null,
+        firstBloodPlayer: '',
+        plantedSec: null,
+        killsCount: r.info.ccKillsCount ?? ccKillsSum,
+        headshotsCount: ccHsSum,
+        isStatsCcFill: true,
+        warnings: [],
+      });
+      continue;
+    }
+
+    const resolvedKills = resolveRoundKills(r);
+    const roundKills = resolvedKills.kills;
+    const roundTeamKills = resolvedKills.teamKills;
+    const roundUnattributedDeaths = resolvedKills.unattributedDeaths;
     const roundDeaths = r.events.filter((e) => e.type === 'death' && e.player);
     const roundDefuser = r.events.filter((e) => e.type === 'defuser');
     const roundDbnos = r.events.filter((e) => e.type === 'dbno');
@@ -304,6 +468,9 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     for (const d of roundDeaths) deathTimeByPlayer.set(d.player, d.t);
     for (const k of roundKills) {
       if (!deathTimeByPlayer.has(k.target)) deathTimeByPlayer.set(k.target, k.t);
+    }
+    for (const tk of roundTeamKills) {
+      if (!deathTimeByPlayer.has(tk.target)) deathTimeByPlayer.set(tk.target, tk.t);
     }
 
     // Identify objective events (plant_started, planted, disable_started, disabled)
@@ -372,7 +539,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     // Detect clutch situations (1vX where X >= 1 and teammates all dead)
     const clutchState = detectClutches(r, roundKills, deathTimeByPlayer, winnerTeam);
 
-    // Process kills & trades (within 5.0 seconds)
+    // Process credited Siege kills & trades (within 5.0 seconds)
     const tradedVictimSet = new Set();
     for (let i = 0; i < roundKills.length; i++) {
       const k = roundKills[i];
@@ -527,6 +694,15 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       }
     }
 
+    // Count victim deaths from team kills & suicides/environmental deaths (without crediting kills)
+    for (const extraDeath of [...roundTeamKills, ...roundUnattributedDeaths]) {
+      const victimObj = r.playerMap.get(extraDeath.target);
+      if (victimObj && (sideFilter === 'all' || victimObj.side === sideFilter)) {
+        ensurePlayer(extraDeath.target, victimObj.team).deaths++;
+        if (matchP(extraDeath.target)) totalDeathsFiltered++;
+      }
+    }
+
     // Apply traded deaths
     for (const tv of tradedVictimSet) {
       const pObj = r.playerMap.get(tv);
@@ -594,6 +770,9 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
           if (k.headshot) os.headshots++;
         }
         if (k.target === p.player) os.deaths++;
+      }
+      for (const extraDeath of [...roundTeamKills, ...roundUnattributedDeaths]) {
+        if (extraDeath.target === p.player) os.deaths++;
       }
       operatorStats.set(opKey, os);
     }

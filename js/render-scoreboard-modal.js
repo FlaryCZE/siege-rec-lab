@@ -1,11 +1,18 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch } from './cloud.js?v=10';
-import { allProfileHandles, rpToRank } from './storage.js?v=10';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=11';
+import { allProfileHandles, rpToRank } from './storage.js?v=11';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function normSide(s) {
+  const v = String(s || '').toLowerCase();
+  if (v.startsWith('att')) return 'attack';
+  if (v.startsWith('def')) return 'defense';
+  return '';
 }
 
 function rankColorForLabel(label) {
@@ -87,7 +94,7 @@ function shortEndReason(reason) {
   if (!s) return '';
   if (/kill|eliminat/i.test(s)) return 'Elim';
   if (/detonat|explod/i.test(s)) return 'Detonated';
-  if (/defus|disarm|disable/i.test(s)) return 'Defused';
+  if (/defus|disarm|disable|deactivat/i.test(s)) return 'Defused';
   if (/plant/i.test(s)) return 'Planted';
   if (/time/i.test(s)) return 'Time';
   return s.length > 14 ? `${s.slice(0, 13)}…` : s;
@@ -174,6 +181,7 @@ function renderScoreboardContent(match, {
 }) {
   const players = Array.isArray(match.players) ? match.players : [];
   const rounds = Array.isArray(match.rounds) ? match.rounds : [];
+  const cumScores = normalizeStatsCcRoundScores(rounds);
   const playerById = new Map(players.map((p) => [p.profileId, p]));
 
   // Find which team belongs to the active / tracked player (for friendly team ordering & round strip)
@@ -288,11 +296,13 @@ function renderScoreboardContent(match, {
   };
 
   // Optional selected round breakdown
-  const selectedRound = selectedRoundNum !== null
-    ? rounds.find((r) => r.roundNum === selectedRoundNum) || null
-    : null;
+  const selectedIdx = selectedRoundNum !== null
+    ? rounds.findIndex((r) => r.roundNum === selectedRoundNum)
+    : -1;
+  const selectedRound = selectedIdx >= 0 ? rounds[selectedIdx] : null;
+  const selectedCumScore = selectedIdx >= 0 ? cumScores[selectedIdx] : null;
 
-  const renderRoundBreakdown = (rnd) => {
+  const renderRoundBreakdown = (rnd, cumSc) => {
     const byTeam = { 0: [], 1: [] };
     for (const rp of rnd.players || []) {
       const base = playerById.get(rp.profileId);
@@ -310,12 +320,14 @@ function renderScoreboardContent(match, {
           </div>
           ${list.map((rp) => {
             const isFocus = focusPlayer && rp.profileId === focusPlayer.profileId;
+            const side = normSide(rp.side);
+            const isDc = rp.outcome === 'abandon' && !rp.operator;
             return `
               <div class="sb-rnd-row ${isFocus ? 'focus' : ''}">
                 <span style="font-weight:${isFocus ? '600' : '500'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rp.username)}</span>
-                <span class="tag ${rp.side === 'attack' ? 'tag-atk' : rp.side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="font-size:10px;padding:1px 5px">${esc(rp.operator || '—')}</span>
+                <span class="tag ${side === 'attack' ? 'tag-atk' : side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="font-size:10px;padding:1px 5px">${esc(rp.operator || (isDc ? 'DC' : '—'))}</span>
                 <span class="mono" style="text-align:right;font-size:11.5px;color:${rp.kills > 0 ? 'var(--text-primary)' : 'var(--text-muted)'}">
-                  ${rp.kills}K${rp.deaths ? `/${rp.deaths}D` : ''}${rp.assists ? `/${rp.assists}A` : ''}
+                  ${isDc ? 'DC' : `${rp.kills}K${rp.deaths ? `/${rp.deaths}D` : ''}${rp.assists ? `/${rp.assists}A` : ''}`}
                   ${rp.openingKills ? ' <span style="color:var(--good)" title="Opening Kill">FK</span>' : ''}
                   ${rp.clutch > 0 ? ` <span style="color:var(--atk)" title="Clutch">1v${rp.clutch}</span>` : ''}
                 </span>
@@ -326,12 +338,13 @@ function renderScoreboardContent(match, {
       `;
     };
 
+    const scoreTxt = Array.isArray(cumSc) ? `${cumSc[teamOrder[0]]}–${cumSc[teamOrder[1]]}` : '';
     return `
       <div class="sb-rnd-detail">
         <div class="sb-rnd-detail-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <strong class="mono">ROUND ${rnd.roundNum}</strong>
-            ${rnd.scores ? `<span class="mono" style="color:var(--text-secondary)">Score ${rnd.scores[0]}–${rnd.scores[1]}</span>` : ''}
+            ${scoreTxt ? `<span class="mono" style="color:var(--text-secondary)">Score ${scoreTxt}</span>` : ''}
             ${rnd.endReason ? `<span class="tag tag-neutral">${esc(rnd.endReason)}</span>` : ''}
             <span class="mono" style="font-size:11px;color:var(--text-muted)">${rnd.killsCount} kills</span>
           </div>
@@ -353,11 +366,14 @@ function renderScoreboardContent(match, {
           <span style="font-size:11px;color:var(--text-muted)">Click any round to view operators &amp; kills</span>
         </div>
         <div class="round-strip">
-          ${rounds.map((r) => {
+          ${rounds.map((r, rIdx) => {
             const myWon = focusTeam !== null && r.winnerTeam !== null ? r.winnerTeam === focusTeam : null;
             const myRound = focusPlayer ? (r.players || []).find((rp) => rp.profileId === focusPlayer.profileId) : null;
+            const mySide = normSide(myRound?.side);
+            const myDc = myRound?.outcome === 'abandon' && !myRound?.operator;
             const isSel = selectedRoundNum === r.roundNum;
-            const scoreLbl = Array.isArray(r.scores) ? `${r.scores[teamOrder[0]]}–${r.scores[teamOrder[1]]}` : '';
+            const cSc = cumScores[rIdx];
+            const scoreLbl = Array.isArray(cSc) ? `${cSc[teamOrder[0]]}–${cSc[teamOrder[1]]}` : '';
             const winCls = myWon === true ? 'sb-rchip-win' : myWon === false ? 'sb-rchip-loss' : '';
             return `
               <button class="round-chip sb-round-chip ${winCls} ${isSel ? 'active' : ''}" data-sb-round="${r.roundNum}">
@@ -370,19 +386,23 @@ function renderScoreboardContent(match, {
                 </div>
                 <div class="sb-rchip-op">
                   ${myRound?.operator
-                    ? `<span style="color:${myRound.side === 'attack' ? 'var(--atk)' : myRound.side === 'defense' ? 'var(--def)' : 'var(--text-primary)'}">${esc(myRound.operator)}</span>`
-                    : `<span>${esc(shortEndReason(r.endReason) || 'Round')}</span>`}
+                    ? `<span style="color:${mySide === 'attack' ? 'var(--atk)' : mySide === 'defense' ? 'var(--def)' : 'var(--text-primary)'}">${esc(myRound.operator)}</span>`
+                    : myDc
+                      ? '<span style="color:var(--warn)">Disconnected</span>'
+                      : `<span>${esc(shortEndReason(r.endReason) || 'Round')}</span>`}
                 </div>
                 <div class="round-chip-meta mono">
-                  ${myRound
-                    ? `${myRound.kills}K${myRound.deaths ? `/${myRound.deaths}D` : ''}${r.endReason ? ` · ${esc(shortEndReason(r.endReason))}` : ''}`
-                    : `${r.killsCount}K · ${esc(shortEndReason(r.endReason))}`}
+                  ${myDc
+                    ? `${esc(shortEndReason(r.endReason) || 'DC')}`
+                    : myRound
+                      ? `${myRound.kills}K${myRound.deaths ? `/${myRound.deaths}D` : ''}${r.endReason ? ` · ${esc(shortEndReason(r.endReason))}` : ''}`
+                      : `${r.killsCount}K · ${esc(shortEndReason(r.endReason))}`}
                 </div>
               </button>
             `;
           }).join('')}
         </div>
-        ${selectedRound ? renderRoundBreakdown(selectedRound) : ''}
+        ${selectedRound ? renderRoundBreakdown(selectedRound, selectedCumScore) : ''}
       </div>
     ` : ''}
 
@@ -410,6 +430,7 @@ export async function openStatsCcMatchModal({
   onInspectMatch,
   onOpenProfile,
   onOpenCloud,
+  onUploadReplay,
 }) {
   const backdrop = document.getElementById('statscc-match-modal');
   const titleEl = document.getElementById('sb-modal-title');
@@ -431,7 +452,7 @@ export async function openStatsCcMatchModal({
       formatDateTime(info?.startedAt || info?.endedAt),
       durStr,
       info?.datacenter || '',
-      info?.endReason && !/normal|standard|complete/i.test(info.endReason) ? info.endReason : '',
+      info?.endReason && !/normal|standard|complete|finished/i.test(info.endReason) ? info.endReason : '',
     ].filter(Boolean);
 
     if (titleEl) {
@@ -450,7 +471,9 @@ export async function openStatsCcMatchModal({
     }
     if (actionsEl) {
       actionsEl.innerHTML = `
-        ${recKey ? `<button class="btn btn-primary btn-sm" id="sb-inspect-rec">Inspect .rec ↗</button>` : ''}
+        ${recKey
+          ? `<button class="btn btn-primary btn-sm" id="sb-inspect-rec">Inspect .rec ↗</button>`
+          : (onUploadReplay ? `<button class="btn btn-primary btn-sm" id="sb-upload-rec">Upload Replay</button>` : '')}
         <a class="btn btn-sm btn-ghost" href="https://stats.cc/siege" target="_blank" rel="noopener" title="Visit stats.cc Rainbow Six Siege tracker">stats.cc ↗</a>
         <button class="btn btn-sm btn-ghost" id="sb-copy-id" title="Copy stats.cc match UUID">Copy ID</button>
         <button class="btn btn-sm btn-ghost" id="btn-close-sb-modal">Close</button>
@@ -459,6 +482,16 @@ export async function openStatsCcMatchModal({
       actionsEl.querySelector('#sb-inspect-rec')?.addEventListener('click', () => {
         closeStatsCcMatchModal();
         onInspectMatch?.(recKey);
+      });
+      actionsEl.querySelector('#sb-upload-rec')?.addEventListener('click', () => {
+        closeStatsCcMatchModal();
+        onUploadReplay?.({
+          id: matchId,
+          map: mapLabel,
+          queue,
+          scoreStr,
+          dateLabel: formatDateTime(info?.startedAt || info?.endedAt),
+        });
       });
       actionsEl.querySelector('#sb-copy-id')?.addEventListener('click', (e) => {
         const btn = e.currentTarget;

@@ -121,10 +121,32 @@ function prettifySlug(slug) {
     .join(' ');
 }
 
+function normalizeSide(side) {
+  const s = String(side || '').toLowerCase();
+  if (s.startsWith('att')) return 'attack';
+  if (s.startsWith('def')) return 'defense';
+  return null;
+}
+
+function seasonCodeForTimestamp(iso, config, fallbackCode = '') {
+  const ts = iso ? Date.parse(iso) : NaN;
+  if (Number.isFinite(ts) && config?.seasons) {
+    for (const [slug, s] of Object.entries(config.seasons)) {
+      if (!s?.started_at) continue;
+      const start = Date.parse(s.started_at);
+      const end = s.ended_at ? Date.parse(s.ended_at) : Infinity;
+      if (Number.isFinite(start) && ts >= start && ts <= end) {
+        return s.year && s.season ? `Y${s.year}S${s.season}` : slug;
+      }
+    }
+  }
+  return fallbackCode || '';
+}
+
 async function getStatsCcConfig(env) {
   const kv = env.SIEGE_KV;
   if (kv) {
-    const cached = await kv.get('statscc:config:v4', 'json');
+    const cached = await kv.get('statscc:config:v5', 'json');
     if (cached && cached.seasons && cached.ranks && cached.maps && cached.operators) return cached;
   }
   const cfg = await statsCcFetch(env, '/v2/config');
@@ -163,7 +185,7 @@ async function getStatsCcConfig(env) {
     if (op?.display) {
       compact.operators[slug] = {
         display: op.display,
-        side: op.side || null,
+        side: normalizeSide(op.side),
       };
     }
   }
@@ -177,7 +199,7 @@ async function getStatsCcConfig(env) {
     if (dc?.display) compact.datacenters[slug] = dc.display;
   }
   if (kv) {
-    await kv.put('statscc:config:v4', JSON.stringify(compact), { expirationTtl: 3600 });
+    await kv.put('statscc:config:v5', JSON.stringify(compact), { expirationTtl: 3600 });
   }
   return compact;
 }
@@ -431,6 +453,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
             recentMatches.push({
               id: m.id,
               map: m.map || '',
+              season: seasonCodeForTimestamp(m.started_at || m.ended_at, config, seasonCode),
               playlist: m.playlist || (isSoloMatch ? 'ranked-solo' : 'ranked'),
               queue: isSoloMatch ? 'solo' : 'flex',
               startedAt: m.started_at || null,
@@ -593,13 +616,21 @@ function compactStatsCcMatch(raw, config) {
   const minRoundIdx = rawRounds.length > 0 ? Math.min(...rawRounds.map((r, i) => Number(r?.index ?? i))) : 1;
   const roundOffset = minRoundIdx === 0 ? 1 : 0;
 
+  // stats.cc round.scores are per-round point deltas ([1,0] or [0,1]); convert to cumulative running score
+  const scoresAreDeltas = rawRounds.length > 1 && rawRounds.every((r) => {
+    if (!Array.isArray(r?.scores) || r.scores.length < 2) return true;
+    return Number(r.scores[0] ?? 0) + Number(r.scores[1] ?? 0) <= 1;
+  });
+  let run0 = 0;
+  let run1 = 0;
+
   const opCountsByPid = new Map();
   const rounds = rawRounds.map((r, idx) => {
     const rPlayers = (r?.player_summaries || []).map((rp) => {
       const opSlug = rp?.operator || '';
       const opCfg = opSlug ? config?.operators?.[opSlug] : null;
       const opName = opCfg?.display || (opSlug ? prettifySlug(opSlug) : '');
-      const opSide = opCfg?.side || null;
+      const opSide = normalizeSide(opCfg?.side);
       if (rp?.profile_id && opName) {
         if (!opCountsByPid.has(rp.profile_id)) opCountsByPid.set(rp.profile_id, new Map());
         const m = opCountsByPid.get(rp.profile_id);
@@ -622,11 +653,26 @@ function compactStatsCcMatch(raw, config) {
         clutch: Number(rp?.clutch ?? 0),
       };
     });
+    const winnerTeam = r?.winner_team !== null && r?.winner_team !== undefined ? Number(r.winner_team) : null;
+    let cumScores = null;
+    if (scoresAreDeltas) {
+      if (Array.isArray(r?.scores) && r.scores.length >= 2) {
+        run0 += Number(r.scores[0] ?? 0);
+        run1 += Number(r.scores[1] ?? 0);
+      } else if (winnerTeam === 0) {
+        run0 += 1;
+      } else if (winnerTeam === 1) {
+        run1 += 1;
+      }
+      cumScores = [run0, run1];
+    } else if (Array.isArray(r?.scores)) {
+      cumScores = r.scores.map((s) => Number(s ?? 0));
+    }
     return {
       roundNum: Number(r?.index ?? idx) + roundOffset,
-      winnerTeam: r?.winner_team !== null && r?.winner_team !== undefined ? Number(r.winner_team) : null,
+      winnerTeam,
       endReason: config?.roundEndReasons?.[r?.end_reason] || prettifySlug(r?.end_reason),
-      scores: Array.isArray(r?.scores) ? r.scores.map((s) => Number(s ?? 0)) : null,
+      scores: cumScores,
       killsCount: Array.isArray(r?.kill_feed) ? r.kill_feed.length : 0,
       players: rPlayers,
     };
@@ -742,7 +788,7 @@ async function fetchStatsCcMatchDetails(env, matchId) {
   }
 
   const kv = env.SIEGE_KV;
-  const cacheKey = `statscc:match:v1:${cleanId}`;
+  const cacheKey = `statscc:match:v2:${cleanId}`;
   if (kv) {
     const cached = await kv.get(cacheKey, 'json');
     if (cached && cached.id && Array.isArray(cached.players)) {

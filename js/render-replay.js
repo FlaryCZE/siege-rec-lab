@@ -1,7 +1,7 @@
 // render-replay.js — Interactive 2D Tactical Round Replay Viewer
 // Renders live positions, FOV aim cones, health arcs, shot tracers, breaches, effects, pings, cameras & killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=10';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=11';
 
 let animHandle = null;
 
@@ -18,13 +18,15 @@ function esc(s) {
 
 export function renderReplayView(container, { rounds, state, getDisplayName }) {
   stopReplayLoop();
-  if (!rounds.length) {
-    container.innerHTML = `<div class="panel"><div class="empty-state">No rounds available to replay.</div></div>`;
+  const playableRounds = (rounds || []).filter((r) => !r.isStatsCcFill);
+  if (!playableRounds.length) {
+    container.innerHTML = `<div class="panel"><div class="empty-state">No .rec telemetry rounds available to replay in this scope.</div></div>`;
     return;
   }
 
-  let round = rounds.find((r) => r.id === state.replay.roundId) || rounds[0];
+  let round = playableRounds.find((r) => r.id === state.replay.roundId) || playableRounds[0];
   state.replay.roundId = round.id;
+  rounds = playableRounds;
 
   const { actionStart, endStart } = getPhaseBounds(round);
   const floorBands = detectFloorBands([round]);

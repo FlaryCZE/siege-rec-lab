@@ -2093,6 +2093,61 @@ tbody tr.clickable-row:hover {
   text-decoration: underline;
 }
 
+/* stats.cc-only Match Cards, Backfilled Rounds, Verification Ticks & Upload Target Banner */
+.match-card.cc-only-card {
+  border-style: dashed;
+  border-left-style: solid;
+  background: rgba(26, 33, 43, 0.72);
+}
+
+.tag-cc-only {
+  background: rgba(236, 154, 41, 0.1);
+  color: var(--text-secondary);
+  border: 1px dashed var(--border-strong);
+}
+
+.pip-cc {
+  outline: 1px dashed rgba(255, 255, 255, 0.45);
+  outline-offset: 1px;
+}
+
+.round-chip.cc-fill-chip {
+  border-style: dashed;
+  background: rgba(47, 160, 234, 0.06);
+}
+
+.round-chip.cc-fill-chip:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.verify-tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--good);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--good-soft);
+}
+
+.import-target-banner {
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--atk-soft);
+  border: 1px solid var(--atk-border);
+  font-size: 12.5px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .kpi-grid, .kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }

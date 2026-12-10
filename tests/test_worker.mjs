@@ -288,9 +288,9 @@ globalThis.fetch = async (url, init = {}) => {
         oregon: { display: 'Oregon' },
       },
       operators: {
-        ash: { display: 'Ash', side: 'attack' },
-        mute: { display: 'Mute', side: 'defense' },
-        azami: { display: 'Azami', side: 'defense' },
+        ash: { display: 'Ash', side: 'attacker' },
+        mute: { display: 'Mute', side: 'defender' },
+        azami: { display: 'Azami', side: 'defender' },
       },
       round_end_reasons: {
         killed_opponents: { display: 'Elimination' },
@@ -463,7 +463,7 @@ globalThis.fetch = async (url, init = {}) => {
           index: 1,
           winner_team: 1,
           end_reason: 'defuser_disabled',
-          scores: [1, 1],
+          scores: [0, 1],
           kill_feed: [],
           player_summaries: [
             { profile_id: 'uuid-flary', operator: 'mute', kills: 1, deaths: 1, assists: 1, headshots: 1, opening_kills: 0, clutch: 0 },
@@ -508,6 +508,7 @@ try {
   assert.equal(f.lastDelta, 41, 'Expected +41 RP delta (ignoring placement jump)');
   assert.equal(f.recentMatches.length, 3, 'Expected 3 recent Ranked matches (Solo/Duo + Flex + Placement)');
   assert.equal(f.recentMatches[0].queue, 'solo');
+  assert.equal(f.recentMatches[0].season, 'Y11S4', 'Expected season resolved from started_at');
   assert.equal(f.recentMatches[1].queue, 'flex');
   assert.equal(f.recentMatches[2].isPlacement, true, 'Expected placement jump >= 500 to be flagged');
   assert.equal(f.updateQueued, true);
@@ -515,13 +516,17 @@ try {
   assert.equal(configCalls, 1);
   assert.equal(updateCalls, 1);
 
-  // Verify autoMatchStatsCcRp matches Solo/Duo, Flex, and Placement replays cleanly while rejecting manual overrides & foreign matches
-  const { autoMatchStatsCcRp } = await import('../js/cloud.js');
+  // Verify autoMatchStatsCcRp matches by exact UUID first and fallback map+score+time, records ccKills/ccDeaths
+  const { autoMatchStatsCcRp, normalizeStatsCcRoundScores, enrichDatasetWithStatsCc } = await import('../js/cloud.js');
+  const { normalizeRound, organizeDataset } = await import('../js/parser.js');
+  const { computeAnalytics } = await import('../js/analytics.js');
+
   const autoRes = autoMatchStatsCcRp({
     dataset: {
       matches: [
         {
           key: 'Match-2026-12-07_23-13-20-30896',
+          matchId: 'ubi-match-1',
           map: 'ConsulateY10',
           timestamp: Date.parse('2026-12-07T23:13:20Z'),
           finalScore: { team0: 4, team1: 5 },
@@ -560,13 +565,15 @@ try {
   assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_22-10-00-11111'], -22);
   assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_21-00-00-22222'], undefined, 'Placement jump must not pollute numeric rpStore');
   assert.equal(autoRes.matchMetaMap['Match-2026-12-07_23-13-20-30896'].queue, 'solo');
+  assert.equal(autoRes.matchMetaMap['Match-2026-12-07_23-13-20-30896'].byProfile['flary.rjct'].ccKills, 9);
+  assert.equal(autoRes.matchMetaMap['Match-2026-12-07_23-13-20-30896'].byProfile['flary.rjct'].ccDeaths, 5);
   assert.equal(autoRes.matchMetaMap['Match-2026-12-07_22-10-00-11111'].queue, 'flex');
   assert.equal(autoRes.matchMetaMap['Match-2026-12-07_21-00-00-22222'].byProfile['flary.rjct'].isPlacement, true);
   assert.equal(autoRes.matchMetaMap['Match-OtherPlayer-Oregon'], undefined);
   assert.equal(autoRes.ccToRecKey['ubi-match-1'], 'Match-2026-12-07_23-13-20-30896');
   assert.equal(autoRes.ccToRecKey['ubi-match-2'], 'Match-2026-12-07_22-10-00-11111');
 
-  // Verify GET /api/statscc/matches/:id compacts scoreboard, respects privacy usernames, resolves config names, and caches in KV!
+  // Verify GET /api/statscc/matches/:id compacts scoreboard, normalizes attacker/defender sides & cumulative delta scores, caches in KV!
   const m1Resp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/ubi-match-1'), statsCcEnv);
   assert.equal(m1Resp.status, 200);
   const m1Data = await m1Resp.json();
@@ -592,10 +599,135 @@ try {
   assert.equal(oppPl.partyIndex, null, 'Solo party should not receive a multi-party index');
   assert.equal(m1Data.match.rounds.length, 2);
   assert.equal(m1Data.match.rounds[0].roundNum, 1, 'Expected 0-based round indices normalized to 1-based');
+  assert.deepEqual(m1Data.match.rounds[0].scores, [1, 0], 'Expected cumulative round 1 score');
+  assert.deepEqual(m1Data.match.rounds[1].scores, [1, 1], 'Expected delta [0,1] converted to cumulative [1,1]');
   assert.equal(m1Data.match.rounds[0].endReason, 'Elimination');
   assert.equal(m1Data.match.rounds[0].players[0].operator, 'Ash');
-  assert.equal(m1Data.match.rounds[0].players[0].side, 'attack');
+  assert.equal(m1Data.match.rounds[0].players[0].side, 'attack', 'Expected attacker normalized to attack');
+  assert.equal(m1Data.match.rounds[1].players[0].side, 'defense', 'Expected defender normalized to defense');
   assert.equal(matchDetailCalls, 1);
+
+  // Verify normalizeStatsCcRoundScores handles both delta and already-cumulative inputs
+  assert.deepEqual(
+    normalizeStatsCcRoundScores([{ scores: [0, 1] }, { scores: [1, 0] }, { scores: [0, 1] }]),
+    [[0, 1], [1, 1], [1, 2]],
+    'Expected delta scores accumulated cleanly'
+  );
+  assert.deepEqual(
+    normalizeStatsCcRoundScores([{ scores: [0, 1] }, { scores: [1, 1] }, { scores: [1, 2] }]),
+    [[0, 1], [1, 1], [1, 2]],
+    'Expected cumulative scores preserved cleanly'
+  );
+
+  // Verify buildStatsCcFillRounds + enrichDatasetWithStatsCc (team-swap + crossplay operator overlap + abandoned DC player)
+  const toRows = (cols, list) => [cols, ...list.map((o) => cols.map((c) => (o[c] === undefined ? '' : String(o[c]))))];
+  const pCols = ['player', 'team', 'side', 'operator'];
+  const eCols = ['t', 'type', 'player', 'target', 'weapon', 'headshot'];
+  const dcUuid = '3c4b3c00-f754-4288-96de-89d32d8766b5';
+  const recR1 = normalizeRound({
+    matchKey: 'Match-2026-12-10_19-40-51-19808',
+    roundKey: 'round-01',
+    roundInfo: { map: 'Oregon', season: 'Y11S4', round: 1, winner_team: 1, score_before: { team0: 0, team1: 0 }, score_after: { team0: 0, team1: 1 } },
+    identity: {
+      match_id: dcUuid,
+      players: [
+        { player: 'P1', name: 'Flary.RJCT', profile_id: 'pid-flary' },
+        { player: 'P2', name: 'UncleRemix', profile_id: 'pid-remix' },
+        { player: 'P6', name: 'soycamzz', profile_id: 'pid-psn-other' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P1', team: 1, side: 'defense', operator: 'MUTE' },
+        { player: 'P2', team: 1, side: 'defense', operator: 'AZAMI' },
+        { player: 'P6', team: 0, side: 'attack', operator: 'ASH' },
+      ]),
+      events: toRows(eCols, [{ t: 30, type: 'kill', player: 'P2', target: 'P6', weapon: '9x19VSN', headshot: 'true' }]),
+    },
+  });
+  const recR3 = normalizeRound({
+    matchKey: 'Match-2026-12-10_19-51-27-23940',
+    roundKey: 'round-03',
+    roundInfo: { map: 'Oregon', season: 'Y11S4', round: 3, winner_team: 1, score_before: { team0: 1, team1: 1 }, score_after: { team0: 1, team1: 2 } },
+    identity: {
+      match_id: dcUuid,
+      players: [
+        { player: 'P5', name: 'Flary.RJCT', profile_id: 'pid-flary' },
+        { player: 'P3', name: 'UncleRemix', profile_id: 'pid-remix' },
+        { player: 'P7', name: 'soycamzz', profile_id: 'pid-psn-other' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P5', team: 1, side: 'defense', operator: 'SMOKE' },
+        { player: 'P3', team: 1, side: 'defense', operator: 'AZAMI' },
+        { player: 'P7', team: 0, side: 'attack', operator: 'BUCK' },
+      ]),
+      events: toRows(eCols, [{ t: 45, type: 'kill', player: 'P5', target: 'P7', weapon: 'FMG-9', headshot: 'false' }]),
+    },
+  });
+  const baseDs = organizeDataset([recR1, recR3]);
+  assert.deepEqual(baseDs.matches[0].missingRoundNums, [2]);
+  const mockCcMatch = {
+    id: dcUuid,
+    map: 'Oregon',
+    // Note: stats.cc team 0 == .rec team 1 (swapped teams!), and soycamzz is 'Camzzinho.' on stats.cc
+    players: [
+      { profileId: 'pid-flary', username: 'Flary.RJCT', team: 0 },
+      { profileId: 'pid-remix', username: 'UncleRemix', team: 0 },
+      { profileId: 'pid-ubi-camz', username: 'Camzzinho.', team: 1 },
+    ],
+    rounds: [
+      {
+        roundNum: 1, winnerTeam: 0, endReason: 'Elimination', scores: [1, 0],
+        players: [
+          { profileId: 'pid-flary', operator: 'Mute', side: 'defense', kills: 0, deaths: 0, outcome: 'win' },
+          { profileId: 'pid-remix', operator: 'Azami', side: 'defense', kills: 1, deaths: 0, outcome: 'win' },
+          { profileId: 'pid-ubi-camz', operator: 'Ash', side: 'attack', kills: 0, deaths: 1, outcome: 'loss' },
+        ],
+      },
+      {
+        roundNum: 2, winnerTeam: 1, endReason: 'Elimination', scores: [0, 1],
+        players: [
+          { profileId: 'pid-flary', operator: '', side: '', kills: 0, deaths: 0, outcome: 'abandon' },
+          { profileId: 'pid-remix', operator: 'Azami', side: 'defense', kills: 2, deaths: 1, headshots: 1, outcome: 'loss' },
+          { profileId: 'pid-ubi-camz', operator: 'Buck', side: 'attack', kills: 3, deaths: 0, headshots: 2, outcome: 'win' },
+        ],
+      },
+      {
+        roundNum: 3, winnerTeam: 0, endReason: 'Elimination', scores: [1, 0],
+        players: [
+          { profileId: 'pid-flary', operator: 'Smoke', side: 'defense', kills: 1, deaths: 0, outcome: 'win' },
+          { profileId: 'pid-remix', operator: 'Azami', side: 'defense', kills: 0, deaths: 0, outcome: 'win' },
+          { profileId: 'pid-ubi-camz', operator: 'Buck', side: 'attack', kills: 0, deaths: 1, outcome: 'loss' },
+        ],
+      },
+      // Trailing R4 also missing from .rec!
+      {
+        roundNum: 4, winnerTeam: 0, endReason: 'Elimination', scores: [1, 0],
+        players: [
+          { profileId: 'pid-flary', operator: 'Ash', side: 'attack', kills: 2, deaths: 0, headshots: 1, outcome: 'win' },
+          { profileId: 'pid-remix', operator: 'Ace', side: 'attack', kills: 1, deaths: 0, outcome: 'win' },
+          { profileId: 'pid-ubi-camz', operator: 'Mute', side: 'defense', kills: 0, deaths: 1, outcome: 'loss' },
+        ],
+      },
+    ],
+  };
+  const enrichedDs = enrichDatasetWithStatsCc(baseDs, { [dcUuid]: mockCcMatch }, {});
+  const em = enrichedDs.matches[0];
+  assert.equal(em.rounds.length, 4, 'Expected R2 (disconnect) AND R4 (trailing) both backfilled from stats.cc');
+  assert.equal(em.ccFillRoundCount, 2);
+  assert.equal(em.recRoundCount, 2);
+  assert.deepEqual(em.missingRoundNums, []);
+  assert.deepEqual(em.finalScore, { team0: 1, team1: 3 }, 'Expected team-swapped finalScore 1-3');
+  const enAn = computeAnalytics(em.rounds);
+  const enRow = (nm) => enAn.scoreboard.find((p) => em.identities.get(p.player) === nm);
+  assert.equal(enRow('Flary.RJCT').rounds, 3, 'Abandoned R2 must NOT inflate Flary played rounds');
+  assert.equal(enRow('Flary.RJCT').kills, 3, 'Expected R3(1) + R4(2) = 3 kills for Flary');
+  assert.equal(enRow('UncleRemix').rounds, 4);
+  assert.equal(enRow('UncleRemix').kills, 4, 'Expected R1(1) + R2(2) + R4(1) = 4 kills for UncleRemix');
+  assert.equal(enRow('soycamzz').kills, 3, 'Crossplay PSN soycamzz must pair with Camzzinho. via operator overlap');
+  console.log('✓ Disconnected mid-game & trailing stats.cc backfill, team-swap & crossplay operator matching verified');
 
   // Second request hits KV cache with 0 upstream API fetches
   const m1CachedResp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/ubi-match-1'), statsCcEnv);

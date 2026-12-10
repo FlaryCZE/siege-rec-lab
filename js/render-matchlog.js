@@ -1,12 +1,60 @@
-// render-matchlog.js — Clean Match Log separated by Season, with Solo/Duo & Flex filtering,
-// multi-alias perspective tracking, read-only verified stats.cc ±RP badges, and expandable box scores.
+// render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
+// against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=10';
-import { resolvePlayerInMatch } from './profiles.js?v=10';
-import { seasonSortKey } from './storage.js?v=10';
+import { computeAnalytics } from './analytics.js?v=11';
+import { resolvePlayerInMatch } from './profiles.js?v=11';
+import { allProfileHandles, rpToRank, seasonSortKey } from './storage.js?v=11';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function cleanMapName(name) {
+  return String(name || 'Unknown')
+    .replace(/Y\d+$/i, '')
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((w) => (w.length > 0 ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
+function formatShortDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function rankColorForLabel(label) {
+  const s = String(label || '').toLowerCase();
+  if (s.includes('champion') || s.includes('legend')) return '#e24b75';
+  if (s.includes('diamond')) return '#7f8ff4';
+  if (s.includes('emerald')) return '#2ec27e';
+  if (s.includes('platinum')) return '#45c5d4';
+  if (s.includes('gold')) return '#e6b83a';
+  if (s.includes('silver')) return '#aeb8c4';
+  if (s.includes('bronze')) return '#c4864b';
+  if (s.includes('copper')) return '#b86842';
+  return '#8a98a9';
+}
+
+function resolveRankBadge(rp, explicitLabel) {
+  if (explicitLabel && !/^no rank$/i.test(explicitLabel)) {
+    return { label: explicitLabel, rp: Number.isFinite(rp) ? Math.round(rp) : 0, color: rankColorForLabel(explicitLabel) };
+  }
+  if (!rp || rp <= 0) return null;
+  return rpToRank(rp);
+}
+
+function orientScoresForOutcome(scores, outcome) {
+  if (!Array.isArray(scores) || scores.length < 2) return { myScore: 0, oppScore: 0, hasScore: false };
+  const a = Number(scores[0] ?? 0);
+  const b = Number(scores[1] ?? 0);
+  if (outcome === 'win') return { myScore: Math.max(a, b), oppScore: Math.min(a, b), hasScore: true };
+  if (outcome === 'loss') return { myScore: Math.min(a, b), oppScore: Math.max(a, b), hasScore: true };
+  return { myScore: a, oppScore: b, hasScore: true };
 }
 
 function renderReadOnlyRpPill(meta) {
@@ -43,12 +91,96 @@ export function renderMatchLogView(container, args) {
     onPickFolder,
     onPickRecFiles,
     onOpenStatsCcMatch,
+    onUploadReplayForMatch,
   } = args;
 
   const allMatches = dataset?.matches || [];
 
-  // Clean empty onboarding state when 0 matches are imported
-  if (allMatches.length === 0) {
+  // Perspective profiles
+  const perspectiveList = [...state.trackedProfiles];
+  const firstRecMatch = allMatches.find((m) => m.recordedBy);
+  const firstRecName = firstRecMatch?.identities.get(firstRecMatch.recordedBy);
+  if (firstRecName && !perspectiveList.some((p) =>
+    p.name.toLowerCase() === firstRecName.toLowerCase() ||
+    (p.aliases || []).some((a) => a.toLowerCase() === firstRecName.toLowerCase()))) {
+    perspectiveList.push({ name: firstRecName, aliases: [] });
+  }
+
+  const activePerspName = state.matchLog.perspective || perspectiveList[0]?.name || '';
+  const activePerspObj = perspectiveList.find((p) => p.name.toLowerCase() === activePerspName.toLowerCase())
+    || (activePerspName ? { name: activePerspName, aliases: [] } : null);
+  const metaMap = state.matchMetaMap || {};
+  const ccToRec = state.ccToRecKey || {};
+  const liveRanks = state.liveRanks || {};
+
+  // Build auto-added stats.cc-only entries (games without an uploaded .rec replay yet) for active perspective
+  const allCcOnly = [];
+  if (activePerspObj) {
+    const seenCcIds = new Set();
+    for (const h of allProfileHandles(activePerspObj)) {
+      const lr = liveRanks[h.toLowerCase()];
+      if (!lr || !Array.isArray(lr.recentMatches)) continue;
+      for (const rm of lr.recentMatches) {
+        if (!rm?.id || ccToRec[rm.id] || seenCcIds.has(rm.id)) continue;
+        seenCcIds.add(rm.id);
+        const queue = rm.queue || (rm.playlist === 'ranked-solo' ? 'solo' : 'flex');
+        const hasDelta = rm.rpDelta !== null && rm.rpDelta !== undefined && Number.isFinite(Number(rm.rpDelta));
+        const rawDelta = hasDelta ? Math.round(Number(rm.rpDelta)) : null;
+        const isPlacement = Boolean(rm.isPlacement) || (rawDelta !== null && Math.abs(rawDelta) >= 500);
+        const usableDelta = (!isPlacement && (rm.sessionMatches || 1) <= 1 && rawDelta !== null && (rawDelta !== 0 || (rm.rpAfter || 0) > 0))
+          ? rawDelta
+          : null;
+        const { myScore, oppScore, hasScore } = orientScoresForOutcome(rm.scores, rm.outcome);
+        const result = rm.outcome === 'win' ? 'W' : rm.outcome === 'loss' ? 'L' : 'D';
+        const ts = Date.parse(rm.startedAt || rm.endedAt || '') || 0;
+        const seasonKey = rm.season || lr.seasonId || 'Y11S4';
+        const mapLabel = cleanMapName(rm.map);
+        const playedHandle = lr.name || h;
+        const isAltHandle = playedHandle.toLowerCase() !== activePerspObj.name.toLowerCase();
+        const kills = Number(rm.kills ?? 0);
+        const deaths = Number(rm.deaths ?? 0);
+        const totalR = hasScore ? myScore + oppScore : 0;
+
+        allCcOnly.push({
+          isStatsCcOnly: true,
+          ccMatch: rm,
+          statsCcMatchId: rm.id,
+          seasonKey,
+          mapLabel,
+          timestamp: ts,
+          dateLabel: formatShortDate(rm.startedAt || rm.endedAt),
+          perspDisplay: activePerspObj.name,
+          playedHandle,
+          isAltHandle,
+          myScore,
+          oppScore,
+          hasScore,
+          scoreText: hasScore ? `${myScore} – ${oppScore}` : '—',
+          roundCount: totalR,
+          result,
+          queue,
+          kills,
+          deaths,
+          kd: deaths > 0 ? kills / deaths : kills,
+          rankBadge: resolveRankBadge(rm.rpAfter, rm.rankLabel),
+          perspMeta: {
+            statsCcMatchId: rm.id,
+            queue,
+            rpDelta: usableDelta,
+            rawDelta,
+            rpAfter: rm.rpAfter !== null && rm.rpAfter !== undefined ? Number(rm.rpAfter) : null,
+            rankLabel: rm.rankLabel || null,
+            isPlacement,
+          },
+          rpDelta: usableDelta,
+          searchHaystack: `${mapLabel} ${rm.map} ${seasonKey} ${queue === 'solo' ? 'solo duo' : 'flex'} ${playedHandle} ${activePerspObj.name} stats.cc no replay`.toLowerCase(),
+        });
+      }
+    }
+  }
+
+  // Clean empty onboarding state ONLY when BOTH 0 replays and 0 stats.cc games exist
+  if (allMatches.length === 0 && allCcOnly.length === 0) {
     container.innerHTML = `
       <div class="empty-hero">
         <div class="empty-hero-inner">
@@ -85,31 +217,21 @@ export function renderMatchLogView(container, args) {
     return;
   }
 
-  // Seasons list across all matches (newest first)
-  const seasonsList = Array.from(new Set(allMatches.map((m) => m.season || 'Unknown')))
-    .sort((a, b) => seasonSortKey(b) - seasonSortKey(a));
+  // Seasons list across replays + stats.cc-only games (newest first)
+  const seasonsList = Array.from(new Set([
+    ...allMatches.map((m) => m.season || 'Unknown'),
+    ...allCcOnly.map((c) => c.seasonKey || 'Unknown'),
+  ])).sort((a, b) => seasonSortKey(b) - seasonSortKey(a));
   const seasonFilter = state.seasonFilter || 'all';
   const seasonMatches = seasonFilter === 'all'
     ? allMatches
     : allMatches.filter((m) => (m.season || 'Unknown') === seasonFilter);
+  const seasonCcOnly = seasonFilter === 'all'
+    ? allCcOnly
+    : allCcOnly.filter((c) => (c.seasonKey || 'Unknown') === seasonFilter);
 
-  // Perspective profiles
-  const perspectiveList = [...state.trackedProfiles];
-  const firstRecMatch = allMatches.find((m) => m.recordedBy);
-  const firstRecName = firstRecMatch?.identities.get(firstRecMatch.recordedBy);
-  if (firstRecName && !perspectiveList.some((p) =>
-    p.name.toLowerCase() === firstRecName.toLowerCase() ||
-    (p.aliases || []).some((a) => a.toLowerCase() === firstRecName.toLowerCase()))) {
-    perspectiveList.push({ name: firstRecName, aliases: [] });
-  }
-
-  const activePerspName = state.matchLog.perspective || perspectiveList[0]?.name || '';
-  const activePerspObj = perspectiveList.find((p) => p.name.toLowerCase() === activePerspName.toLowerCase())
-    || (activePerspName ? { name: activePerspName, aliases: [] } : null);
-  const metaMap = state.matchMetaMap || {};
-
-  // Enrich each match with analytics, perspective stats & read-only verified stats.cc metadata
-  const enriched = seasonMatches.map((m) => {
+  // Enrich each .rec replay match with analytics, perspective stats & verified stats.cc metadata
+  const enrichedRec = seasonMatches.map((m) => {
     const an = computeAnalytics(m.rounds);
     const resolved = activePerspObj ? resolvePlayerInMatch(m, activePerspObj) : null;
     const perspLabel = resolved?.label || (!activePerspObj ? m.recordedBy : '') || '';
@@ -133,16 +255,22 @@ export function renderMatchLogView(container, args) {
     const matchEntry = metaMap[m.key] || null;
     const perspMeta = (activePerspObj && matchEntry?.byProfile?.[activePerspObj.name.toLowerCase()]) || null;
     const anyProfMeta = matchEntry?.byProfile ? Object.values(matchEntry.byProfile)[0] || null : null;
-    const statsCcMatchId = perspMeta?.statsCcMatchId || anyProfMeta?.statsCcMatchId || null;
-    const queue = perspMeta?.queue || matchEntry?.queue || null; // 'solo' | 'flex' | null
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.matchId || ''));
+    const statsCcMatchId = perspMeta?.statsCcMatchId || matchEntry?.statsCcMatchId || anyProfMeta?.statsCcMatchId || (isUuid ? m.matchId : null);
+    const queue = perspMeta?.queue || matchEntry?.queue || null;
     const rpDelta = perspMeta && typeof perspMeta.rpDelta === 'number' ? perspMeta.rpDelta : null;
+    const mapLabel = cleanMapName(m.map);
 
     const allNames = Array.from(m.identities.values());
     const allOps = Array.from(new Set(m.rounds.flatMap((r) => r.players.map((p) => p.operator))));
     const playedHandle = resolved?.matchedHandle || (perspLabel ? getDisplayName(perspLabel) : '');
     const isAltHandle = Boolean(activePerspObj && playedHandle && playedHandle.toLowerCase() !== activePerspObj.name.toLowerCase());
     return {
+      isStatsCcOnly: false,
       match: m,
+      mapLabel,
+      timestamp: m.timestamp || 0,
+      roundCount: m.rounds.length,
       seasonKey: m.season || 'Unknown',
       an,
       perspLabel,
@@ -158,45 +286,55 @@ export function renderMatchLogView(container, args) {
       perspMeta,
       statsCcMatchId,
       rpDelta,
-      searchHaystack: `${m.map} ${m.key} ${m.season} ${m.matchType} ${queue === 'solo' ? 'solo duo' : queue === 'flex' ? 'flex' : ''} ${allNames.join(' ')} ${allOps.join(' ')}`.toLowerCase(),
+      kills: perspStats?.kills ?? 0,
+      deaths: perspStats?.deaths ?? 0,
+      searchHaystack: `${mapLabel} ${m.map} ${m.key} ${m.season} ${m.matchType} ${queue === 'solo' ? 'solo duo' : queue === 'flex' ? 'flex' : ''} ${allNames.join(' ')} ${allOps.join(' ')}`.toLowerCase(),
     };
   });
 
-  const mapsList = Array.from(new Set(seasonMatches.map((m) => m.map))).sort();
+  const allItems = [...enrichedRec, ...seasonCcOnly];
+  const mapsList = Array.from(new Set(allItems.map((e) => e.mapLabel))).sort();
   const q = (state.matchLog.search || '').trim().toLowerCase();
   const mapFilter = state.matchLog.map || 'all';
-  const queueFilter = state.matchLog.queue || 'all'; // 'all' | 'solo' | 'flex'
+  const queueFilter = state.matchLog.queue || 'all';
   const resFilter = state.matchLog.result || 'all';
   const sortMode = state.matchLog.sort || 'newest';
 
-  const filtered = enriched.filter((e) => {
-    if (mapFilter !== 'all' && e.match.map !== mapFilter) return false;
+  const filtered = allItems.filter((e) => {
+    if (mapFilter !== 'all' && e.mapLabel !== mapFilter) return false;
     if (queueFilter !== 'all' && e.queue !== queueFilter) return false;
     if (resFilter !== 'all' && e.result !== resFilter) return false;
     if (q && !e.searchHaystack.includes(q)) return false;
     return true;
   });
 
-  // Summary KPIs reflect the active queue & season filter
-  const kpiSource = queueFilter === 'all' ? enriched : enriched.filter((e) => e.queue === queueFilter);
+  // Summary KPIs reflect the active queue & season filter across replays + stats.cc-only matches
+  const kpiSource = queueFilter === 'all' ? allItems : allItems.filter((e) => e.queue === queueFilter);
+  const kpiRec = kpiSource.filter((e) => !e.isStatsCcOnly);
+  const kpiCcOnly = kpiSource.filter((e) => e.isStatsCcOnly);
   const wins = kpiSource.filter((e) => e.result === 'W').length;
   const losses = kpiSource.filter((e) => e.result === 'L').length;
   const draws = kpiSource.filter((e) => e.result === 'D').length;
-  const totalRounds = kpiSource.reduce((s, e) => s + e.match.rounds.length, 0);
-  const perspK = kpiSource.reduce((s, e) => s + (e.perspStats?.kills || 0), 0);
-  const perspD = kpiSource.reduce((s, e) => s + (e.perspStats?.deaths || 0), 0);
-  const perspHS = kpiSource.reduce((s, e) => s + (e.perspStats?.headshots || 0), 0);
-  const perspKostR = kpiSource.reduce((s, e) => s + (e.perspStats?.kostRounds || 0), 0);
-  const perspR = kpiSource.reduce((s, e) => s + (e.perspStats?.rounds || 0), 0);
+  const totalRounds = kpiSource.reduce((s, e) => s + (e.roundCount || 0), 0);
+  const perspK = kpiSource.reduce((s, e) => s + (e.isStatsCcOnly ? e.kills : (e.perspStats?.kills || 0)), 0);
+  const perspD = kpiSource.reduce((s, e) => s + (e.isStatsCcOnly ? e.deaths : (e.perspStats?.deaths || 0)), 0);
+  const perspHS = kpiRec.reduce((s, e) => s + (e.perspStats?.headshots || 0), 0);
+  const recPerspK = kpiRec.reduce((s, e) => s + (e.perspStats?.kills || 0), 0);
+  const perspKostR = kpiRec.reduce((s, e) => s + (e.perspStats?.kostRounds || 0), 0);
+  const perspR = kpiRec.reduce((s, e) => s + (e.perspStats?.rounds || 0), 0);
   const netRp = kpiSource.reduce((s, e) => s + (e.rpDelta ?? 0), 0);
   const rpCount = kpiSource.filter((e) => e.rpDelta !== null).length;
 
   filtered.sort((a, b) => {
-    if (sortMode === 'oldest') return (a.match.timestamp || 0) - (b.match.timestamp || 0) || a.match.key.localeCompare(b.match.key);
-    if (sortMode === 'map') return a.match.map.localeCompare(b.match.map);
-    if (sortMode === 'rounds') return b.match.rounds.length - a.match.rounds.length;
-    if (sortMode === 'kills') return (b.perspStats?.kills ?? b.an.kpis.totalKills) - (a.perspStats?.kills ?? a.an.kpis.totalKills);
-    return (b.match.timestamp || 0) - (a.match.timestamp || 0) || b.match.key.localeCompare(a.match.key);
+    if (sortMode === 'oldest') return (a.timestamp || 0) - (b.timestamp || 0);
+    if (sortMode === 'map') return a.mapLabel.localeCompare(b.mapLabel);
+    if (sortMode === 'rounds') return (b.roundCount || 0) - (a.roundCount || 0);
+    if (sortMode === 'kills') {
+      const ak = a.isStatsCcOnly ? a.kills : (a.perspStats?.kills ?? a.an.kpis.totalKills);
+      const bk = b.isStatsCcOnly ? b.kills : (b.perspStats?.kills ?? b.an.kpis.totalKills);
+      return bk - ak;
+    }
+    return (b.timestamp || 0) - (a.timestamp || 0);
   });
 
   const groupBySeason = seasonFilter === 'all' && (sortMode === 'newest' || sortMode === 'oldest');
@@ -214,14 +352,70 @@ export function renderMatchLogView(container, args) {
     seasonGroups.push({ season: null, items: filtered });
   }
 
-  const cleanMap = (name) => String(name || 'Unknown').replace(/Y\d+$/, '');
+  const ccOnlyPreviewById = new Map(seasonCcOnly.map((c) => [c.statsCcMatchId, c]));
+
+  const renderCcOnlyCard = (item) => {
+    const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
+    const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH';
+    return `
+      <div class="match-card cc-only-card ${resClass}">
+        <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
+          <div class="match-res-col">
+            <span class="res-pill ${resClass}">${resLabel}</span>
+            <div class="mono match-score">${esc(item.scoreText)}</div>
+          </div>
+
+          <div class="match-info-col">
+            <div class="match-title-row">
+              <strong>${esc(item.mapLabel)}</strong>
+              <span class="tag ${item.queue === 'solo' ? 'tag-def' : 'tag-atk'}">${item.queue === 'solo' ? 'SOLO/DUO' : 'FLEX'}</span>
+              ${item.seasonKey ? `<span class="tag tag-neutral">${esc(item.seasonKey)}</span>` : ''}
+              <span class="tag tag-cc-only">NO REPLAY</span>
+            </div>
+            <div class="match-meta-row mono">
+              <span>${esc(item.dateLabel)}</span>
+              ${item.roundCount ? `<span>·</span><span>${item.roundCount}R</span>` : ''}
+              <span>·</span>
+              <span>Auto-synced via stats.cc</span>
+            </div>
+          </div>
+
+          <div class="match-player-col">
+            <div class="match-player-head">
+              <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
+              ${item.isAltHandle ? `<span class="tag tag-neutral" style="font-size:10px;padding:1px 5px">as ${esc(item.playedHandle)}</span>` : ''}
+              <span class="mono" style="color:${item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">
+                ${item.kills}–${item.deaths} (${item.kd.toFixed(2)})
+              </span>
+            </div>
+            <div class="mono match-player-sub">
+              ${item.rankBadge
+                ? `<span style="color:${item.rankBadge.color}">${esc(item.rankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}</span>`
+                : 'Click Scoreboard for all 10 players &amp; rounds'}
+            </div>
+          </div>
+
+          <div class="match-actions-col">
+            ${renderReadOnlyRpPill(item.perspMeta)}
+            <button class="btn btn-sm" data-open-cc-match="${esc(item.statsCcMatchId)}">Scoreboard</button>
+            <button class="btn btn-sm btn-primary" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload Replay</button>
+          </div>
+        </div>
+      </div>
+    `;
+  };
 
   const renderMatchCard = (item) => {
+    if (item.isStatsCcOnly) return renderCcOnlyCard(item);
     const m = item.match;
     const isOpen = state.matchLog.expandedKey === m.key;
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : item.result === 'D' ? 'DRAW' : 'MATCH';
     const scoreText = item.perspTeam !== null ? `${item.myScore} – ${item.oppScore}` : `${m.finalScore.team0} – ${m.finalScore.team1}`;
+
+    // Verify .rec K-D accuracy against official stats.cc record
+    const hasCcVerify = Boolean(item.perspStats && item.perspMeta && typeof item.perspMeta.ccKills === 'number');
+    const exactMatchCc = hasCcVerify && item.perspStats.kills === item.perspMeta.ccKills && item.perspStats.deaths === item.perspMeta.ccDeaths;
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
@@ -233,13 +427,18 @@ export function renderMatchLogView(container, args) {
 
           <div class="match-info-col">
             <div class="match-title-row">
-              <strong>${esc(cleanMap(m.map))}</strong>
+              <strong>${esc(item.mapLabel)}</strong>
               ${item.queue === 'solo'
                 ? '<span class="tag tag-def">SOLO/DUO</span>'
                 : item.queue === 'flex'
                   ? '<span class="tag tag-atk">FLEX</span>'
                   : `<span class="tag tag-neutral">${esc(m.matchType || 'Ranked')}</span>`}
               ${m.season ? `<span class="tag tag-neutral">${esc(m.season)}</span>` : ''}
+              ${m.ccFillRoundCount > 0
+                ? `<span class="tag tag-def" title="Stitched disconnected replay · ${m.ccFillRoundCount} missing round(s) backfilled from stats.cc">+${m.ccFillRoundCount}R stats.cc</span>`
+                : m.missingRoundNums?.length > 0
+                  ? `<span class="tag tag-warn" title="Missing round(s) ${m.missingRoundNums.join(', ')} (disconnect)">Missing R${m.missingRoundNums.join(',')}</span>`
+                  : ''}
             </div>
             <div class="match-meta-row mono">
               <span>${esc(m.dateLabel)}</span>
@@ -249,10 +448,10 @@ export function renderMatchLogView(container, args) {
               <span>${item.an.kpis.totalKills}K</span>
               ${item.an.kpis.plantCompleted ? `<span>· ${item.an.kpis.plantCompleted}P</span>` : ''}
             </div>
-            <div class="round-pips" title="Round winners (Amber = ATK, Cyan = DEF)">
+            <div class="round-pips" title="Round winners (Amber = ATK, Cyan = DEF · Dashed = filled via stats.cc)">
               ${item.an.roundSummaries.map((rs) => {
                 const myWon = item.perspTeam !== null ? rs.winnerTeam === item.perspTeam : rs.winnerSide === 'attack';
-                return `<span class="pip ${rs.winnerSide === 'attack' ? 'pip-atk' : 'pip-def'} ${item.perspTeam !== null ? (myWon ? 'pip-mine' : 'pip-opp') : ''}" title="R${rs.roundNum}: ${rs.winnerSide.toUpperCase()} (${rs.winCondition})"></span>`;
+                return `<span class="pip ${rs.winnerSide === 'attack' ? 'pip-atk' : 'pip-def'} ${item.perspTeam !== null ? (myWon ? 'pip-mine' : 'pip-opp') : ''} ${rs.isStatsCcFill ? 'pip-cc' : ''}" title="R${rs.roundNum}: ${rs.winnerSide.toUpperCase()} (${rs.winCondition})${rs.isStatsCcFill ? ' · Filled via stats.cc' : ''}"></span>`;
               }).join('')}
             </div>
           </div>
@@ -265,6 +464,11 @@ export function renderMatchLogView(container, args) {
                 <span class="mono" style="color:${item.perspStats.kd >= 1.1 ? 'var(--good)' : item.perspStats.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">
                   ${item.perspStats.kills}–${item.perspStats.deaths} (${item.perspStats.kd.toFixed(2)})
                 </span>
+                ${exactMatchCc
+                  ? '<span class="verify-tick mono" title="Verified exact match with official stats.cc K–D">✓</span>'
+                  : hasCcVerify
+                    ? `<span class="tag tag-neutral mono" style="font-size:10px;padding:1px 5px" title="Official stats.cc K–D (${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths})">cc ${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths}</span>`
+                    : ''}
               </div>
               <div class="mono match-player-sub">
                 ${item.perspStats.hsPct.toFixed(0)}% HS · ${item.perspStats.kostPct.toFixed(0)}% KOST · ${item.perspStats.openingKills}/${item.perspStats.openingDeaths} FK/FD
@@ -279,7 +483,7 @@ export function renderMatchLogView(container, args) {
           <div class="match-actions-col">
             ${renderReadOnlyRpPill(item.perspMeta)}
             <button class="btn btn-sm" data-inspect-match="${esc(m.key)}">Inspect</button>
-            <button class="btn btn-sm btn-ghost" data-replay-match="${esc(m.rounds[0]?.id || '')}">Replay</button>
+            <button class="btn btn-sm btn-ghost" data-replay-match="${esc(m.rounds.find((r) => !r.isStatsCcFill)?.id || '')}">Replay</button>
             <button class="btn btn-sm btn-ghost" data-hm-match="${esc(m.key)}">Heatmap</button>
             <button class="btn btn-sm btn-ghost btn-icon" data-del-match="${esc(m.key)}" title="Remove match from log" style="color:var(--text-muted)">✕</button>
           </div>
@@ -295,7 +499,7 @@ export function renderMatchLogView(container, args) {
       <div class="kpi-card">
         <div class="kpi-label">${seasonFilter === 'all' ? 'Matches' : `${esc(seasonFilter)} Matches`}</div>
         <div class="kpi-value">${kpiSource.length}</div>
-        <div class="kpi-sub">${totalRounds} rounds · ${seasonsList.length} season${seasonsList.length === 1 ? '' : 's'}</div>
+        <div class="kpi-sub">${kpiRec.length} replay${kpiRec.length === 1 ? '' : 's'}${kpiCcOnly.length ? ` · ${kpiCcOnly.length} stats.cc-only` : ` · ${totalRounds}R`}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Record'}</div>
@@ -304,11 +508,11 @@ export function renderMatchLogView(container, args) {
       </div>
       <div class="kpi-card">
         <div class="kpi-label">${activePerspObj ? 'K/D Ratio' : 'Total Kills'}</div>
-        <div class="kpi-value">${perspR > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiSource.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
-        <div class="kpi-sub">${perspR > 0 ? `${perspK}K / ${perspD}D · ${perspK ? ((perspHS / perspK) * 100).toFixed(0) : 0}% HS` : 'Across matches'}</div>
+        <div class="kpi-value">${perspK + perspD > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiRec.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
+        <div class="kpi-sub">${perspK + perspD > 0 ? `${perspK}K / ${perspD}D${recPerspK ? ` · ${((perspHS / recPerspK) * 100).toFixed(0)}% HS` : ''}` : 'Across matches'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? 'KOST %' : 'Maps Played'}</div>
+        <div class="kpi-label">${activePerspObj ? 'Replay KOST %' : 'Maps Played'}</div>
         <div class="kpi-value">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}%` : mapsList.length}</div>
         <div class="kpi-sub">${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}</div>
       </div>
@@ -328,13 +532,13 @@ export function renderMatchLogView(container, args) {
             <button data-ml-queue="solo" class="${queueFilter === 'solo' ? 'active-def' : ''}">Solo/Duo</button>
             <button data-ml-queue="flex" class="${queueFilter === 'flex' ? 'active-atk' : ''}">Flex</button>
           </div>
-          <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${filtered.length}/${seasonMatches.length}</span>
+          <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${filtered.length}/${allItems.length}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <input id="ml-search" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:155px;padding:5px 8px;font-size:12.5px" />
           <select id="ml-map" style="padding:5px 8px;font-size:12.5px">
             <option value="all">All Maps</option>
-            ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(cleanMap(mp))}</option>`).join('')}
+            ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(mp)}</option>`).join('')}
           </select>
           <select id="ml-result" style="padding:5px 8px;font-size:12.5px">
             <option value="all" ${resFilter === 'all' ? 'selected' : ''}>All Results</option>
@@ -359,7 +563,7 @@ export function renderMatchLogView(container, args) {
       </div>
 
       <div class="panel-body" style="padding:12px">
-        ${filtered.length === 0 ? '<div class="empty-state">No replay matches match your active filters.</div>' : `
+        ${filtered.length === 0 ? '<div class="empty-state">No matches match your active filters.</div>' : `
           <div class="match-log-list">
             ${seasonGroups.map((grp) => {
               if (!grp.season) return grp.items.map(renderMatchCard).join('');
@@ -424,13 +628,33 @@ export function renderMatchLogView(container, args) {
   container.querySelectorAll('[data-open-prof]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onOpenProfile(b.dataset.openProf); }));
   container.querySelectorAll('[data-track-name]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onToggleTrack(b.dataset.trackName); }));
   container.querySelectorAll('[data-open-round]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onOpenReplay(b.dataset.openRound); }));
-  container.querySelectorAll('[data-open-cc-match]').forEach((b) => {
+
+  container.querySelectorAll('[data-open-cc-match]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-upload-cc-match]') || e.target.closest('[data-open-prof]')) return;
+      e.stopPropagation();
+      const id = el.dataset.openCcMatch;
+      if (!id) return;
+      const ccItem = ccOnlyPreviewById.get(id);
+      const preview = ccItem
+        ? ccItem.ccMatch
+        : { map: el.dataset.ccMap || '', queue: el.dataset.ccQueue || '' };
+      onOpenStatsCcMatch?.(id, preview);
+    });
+  });
+
+  container.querySelectorAll('[data-upload-cc-match]').forEach((b) => {
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      const id = b.dataset.openCcMatch;
-      const map = b.dataset.ccMap || '';
-      const queue = b.dataset.ccQueue || '';
-      if (id) onOpenStatsCcMatch?.(id, { map, queue });
+      const id = b.dataset.uploadCcMatch;
+      const item = ccOnlyPreviewById.get(id);
+      onUploadReplayForMatch?.(item ? {
+        id,
+        map: item.mapLabel,
+        queue: item.queue,
+        scoreStr: item.scoreText,
+        dateLabel: item.dateLabel,
+      } : { id });
     });
   });
 }
@@ -467,12 +691,24 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
     <div class="match-drawer">
       ${statsCcMatchId ? `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <span class="mono" style="font-size:11px;color:var(--text-muted)">Paired with official stats.cc Ranked match</span>
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">
+            ${match.ccFillRoundCount > 0
+              ? `Stitched ${match.recRoundCount} .rec round(s) + ${match.ccFillRoundCount} missing round(s) backfilled from stats.cc`
+              : 'Verified & paired with official stats.cc Ranked match'}
+          </span>
           <button class="btn btn-sm" data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}" style="padding:3px 9px;font-size:11.5px">Full stats.cc Scoreboard (Ranks &amp; RP) ↗</button>
         </div>
       ` : ''}
       <div class="round-strip" style="margin-bottom:12px">
-        ${an.roundSummaries.map((rs) => `
+        ${an.roundSummaries.map((rs) => rs.isStatsCcFill ? `
+          <button class="round-chip cc-fill-chip" style="min-width:102px;padding:6px 8px" ${statsCcMatchId ? `data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}"` : 'disabled'} title="Round ${rs.roundNum} backfilled from stats.cc (disconnected — click to view stats.cc scoreboard)">
+            <div class="round-chip-top">
+              <span>R${rs.roundNum}</span>
+              <span class="tag tag-neutral" style="font-size:9px;padding:0 4px">stats.cc</span>
+            </div>
+            <div class="round-chip-meta">${esc(rs.winCondition)}</div>
+          </button>
+        ` : `
           <button class="round-chip" style="min-width:96px;padding:6px 8px" data-open-round="${esc(rs.id)}">
             <div class="round-chip-top">
               <span>R${rs.roundNum}</span>

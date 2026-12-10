@@ -1,8 +1,8 @@
 // render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs (Overview | Ranked & RP Log | Combat DNA),
 // read-only verified stats.cc Ranked Solo/Duo & Flex ranks, and per-match RP history.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=10';
-import { allProfileHandles, rpToRank } from './storage.js?v=10';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=11';
+import { allProfileHandles, rpToRank } from './storage.js?v=11';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -116,6 +116,7 @@ export function renderProfilesView(container, {
   onSyncLiveRank,
   onOpenCloud,
   onOpenStatsCcMatch,
+  onUploadReplayForMatch,
 }) {
   const tracked = state.trackedProfiles || [];
   const knownPlayers = getAllKnownPlayers(dataset);
@@ -301,7 +302,7 @@ export function renderProfilesView(container, {
       renderProfilesView(container, {
         dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
         onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch, onUploadReplayForMatch,
       });
     });
   });
@@ -312,7 +313,7 @@ export function renderProfilesView(container, {
       renderProfilesView(container, {
         dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
         onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch, onUploadReplayForMatch,
       });
     });
   });
@@ -352,7 +353,7 @@ export function renderProfilesView(container, {
   const ccGameById = new Map(allCcGames.map((g) => [g.id, g]));
   container.querySelectorAll('[data-open-cc-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-inspect-match]') || e.target.closest('a')) return;
+      if (e.target.closest('[data-inspect-match]') || e.target.closest('[data-upload-cc-match]') || e.target.closest('a')) return;
       e.stopPropagation();
       const id = el.dataset.openCcMatch;
       if (!id) return;
@@ -360,9 +361,31 @@ export function renderProfilesView(container, {
     });
   });
 
+  container.querySelectorAll('[data-upload-cc-match]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = el.dataset.uploadCcMatch;
+      const g = ccGameById.get(id);
+      if (!g) { onUploadReplayForMatch?.({ id }); return; }
+      const scores = Array.isArray(g.scores) && g.scores.length >= 2 ? g.scores : null;
+      const scoreStr = scores
+        ? (g.outcome === 'win' ? `${Math.max(scores[0], scores[1])} – ${Math.min(scores[0], scores[1])}`
+          : g.outcome === 'loss' ? `${Math.min(scores[0], scores[1])} – ${Math.max(scores[0], scores[1])}`
+          : `${scores[0]} – ${scores[1]}`)
+        : '';
+      onUploadReplayForMatch?.({
+        id,
+        map: cleanMapSlug(g.map),
+        queue: g.queue,
+        scoreStr,
+        dateLabel: formatShortTime(g.startedAt || g.endedAt),
+      });
+    });
+  });
+
   container.querySelectorAll('[data-inspect-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-open-cc-match]')) return;
+      if (e.target.closest('[data-open-cc-match]') || e.target.closest('[data-upload-cc-match]')) return;
       e.stopPropagation();
       onInspectMatch(el.dataset.inspectMatch);
     });
@@ -712,7 +735,11 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
               const isLoss = g.outcome === 'loss';
               const resTag = isWin ? 'tag-good' : isLoss ? 'tag-bad' : 'tag-neutral';
               const resLbl = isWin ? 'W' : isLoss ? 'L' : '—';
-              const scoreTxt = Array.isArray(g.scores) ? `${g.scores[0]}–${g.scores[1]}` : '—';
+              const scoreTxt = Array.isArray(g.scores) && g.scores.length >= 2
+                ? (isWin ? `${Math.max(g.scores[0], g.scores[1])}–${Math.min(g.scores[0], g.scores[1])}`
+                  : isLoss ? `${Math.min(g.scores[0], g.scores[1])}–${Math.max(g.scores[0], g.scores[1])}`
+                  : `${g.scores[0]}–${g.scores[1]}`)
+                : '—';
               const badge = resolveRankBadge(g.rpAfter, g.rankLabel);
               return `
                 <tr class="clickable-row" data-open-cc-match="${esc(g.id)}" title="Click to open full 10-player scoreboard via stats.cc">
@@ -732,7 +759,9 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                   <td>
                     <div style="display:inline-flex;gap:4px;align-items:center">
                       <button class="btn btn-sm" data-open-cc-match="${esc(g.id)}" style="padding:2px 8px;font-size:11px">Scoreboard</button>
-                      ${recKey ? `<button class="btn btn-sm btn-ghost" data-inspect-match="${esc(recKey)}" style="padding:2px 7px;font-size:11px" title="Inspect imported .rec replay telemetry">.rec ↗</button>` : ''}
+                      ${recKey
+                        ? `<button class="btn btn-sm btn-ghost" data-inspect-match="${esc(recKey)}" style="padding:2px 7px;font-size:11px" title="Inspect imported .rec replay telemetry">.rec ↗</button>`
+                        : `<button class="btn btn-sm btn-ghost" data-upload-cc-match="${esc(g.id)}" style="padding:2px 7px;font-size:11px;color:var(--atk)" title="Upload .rec replay for this game">Upload .rec</button>`}
                     </div>
                   </td>
                 </tr>

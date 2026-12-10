@@ -1,40 +1,42 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=10';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=10';
-import { createDemoDataset } from './sample-data.js?v=10';
-import { computeAnalytics } from './analytics.js?v=10';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=11';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=11';
+import { createDemoDataset } from './sample-data.js?v=11';
+import { computeAnalytics } from './analytics.js?v=11';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
   loadRpStore, saveRpStore, mergeRpStores, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=10';
+} from './storage.js?v=11';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
-  syncLiveRanks, downloadBackupJSON, parseBackupJSON, autoMatchStatsCcRp,
-} from './cloud.js?v=10';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=10';
-import { renderMatchLogView } from './render-matchlog.js?v=10';
-import { renderProfilesView } from './render-profiles.js?v=10';
-import { renderOverview } from './render-overview.js?v=10';
-import { renderHeatmapView } from './render-heatmap.js?v=10';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=10';
-import { renderWeaponsView } from './render-weapons.js?v=10';
-import { renderPacingView } from './render-pacing.js?v=10';
-import { renderIntelView } from './render-intel.js?v=10';
-import { renderInfoView } from './render-info.js?v=10';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=10';
+  syncLiveRanks, fetchStatsCcMatch, downloadBackupJSON, parseBackupJSON,
+  autoMatchStatsCcRp, enrichDatasetWithStatsCc,
+} from './cloud.js?v=11';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=11';
+import { renderMatchLogView } from './render-matchlog.js?v=11';
+import { renderProfilesView } from './render-profiles.js?v=11';
+import { renderOverview } from './render-overview.js?v=11';
+import { renderHeatmapView } from './render-heatmap.js?v=11';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=11';
+import { renderWeaponsView } from './render-weapons.js?v=11';
+import { renderPacingView } from './render-pacing.js?v=11';
+import { renderIntelView } from './render-intel.js?v=11';
+import { renderInfoView } from './render-info.js?v=11';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=11';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
 const emptyDataset = () => ({ matches: [], rounds: [], hasIdentity: false });
 
 const state = {
-  dataset: emptyDataset(),
+  rawDataset: emptyDataset(), // Pure .rec rounds (saved locally & synced to cloud)
+  dataset: emptyDataset(),    // Enriched dataset (with missing disconnected rounds filled from stats.cc)
   isDemo: false,
   activeTab: 'matchlog',
   seasonFilter: 'all',
@@ -47,6 +49,8 @@ const state = {
   rpStore: loadRpStore(),
   matchMetaMap: {}, // Read-only verified stats.cc match meta (queue, ±RP, rankAfter) per .rec matchKey
   ccToRecKey: {},   // stats.cc match UUID -> local .rec matchKey
+  ccMatchDetails: {}, // statsCcMatchId -> compacted stats.cc MatchDetails (for missing-round backfill)
+  ccBackfillAttempted: new Set(),
   cloudConfig: loadCloudConfig(),
   siteConfigApiUrl: '',
   effectiveApiUrl: '',
@@ -288,7 +292,13 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
     state.cloudConnected = Boolean(health.ok);
     state.cloudHasUbisoft = Boolean(health.hasRankApi || health.hasUbisoftAuth);
 
-    const existingKeys = new Set(state.isDemo ? [] : (state.dataset?.matches || []).map((m) => m.key));
+    const existingKeys = new Set();
+    if (!state.isDemo) {
+      for (const m of state.rawDataset?.matches || []) {
+        if (m.key) existingKeys.add(m.key);
+        for (const sk of m.sourceMatchKeys || []) existingKeys.add(sk);
+      }
+    }
     const remote = await pullFromCloud(apiUrl, {
       existingKeys,
       onProgress: ({ loaded, total }) => {
@@ -308,7 +318,7 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
 
     if (remote.rounds.length > 0) {
       const remoteDs = organizeDataset(remote.rounds);
-      const baseDs = state.isDemo ? emptyDataset() : state.dataset;
+      const baseDs = state.isDemo ? emptyDataset() : state.rawDataset;
       const merged = mergeDatasets(baseDs, remoteDs);
       await setDataset(merged.dataset, false, true);
       if (!silent) {
@@ -338,14 +348,60 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
   }
 }
 
+function isUuidStr(s) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
+}
+
+async function backfillIncompleteMatchesFromStatsCc() {
+  if (state.isDemo) return;
+  const apiUrl = getEffectiveApiUrl();
+  if (!apiUrl) return;
+  const incomplete = (state.rawDataset?.matches || []).filter((m) => {
+    if (m.missingRoundNums && m.missingRoundNums.length > 0) return true;
+    const meta = state.matchMetaMap[m.key];
+    if (meta?.byProfile) {
+      for (const pm of Object.values(meta.byProfile)) {
+        if (Array.isArray(pm.ccScores) && pm.ccScores.length >= 2) {
+          const ccTotal = Number(pm.ccScores[0] || 0) + Number(pm.ccScores[1] || 0);
+          if (ccTotal > m.rounds.length) return true;
+        }
+      }
+    }
+    return false;
+  });
+  if (!incomplete.length) return;
+
+  let fetchedAny = false;
+  for (const m of incomplete) {
+    const ccId = state.matchMetaMap[m.key]?.statsCcMatchId || (isUuidStr(m.matchId) ? m.matchId : null);
+    if (!ccId || state.ccMatchDetails[ccId] || state.ccBackfillAttempted.has(ccId)) continue;
+    state.ccBackfillAttempted.add(ccId);
+    try {
+      const res = await fetchStatsCcMatch(apiUrl, ccId);
+      if (res?.match) {
+        state.ccMatchDetails[ccId] = res.match;
+        fetchedAny = true;
+      }
+    } catch {
+      // Silently ignore if Worker hasn't deployed match endpoint yet or match unavailable
+    }
+  }
+  if (fetchedAny) {
+    state.dataset = enrichDatasetWithStatsCc(state.rawDataset, state.ccMatchDetails, state.matchMetaMap);
+    syncSelectors();
+    renderActiveView();
+  }
+}
+
 function applyAutoMatchedRp({ syncMeta = false } = {}) {
   if (state.isDemo) {
     state.matchMetaMap = {};
     state.ccToRecKey = {};
+    state.dataset = state.rawDataset;
     return 0;
   }
   const { matchedCount, rpStore, matchMetaMap, ccToRecKey } = autoMatchStatsCcRp({
-    dataset: state.dataset,
+    dataset: state.rawDataset,
     trackedProfiles: state.trackedProfiles,
     liveRanks: state.liveRanks,
     rpStore: state.rpStore,
@@ -353,9 +409,11 @@ function applyAutoMatchedRp({ syncMeta = false } = {}) {
   state.matchMetaMap = matchMetaMap || {};
   state.ccToRecKey = ccToRecKey || {};
   state.rpStore = saveRpStore(rpStore);
+  state.dataset = enrichDatasetWithStatsCc(state.rawDataset, state.ccMatchDetails, state.matchMetaMap);
   if (syncMeta && matchedCount > 0) {
     scheduleCloudMetaSync();
   }
+  backfillIncompleteMatchesFromStatsCc();
   return matchedCount;
 }
 
@@ -634,6 +692,7 @@ function renderActiveView() {
       onInspectMatch: inspectMatch,
       onOpenProfile: openProfile,
       onOpenCloud: openCloudModal,
+      onUploadReplay: openUploadForMatch,
     });
   };
 
@@ -656,13 +715,17 @@ function renderActiveView() {
       onOpenHeatmap: openMatchHeatmap,
       onSetSeason: setSeasonFilter,
       onDeleteMatch: async (matchKey) => {
-        const next = removeMatchFromDataset(state.dataset, matchKey);
+        const target = state.rawDataset?.matches?.find((m) => m.key === matchKey);
+        const cloudKeys = target?.sourceMatchKeys?.length ? target.sourceMatchKeys : [matchKey];
+        const next = removeMatchFromDataset(state.rawDataset, matchKey);
         await setDataset(next, state.isDemo && next.matches.length > 0, !state.isDemo);
         if (canAutoWriteCloud()) {
-          try {
-            await deleteMatchFromCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, matchKey);
-          } catch (err) {
-            appendCloudLog(`Cloud delete skipped: ${err.message || err}`);
+          for (const ck of cloudKeys) {
+            try {
+              await deleteMatchFromCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, ck);
+            } catch (err) {
+              appendCloudLog(`Cloud delete skipped (${ck}): ${err.message || err}`);
+            }
           }
         }
       },
@@ -670,6 +733,7 @@ function renderActiveView() {
       onPickFolder: pickFolder,
       onPickRecFiles: pickRecFiles,
       onOpenStatsCcMatch: openStatsCcMatch,
+      onUploadReplayForMatch: openUploadForMatch,
     });
   } else if (state.activeTab === 'profiles') {
     renderProfilesView(container, {
@@ -708,6 +772,7 @@ function renderActiveView() {
       onSyncLiveRank: (handles) => handleSyncLiveRanks(handles),
       onOpenCloud: openCloudModal,
       onOpenStatsCcMatch: openStatsCcMatch,
+      onUploadReplayForMatch: openUploadForMatch,
     });
   } else if (state.activeTab === 'overview') {
     renderOverview(container, {
@@ -744,6 +809,7 @@ function renderActiveView() {
 }
 
 async function setDataset(dataset, isDemo = false, persist = true) {
+  state.rawDataset = dataset;
   state.dataset = dataset;
   state.isDemo = isDemo;
   state.seasonFilter = 'all';
@@ -751,10 +817,11 @@ async function setDataset(dataset, isDemo = false, persist = true) {
   state.playerFilter = 'all';
   state.heatmap.map = null;
   state.heatmap.floor = 'all';
-  state.replay.roundId = dataset.rounds[0]?.id || null;
+  const firstPlayable = dataset.rounds.find((r) => !r.isStatsCcFill) || dataset.rounds[0];
+  state.replay.roundId = firstPlayable?.id || null;
   state.replay.t = null;
   state.replay.playing = false;
-  state.healthRoundId = dataset.rounds[0]?.id || null;
+  state.healthRoundId = firstPlayable?.id || null;
   state.anonymize = dataset.matches.length > 0 ? !dataset.hasIdentity : false;
 
   if (persist && !isDemo) {
@@ -768,7 +835,7 @@ async function setDataset(dataset, isDemo = false, persist = true) {
   renderActiveView();
 
   if (persist && !isDemo) {
-    const res = await saveRoundsToDB(dataset.rounds);
+    const res = await saveRoundsToDB(state.rawDataset.rounds);
     state.localSaveState = res.ok ? 'saved' : 'error';
     state.localSaveError = res.error || '';
     syncSelectors();
@@ -826,7 +893,7 @@ async function handleIncomingFiles(files) {
   appendImportLog(`Scanning ${files.length} file(s) locally...`);
 
   const includeRecNames = Boolean(document.getElementById('chk-rec-names')?.checked);
-  const appendMode = Boolean(document.getElementById('chk-append')?.checked) && !state.isDemo && state.dataset.rounds.length > 0;
+  const appendMode = Boolean(document.getElementById('chk-append')?.checked) && !state.isDemo && state.rawDataset.rounds.length > 0;
 
   try {
     const incoming = await ingestFiles(files, {
@@ -848,7 +915,7 @@ async function handleIncomingFiles(files) {
 
     let finalDataset = incoming;
     if (appendMode) {
-      const merged = mergeDatasets(state.dataset, incoming);
+      const merged = mergeDatasets(state.rawDataset, incoming);
       finalDataset = merged.dataset;
       appendImportLog(`Merged! Added ${merged.addedRounds} new round(s)${merged.skippedDupes ? `, skipped ${merged.skippedDupes} duplicate(s)` : ''}. Total: ${finalDataset.matches.length} match(es), ${finalDataset.rounds.length} round(s).`);
     } else {
@@ -864,10 +931,18 @@ async function handleIncomingFiles(files) {
     }
 
     if (canAutoWriteCloud() && incoming.matches.length > 0) {
-      updateProgressUI(true, 1, 1, `Syncing ${incoming.matches.length} match(es) to website cloud…`);
+      // Push the final stitched match objects for every newly imported matchId/key
+      const touchedIds = new Set(incoming.matches.map((m) => String(m.matchId || m.key).toLowerCase()));
+      const matchesToPush = finalDataset.matches.filter((m) =>
+        touchedIds.has(String(m.matchId || m.key).toLowerCase()) ||
+        (m.sourceMatchKeys || []).some((sk) => touchedIds.has(sk.toLowerCase())),
+      );
+      const pushList = matchesToPush.length ? matchesToPush : incoming.matches;
+      updateProgressUI(true, 1, 1, `Syncing ${pushList.length} match(es) to website cloud…`);
       try {
-        await pushMatchesSequential(incoming.matches, { logFn: appendImportLog });
+        await pushMatchesSequential(pushList, { logFn: appendImportLog });
       } catch (err) {
+        appendCloudLog(`Website cloud save skipped: ${err.message || err}`);
         appendImportLog(`Website cloud save skipped: ${err.message || err}`);
       }
     }
@@ -909,10 +984,38 @@ function exportScoreboardCSV() {
 }
 
 function openModal() {
+  const banner = document.getElementById('import-target-banner');
+  if (banner) {
+    banner.style.display = 'none';
+    banner.textContent = '';
+  }
+  document.getElementById('import-modal')?.classList.add('open');
+}
+
+function openUploadForMatch(matchInfo = null) {
+  const chkAppend = document.getElementById('chk-append');
+  if (chkAppend) chkAppend.checked = true;
+  const banner = document.getElementById('import-target-banner');
+  if (banner && matchInfo) {
+    const parts = [
+      matchInfo.map || 'Ranked Match',
+      matchInfo.scoreStr ? `(${matchInfo.scoreStr})` : '',
+      matchInfo.dateLabel || '',
+    ].filter(Boolean).join(' ');
+    banner.innerHTML = `
+      <div>
+        <strong>Upload .rec Replay</strong> for ${parts.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}
+        <span style="color:var(--text-secondary)"> — select your MatchReplay folder or the match's .rec files; it will auto-pair by match ID.</span>
+      </div>
+    `;
+    banner.style.display = 'flex';
+  }
   document.getElementById('import-modal')?.classList.add('open');
 }
 
 function closeModal() {
+  const banner = document.getElementById('import-target-banner');
+  if (banner) banner.style.display = 'none';
   document.getElementById('import-modal')?.classList.remove('open');
 }
 
@@ -956,7 +1059,7 @@ async function initUI() {
   document.getElementById('filter-match')?.addEventListener('change', (e) => {
     state.matchFilter = e.target.value;
     state.heatmap.map = null;
-    state.replay.roundId = getFilteredRounds()[0]?.id || null;
+    state.replay.roundId = getFilteredRounds().find((r) => !r.isStatsCcFill)?.id || getFilteredRounds()[0]?.id || null;
     state.replay.t = null;
     syncSelectors();
     renderActiveView();
@@ -1022,12 +1125,12 @@ async function initUI() {
 
   document.getElementById('btn-export-backup')?.addEventListener('click', () => {
     downloadBackupJSON({
-      rounds: state.dataset.rounds,
+      rounds: state.rawDataset.rounds,
       trackedProfiles: state.trackedProfiles,
       rpStore: state.rpStore,
       liveRanks: state.liveRanks,
     });
-    appendCloudLog(`Downloaded JSON backup (${state.dataset.matches.length} match(es), ${state.dataset.rounds.length} round(s)).`);
+    appendCloudLog(`Downloaded JSON backup (${state.rawDataset.matches.length} match(es), ${state.rawDataset.rounds.length} round(s)).`);
   });
 
   const inputBackup = document.getElementById('input-backup-file');
@@ -1049,7 +1152,7 @@ async function initUI() {
         state.liveRanks = saveLiveRanks({ ...state.liveRanks, ...restored.liveRanks });
       }
       const incomingDs = organizeDataset(restored.rounds);
-      const baseDs = state.isDemo ? emptyDataset() : state.dataset;
+      const baseDs = state.isDemo ? emptyDataset() : state.rawDataset;
       const merged = mergeDatasets(baseDs, incomingDs);
       await setDataset(merged.dataset, false, true);
       appendCloudLog(`Restored backup: ${incomingDs.matches.length} match(es) (${merged.addedRounds} new round(s) added).`);
@@ -1082,7 +1185,7 @@ async function initUI() {
       appendCloudLog('Enter your Worker API URL first.');
       return;
     }
-    if (state.isDemo || state.dataset.matches.length === 0) {
+    if (state.isDemo || state.rawDataset.matches.length === 0) {
       try {
         await pushMetaToCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, {
           trackedProfiles: state.trackedProfiles,
@@ -1095,7 +1198,7 @@ async function initUI() {
       return;
     }
     try {
-      await pushMatchesSequential(state.dataset.matches, { logFn: appendCloudLog });
+      await pushMatchesSequential(state.rawDataset.matches, { logFn: appendCloudLog });
     } catch (err) {
       appendCloudLog(`Push failed: ${err.message || err}`);
     }

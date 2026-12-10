@@ -105,7 +105,7 @@ export function renderOverview(container, {
       <div class="panel-body">
         <div class="round-strip">
           ${roundSummaries.map((rs) => `
-            <button class="round-chip" data-open-round="${esc(rs.id)}" title="Open Round ${rs.roundNum} in 2D Replay">
+            <button class="round-chip ${rs.isStatsCcFill ? 'cc-fill-chip' : ''}" ${rs.isStatsCcFill ? 'disabled' : `data-open-round="${esc(rs.id)}"`} title="${rs.isStatsCcFill ? `Round ${rs.roundNum} backfilled from stats.cc (disconnected — no .rec telemetry)` : `Open Round ${rs.roundNum} in 2D Replay`}">
               <div class="round-chip-top">
                 <span>${esc(rs.map.replace(/Y\d+$/, ''))} R${rs.roundNum}</span>
                 <span class="tag ${rs.winnerSide === 'attack' ? 'tag-atk' : rs.winnerSide === 'defense' ? 'tag-def' : 'tag-neutral'}">
@@ -114,7 +114,7 @@ export function renderOverview(container, {
               </div>
               <div class="round-chip-score">${rs.scoreAfter ? `${rs.scoreAfter.team0} – ${rs.scoreAfter.team1}` : `R${rs.roundNum}`}</div>
               <div class="round-chip-meta">${esc(rs.winCondition)}</div>
-              <div class="round-chip-meta mono">${rs.killsCount}K${rs.plantedSec !== null ? ` · Plant ${rs.plantedSec.toFixed(0)}s` : ''}</div>
+              <div class="round-chip-meta mono">${rs.killsCount}K${rs.isStatsCcFill ? ' · stats.cc' : rs.plantedSec !== null ? ` · Plant ${rs.plantedSec.toFixed(0)}s` : ''}</div>
             </button>
           `).join('')}
         </div>

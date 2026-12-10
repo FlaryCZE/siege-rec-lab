@@ -1,8 +1,8 @@
 // profiles.js — Multi-alias Player Profile analytics engine (e.g., Flary.RJCT, UncleRemix + TotallyNotRemix)
 // Computes per-season breakdowns, ATK/DEF splits, signature weapons/operators, maps, trends, and Ranked 2.0 RP.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D } from './analytics.js?v=10';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=10';
+import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=11';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=11';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {
@@ -176,9 +176,44 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       if (!pObj) continue;
       if (playerTeam === null && (pObj.team === 0 || pObj.team === 1)) playerTeam = pObj.team;
 
-      const { endStart } = getPhaseBounds(r);
       const sideBucket = pObj.side === 'attack' ? atkSplit : defSplit;
       const wonRound = r.info.winner_team !== null && r.info.winner_team === pObj.team;
+
+      // Fast path for missing disconnected rounds backfilled from official stats.cc match details
+      if (r.isStatsCcFill && r.ccRoundStats) {
+        const st = r.ccRoundStats.get(pl);
+        if (!st || st.abandoned) continue;
+        for (const b of [overall, sideBucket, mSplit]) {
+          b.rounds++;
+          if (wonRound) b.roundWins++;
+          b.kills += st.kills;
+          b.deaths += st.deaths;
+          b.headshots += st.headshots;
+          b.openingKills += st.openingKills;
+          b.openingDeaths += st.openingDeaths;
+          b.trades += st.trades;
+          if (st.survived) b.survivedRounds++;
+          if (st.clutch > 0) {
+            b.clutchesAttempted++;
+            if (wonRound) b.clutchesWon++;
+          }
+          if (st.kills > 0 || st.survived || st.trades > 0) b.kostRounds++;
+        }
+        if (pObj.operator && pObj.operator !== 'Disconnected' && pObj.operator !== 'Unknown') {
+          mOps.set(pObj.operator, (mOps.get(pObj.operator) || 0) + 1);
+          const opKey = `${pObj.operator}|${pObj.side}`;
+          const opStat = operators.get(opKey) || { operator: pObj.operator, side: pObj.side, picks: 0, wins: 0, kills: 0, deaths: 0, headshots: 0 };
+          opStat.picks++;
+          if (wonRound) opStat.wins++;
+          opStat.kills += st.kills;
+          opStat.deaths += st.deaths;
+          opStat.headshots += st.headshots;
+          operators.set(opKey, opStat);
+        }
+        continue;
+      }
+
+      const { endStart } = getPhaseBounds(r);
 
       for (const b of [overall, sideBucket, mSplit]) {
         b.rounds++;
@@ -192,12 +227,15 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       if (wonRound) opStat.wins++;
       operators.set(opKey, opStat);
 
-      const roundKills = r.events.filter((e) => e.type === 'kill' && e.target);
+      const resolvedKills = resolveRoundKills(r);
+      const roundKills = resolvedKills.kills;
+      const roundExtraDeaths = [...resolvedKills.teamKills, ...resolvedKills.unattributedDeaths];
       const roundDeaths = r.events.filter((e) => e.type === 'death' && e.player);
       const roundDef = r.events.filter((e) => e.type === 'defuser');
       const deathAt = new Map();
       for (const d of roundDeaths) deathAt.set(d.player, d.t);
       for (const k of roundKills) if (!deathAt.has(k.target)) deathAt.set(k.target, k.t);
+      for (const tk of resolvedKills.teamKills) if (!deathAt.has(tk.target)) deathAt.set(tk.target, tk.t);
 
       const planted = roundDef.find((e) => e.target === 'planted');
       const disabled = roundDef.find((e) => e.target === 'disabled');
@@ -276,6 +314,13 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
             if (i === 0) b.openingDeaths++;
             if (wasTraded) b.tradedDeaths++;
           }
+        }
+      }
+
+      for (const extraDeath of roundExtraDeaths) {
+        if (extraDeath.target === pl) {
+          opStat.deaths++;
+          for (const b of [overall, sideBucket, mSplit]) b.deaths++;
         }
       }
 

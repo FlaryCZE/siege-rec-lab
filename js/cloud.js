@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=10';
+import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=11';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=10', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=11', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -112,7 +112,7 @@ function downsamplePositions(positions, stride = 3) {
 }
 
 export function prepareMatchPayload(match) {
-  let plainRounds = (match.rounds || []).map((r) => dehydrateRound(r));
+  let plainRounds = (match.rounds || []).filter((r) => r && !r.isStatsCcFill).map((r) => dehydrateRound(r));
   const summary = {
     map: match.map || plainRounds[0]?.info?.map || 'Unknown',
     season: match.season || plainRounds[0]?.info?.season || '',
@@ -195,7 +195,7 @@ export function buildBackupPayload({ rounds, trackedProfiles, rpStore, liveRanks
     trackedProfiles: trackedProfiles || [],
     rpStore: rpStore || { matchRp: {}, seasonStartRp: {} },
     liveRanks: liveRanks || {},
-    rounds: (rounds || []).map((r) => dehydrateRound(r)),
+    rounds: (rounds || []).filter((r) => r && !r.isStatsCcFill).map((r) => dehydrateRound(r)),
   };
 }
 
@@ -216,16 +216,23 @@ export function parseBackupJSON(text) {
     throw new Error('Not a valid Siege Rec Lab backup JSON file.');
   }
   return {
-    rounds: parsed.rounds.map((r) => hydrateRound(r)),
+    rounds: parsed.rounds.filter((r) => r && !r.isStatsCcFill).map((r) => hydrateRound(r)),
     trackedProfiles: Array.isArray(parsed.trackedProfiles) ? parsed.trackedProfiles : null,
     rpStore: parsed.rpStore && typeof parsed.rpStore === 'object' ? parsed.rpStore : null,
     liveRanks: parsed.liveRanks && typeof parsed.liveRanks === 'object' ? parsed.liveRanks : null,
   };
 }
 
-// ---- Auto-match imported .rec replays against stats.cc recent Ranked matches to auto-fill ±RP ----
+// ---- Auto-match imported .rec replays against stats.cc recent Ranked matches to auto-fill ±RP & verify accuracy ----
 function normMapName(s) {
   return String(s || '').toLowerCase().replace(/y\d+$/i, '').replace(/[^a-z0-9]/g, '');
+}
+
+function normSide(s) {
+  const v = String(s || '').toLowerCase();
+  if (v.startsWith('att')) return 'attack';
+  if (v.startsWith('def')) return 'defense';
+  return '';
 }
 
 function scoresCompatible(recScore, ccScores) {
@@ -237,7 +244,7 @@ function scoresCompatible(recScore, ccScores) {
 
 export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStore }) {
   const matches = dataset?.matches || [];
-  const matchMetaMap = {}; // matchKey -> { queue: 'solo'|'flex'|null, byProfile: { [profLower]: meta } }
+  const matchMetaMap = {}; // matchKey -> { queue: 'solo'|'flex'|null, statsCcMatchId, byProfile: { [profLower]: meta } }
   const ccToRecKey = {};   // statsCcMatchId -> matchKey
 
   if (!matches.length || !trackedProfiles?.length || !liveRanks) {
@@ -264,22 +271,72 @@ export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStor
     const profKey = prof.name.toLowerCase();
     const handleSet = new Set(handles.map((h) => h.toLowerCase()));
     const usedCcIds = new Set();
+    const matchedRecKeys = new Set();
 
-    for (const recMatch of matches) {
-      if (recMatch.identities && recMatch.identities.size > 0) {
-        let inMatch = false;
-        for (const nm of recMatch.identities.values()) {
-          if (nm && handleSet.has(String(nm).toLowerCase())) {
-            inMatch = true;
-            break;
-          }
-        }
-        if (!inMatch) continue;
+    const eligibleMatches = matches.filter((recMatch) => {
+      if (!recMatch.identities || recMatch.identities.size === 0) return true;
+      for (const nm of recMatch.identities.values()) {
+        if (nm && handleSet.has(String(nm).toLowerCase())) return true;
       }
+      return false;
+    });
+
+    const recordPair = (recMatch, best) => {
+      usedCcIds.add(best.id);
+      matchedRecKeys.add(recMatch.key);
+      const queue = best.queue || (best.playlist === 'ranked-solo' ? 'solo' : 'flex');
+      const hasDelta = best.rpDelta !== null && best.rpDelta !== undefined && Number.isFinite(Number(best.rpDelta));
+      const rawDelta = hasDelta ? Math.round(Number(best.rpDelta)) : null;
+      const isPlacement = Boolean(best.isPlacement) || (rawDelta !== null && Math.abs(rawDelta) >= 500);
+      const usableDelta = (!isPlacement && best.sessionMatches <= 1 && rawDelta !== null && (rawDelta !== 0 || (best.rpAfter || 0) > 0))
+        ? rawDelta
+        : null;
+
+      if (!matchMetaMap[recMatch.key]) {
+        matchMetaMap[recMatch.key] = { queue, statsCcMatchId: best.id, byProfile: {} };
+      }
+      if (!matchMetaMap[recMatch.key].queue) matchMetaMap[recMatch.key].queue = queue;
+      if (!matchMetaMap[recMatch.key].statsCcMatchId && best.id) matchMetaMap[recMatch.key].statsCcMatchId = best.id;
+
+      matchMetaMap[recMatch.key].byProfile[profKey] = {
+        statsCcMatchId: best.id,
+        queue,
+        queueLabel: queue === 'solo' ? 'Solo/Duo' : 'Flex',
+        playlist: best.playlist || (queue === 'solo' ? 'ranked-solo' : 'ranked'),
+        rpDelta: usableDelta,
+        rawDelta,
+        rpAfter: best.rpAfter !== null && best.rpAfter !== undefined ? Number(best.rpAfter) : null,
+        rankLabel: best.rankLabel || null,
+        isPlacement,
+        sessionMatches: best.sessionMatches || 1,
+        ccKills: Number(best.kills ?? 0),
+        ccDeaths: Number(best.deaths ?? 0),
+        ccOutcome: best.outcome || '',
+        ccScores: Array.isArray(best.scores) ? best.scores : null,
+        ccStartedAt: best.startedAt || best.endedAt || null,
+      };
+      if (best.id) ccToRecKey[best.id] = recMatch.key;
+
+      if (usableDelta !== null) {
+        nextStore.matchRp[`${profKey}::${recMatch.key}`] = usableDelta;
+      }
+      matchedCount++;
+    };
+
+    // Pass 1: Exact Ubisoft matchId UUID match across ALL replays first (100% deterministic)
+    for (const recMatch of eligibleMatches) {
+      const recUuid = String(recMatch.matchId || '').toLowerCase();
+      if (!recUuid) continue;
+      const exact = ccPool.find((cm) => cm?.id && !usedCcIds.has(cm.id) && String(cm.id).toLowerCase() === recUuid);
+      if (exact) recordPair(recMatch, exact);
+    }
+
+    // Pass 2: Fallback map + score + timestamp match for legacy exports without UUID matchId
+    for (const recMatch of eligibleMatches) {
+      if (matchedRecKeys.has(recMatch.key)) continue;
       const recMap = normMapName(recMatch.map);
       if (!recMap) continue;
       const recTs = Number(recMatch.timestamp || 0);
-
       let best = null;
       let bestDiff = Infinity;
       for (const cm of ccPool) {
@@ -289,50 +346,328 @@ export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStor
         const ccTs = Date.parse(cm.startedAt || cm.endedAt || '');
         if (!Number.isFinite(ccTs)) continue;
         const diff = recTs > 0 ? Math.abs(recTs - ccTs) : 0;
-        // Allow up to 15 hours to accommodate local PC clock timezone vs UTC timestamps
         if (diff <= 15 * 3600_000 && diff < bestDiff) {
           best = cm;
           bestDiff = diff;
         }
       }
-
-      if (best) {
-        usedCcIds.add(best.id);
-        const queue = best.queue || (best.playlist === 'ranked-solo' ? 'solo' : 'flex');
-        const hasDelta = best.rpDelta !== null && best.rpDelta !== undefined && Number.isFinite(Number(best.rpDelta));
-        const rawDelta = hasDelta ? Math.round(Number(best.rpDelta)) : null;
-        const isPlacement = Boolean(best.isPlacement) || (rawDelta !== null && Math.abs(rawDelta) >= 500);
-        const usableDelta = (!isPlacement && best.sessionMatches <= 1 && rawDelta !== null && (rawDelta !== 0 || (best.rpAfter || 0) > 0))
-          ? rawDelta
-          : null;
-
-        if (!matchMetaMap[recMatch.key]) {
-          matchMetaMap[recMatch.key] = { queue, byProfile: {} };
-        }
-        if (!matchMetaMap[recMatch.key].queue) matchMetaMap[recMatch.key].queue = queue;
-
-        matchMetaMap[recMatch.key].byProfile[profKey] = {
-          statsCcMatchId: best.id,
-          queue,
-          queueLabel: queue === 'solo' ? 'Solo/Duo' : 'Flex',
-          playlist: best.playlist || (queue === 'solo' ? 'ranked-solo' : 'ranked'),
-          rpDelta: usableDelta,
-          rawDelta,
-          rpAfter: best.rpAfter !== null && best.rpAfter !== undefined ? Number(best.rpAfter) : null,
-          rankLabel: best.rankLabel || null,
-          isPlacement,
-          sessionMatches: best.sessionMatches || 1,
-        };
-        if (best.id) ccToRecKey[best.id] = recMatch.key;
-
-        if (usableDelta !== null) {
-          nextStore.matchRp[`${profKey}::${recMatch.key}`] = usableDelta;
-        }
-        matchedCount++;
-      }
+      if (best) recordPair(recMatch, best);
     }
   }
 
   return { matchedCount, rpStore: nextStore, matchMetaMap, ccToRecKey };
+}
+
+// Normalize stats.cc round scores to cumulative running totals (handles both delta [0,1]/[1,0] and cumulative formats)
+export function normalizeStatsCcRoundScores(rounds) {
+  const list = Array.isArray(rounds) ? rounds : [];
+  if (!list.length) return [];
+  const areDeltas = list.length > 1 && list.every((r) => {
+    if (!Array.isArray(r?.scores) || r.scores.length < 2) return true;
+    return Number(r.scores[0] ?? 0) + Number(r.scores[1] ?? 0) <= 1;
+  });
+  let run0 = 0;
+  let run1 = 0;
+  return list.map((r) => {
+    if (areDeltas) {
+      if (Array.isArray(r?.scores) && r.scores.length >= 2) {
+        run0 += Number(r.scores[0] ?? 0);
+        run1 += Number(r.scores[1] ?? 0);
+      } else if (r.winnerTeam === 0) {
+        run0 += 1;
+      } else if (r.winnerTeam === 1) {
+        run1 += 1;
+      }
+      return [run0, run1];
+    }
+    if (Array.isArray(r?.scores) && r.scores.length >= 2) {
+      return [Number(r.scores[0] ?? 0), Number(r.scores[1] ?? 0)];
+    }
+    return null;
+  });
+}
+
+// Synthesize missing disconnected rounds (e.g. Oregon R2 & R3) from official stats.cc match details
+// so stitched replays have complete 6-round progression, accurate scores, and accurate teammate/enemy stats.
+export function buildStatsCcFillRounds(recMatch, ccMatch) {
+  if (!recMatch || !ccMatch || !Array.isArray(ccMatch.rounds) || !ccMatch.rounds.length) return [];
+  const haveRoundNums = new Set((recMatch.rounds || []).filter((r) => !r.isStatsCcFill).map((r) => Number(r.roundNum)));
+  const missingNums = new Set(recMatch.missingRoundNums || []);
+  for (const cr of ccMatch.rounds) {
+    if (cr.roundNum && !haveRoundNums.has(Number(cr.roundNum))) missingNums.add(Number(cr.roundNum));
+  }
+  if (missingNums.size === 0) return [];
+
+  // Build lookups from existing .rec rounds: profile_id -> label, usernameLower -> label, label -> team, label -> opByRound
+  const recPidToLabel = new Map();
+  const recNameToLabel = new Map();
+  const recLabelToTeam = new Map();
+  const recOpsByLabelRound = new Map();
+
+  for (const [label, name] of (recMatch.identities || new Map()).entries()) {
+    if (name) recNameToLabel.set(String(name).toLowerCase(), label);
+  }
+  for (const r of recMatch.rounds || []) {
+    if (r.isStatsCcFill) continue;
+    for (const ip of r.identity?.players || []) {
+      if (ip.profile_id && ip.player) recPidToLabel.set(String(ip.profile_id).toLowerCase(), ip.player);
+      if (ip.name && ip.player) recNameToLabel.set(String(ip.name).toLowerCase(), ip.player);
+    }
+    for (const p of r.players || []) {
+      if (p.player && (p.team === 0 || p.team === 1)) recLabelToTeam.set(p.player, p.team);
+      if (p.player && p.operator) {
+        if (!recOpsByLabelRound.has(p.player)) recOpsByLabelRound.set(p.player, new Map());
+        recOpsByLabelRound.get(p.player).set(r.roundNum, String(p.operator).toLowerCase().replace(/[^a-z0-9]/g, ''));
+      }
+    }
+  }
+
+  // Tier 1 & 2: Match ccMatch.players by profile_id, then exact username
+  const ccPidToLabel = new Map();
+  const usedRecLabels = new Set();
+  const ccPlayers = Array.isArray(ccMatch.players) ? ccMatch.players : [];
+
+  for (const cp of ccPlayers) {
+    const pidLow = String(cp.profileId || '').toLowerCase();
+    const nameLow = String(cp.username || '').toLowerCase();
+    const byPid = pidLow ? recPidToLabel.get(pidLow) : null;
+    const byName = nameLow ? recNameToLabel.get(nameLow) : null;
+    const matched = byPid || byName || null;
+    if (matched && !usedRecLabels.has(matched)) {
+      ccPidToLabel.set(cp.profileId, matched);
+      usedRecLabels.add(matched);
+    }
+  }
+
+  // Detect whether stats.cc team indices match .rec team indices or are flipped
+  let sameTeamVotes = 0;
+  let flipTeamVotes = 0;
+  for (const cp of ccPlayers) {
+    const lbl = ccPidToLabel.get(cp.profileId);
+    if (!lbl || !recLabelToTeam.has(lbl)) continue;
+    if (recLabelToTeam.get(lbl) === cp.team) sameTeamVotes++;
+    else flipTeamVotes++;
+  }
+  const teamSwapped = flipTeamVotes > sameTeamVotes;
+  const mapTeam = (t) => (t === 0 || t === 1 ? (teamSwapped ? 1 - t : t) : 0);
+
+  // Tier 3: Match remaining crossplay/privacy players (e.g. PSN soycamzz <-> Ubisoft Camzzinho.) by shared-round operator overlap!
+  const normOp = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const unmatchedCc = ccPlayers.filter((cp) => !ccPidToLabel.has(cp.profileId));
+  const unmatchedRec = Array.from(recLabelToTeam.keys()).filter((lbl) => !usedRecLabels.has(lbl));
+
+  for (const cp of unmatchedCc) {
+    const targetTeam = mapTeam(cp.team);
+    const ccRoundOps = new Map();
+    for (const cr of ccMatch.rounds) {
+      const rp = (cr.players || []).find((x) => x.profileId === cp.profileId);
+      if (rp?.operator) ccRoundOps.set(cr.roundNum, normOp(rp.operator));
+    }
+    let bestLbl = null;
+    let bestScore = -1;
+    for (const lbl of unmatchedRec) {
+      if (usedRecLabels.has(lbl)) continue;
+      if (recLabelToTeam.get(lbl) !== targetTeam) continue;
+      const recOps = recOpsByLabelRound.get(lbl) || new Map();
+      let overlap = 0;
+      for (const [rn, op] of recOps.entries()) {
+        if (ccRoundOps.get(rn) === op) overlap++;
+      }
+      if (overlap > bestScore) {
+        bestScore = overlap;
+        bestLbl = lbl;
+      }
+    }
+    if (bestLbl) {
+      ccPidToLabel.set(cp.profileId, bestLbl);
+      usedRecLabels.add(bestLbl);
+    } else {
+      ccPidToLabel.set(cp.profileId, `CC_${cp.profileId.slice(0, 6)}`);
+    }
+  }
+
+  const ccPlayerByPid = new Map(ccPlayers.map((p) => [p.profileId, p]));
+  const cumScores = normalizeStatsCcRoundScores(ccMatch.rounds);
+
+  const filled = [];
+  for (let i = 0; i < ccMatch.rounds.length; i++) {
+    const cr = ccMatch.rounds[i];
+    if (!missingNums.has(cr.roundNum)) continue;
+
+    const rawAfter = cumScores[i];
+    const rawBefore = i > 0 ? cumScores[i - 1] : [0, 0];
+    const scoreAfter = rawAfter
+      ? { team0: teamSwapped ? rawAfter[1] : rawAfter[0], team1: teamSwapped ? rawAfter[0] : rawAfter[1] }
+      : null;
+    const scoreBefore = rawBefore
+      ? { team0: teamSwapped ? rawBefore[1] : rawBefore[0], team1: teamSwapped ? rawBefore[0] : rawBefore[1] }
+      : null;
+
+    // Infer each team's ATK/DEF side for this round from non-abandoned players' operators
+    const teamSide = new Map();
+    for (const rp of cr.players || []) {
+      const cp = ccPlayerByPid.get(rp.profileId);
+      const s = normSide(rp.side);
+      if (cp && s) teamSide.set(mapTeam(cp.team), s);
+    }
+    if (teamSide.has(0) && !teamSide.has(1)) teamSide.set(1, teamSide.get(0) === 'attack' ? 'defense' : 'attack');
+    if (teamSide.has(1) && !teamSide.has(0)) teamSide.set(0, teamSide.get(1) === 'attack' ? 'defense' : 'attack');
+
+    const players = [];
+    const ccRoundStats = new Map();
+    const idPlayers = [];
+
+    for (const rp of cr.players || []) {
+      const cp = ccPlayerByPid.get(rp.profileId);
+      const lbl = ccPidToLabel.get(rp.profileId) || `CC_${String(rp.profileId || '').slice(0, 6)}`;
+      const team = cp ? mapTeam(cp.team) : (recLabelToTeam.get(lbl) ?? 0);
+      const abandoned = rp.outcome === 'abandon' || (!rp.operator && rp.kills === 0 && rp.deaths === 0 && rp.assists === 0);
+      const side = normSide(rp.side) || teamSide.get(team) || 'attack';
+      const opName = rp.operator ? rp.operator.toUpperCase() : (abandoned ? 'Disconnected' : 'Unknown');
+
+      players.push({
+        player: lbl,
+        team,
+        side,
+        operator: opName,
+        portrait_id: '',
+        primary_weapon: '',
+        secondary_weapon: '',
+        primary_gadget: '',
+        secondary_gadget: '',
+        primary_weapon_id: '',
+        secondary_weapon_id: '',
+      });
+      ccRoundStats.set(lbl, {
+        kills: Number(rp.kills ?? 0),
+        deaths: Number(rp.deaths ?? 0),
+        assists: Number(rp.assists ?? 0),
+        headshots: Number(rp.headshots ?? 0),
+        openingKills: Number(rp.openingKills ?? 0),
+        openingDeaths: Number(rp.openingDeaths ?? 0),
+        trades: Number(rp.trades ?? 0),
+        clutch: Number(rp.clutch ?? 0),
+        outcome: rp.outcome || '',
+        abandoned,
+        survived: !abandoned && Number(rp.deaths ?? 0) === 0,
+        operator: opName,
+        side,
+        team,
+      });
+      if (cp?.username && !recMatch.identities?.has(lbl)) {
+        idPlayers.push({ player: lbl, name: cp.username, profile_id: cp.profileId });
+      }
+    }
+
+    const playerMap = new Map(players.map((p) => [p.player, p]));
+    filled.push({
+      id: `${recMatch.key}::cc-round-${String(cr.roundNum).padStart(2, '0')}`,
+      matchKey: recMatch.key,
+      sourceMatchKey: recMatch.key,
+      matchId: recMatch.matchId,
+      roundKey: `round-${String(cr.roundNum).padStart(2, '0')}`,
+      roundNum: cr.roundNum,
+      isStatsCcFill: true,
+      info: {
+        season: recMatch.season || '',
+        game_version: '',
+        map: recMatch.map || ccMatch.map || 'UnknownMap',
+        mode: recMatch.mode || 'Bomb',
+        match_type: recMatch.matchType || 'Ranked',
+        round: cr.roundNum,
+        score_before: scoreBefore,
+        score_after: scoreAfter,
+        winner_team: cr.winnerTeam !== null && cr.winnerTeam !== undefined ? mapTeam(cr.winnerTeam) : null,
+        winCondition: cr.endReason || 'Elimination',
+        ccKillsCount: Number(cr.killsCount ?? 0),
+        phases: [],
+        bans: recMatch.bans || [],
+        confidence: {},
+        warnings: [],
+      },
+      identity: idPlayers.length ? { players: idPlayers, match_id: recMatch.matchId } : null,
+      duration: 0,
+      players,
+      playerMap,
+      ccRoundStats,
+      events: [],
+      positions: [],
+      posByPlayer: new Map(),
+      health: [],
+      shots: [],
+      hits: [],
+      holes: [],
+      panels: [],
+      objects: [],
+      object_states: [],
+      watching: [],
+      effects: [],
+      pings: [],
+      posture: [],
+      reloads: [],
+      timer: [],
+      impacts: [],
+      actions: [],
+    });
+  }
+
+  return filled;
+}
+
+// Create a non-destructive enriched dataset with stats.cc-filled missing rounds spliced into any disconnected replays
+export function enrichDatasetWithStatsCc(baseDataset, ccMatchDetailsMap, matchMetaMap = {}) {
+  if (!baseDataset || !Array.isArray(baseDataset.matches) || !baseDataset.matches.length) return baseDataset;
+  if (!ccMatchDetailsMap || Object.keys(ccMatchDetailsMap).length === 0) return baseDataset;
+
+  let anyFilled = false;
+  const enrichedMatches = baseDataset.matches.map((m) => {
+    const ccId = matchMetaMap[m.key]?.statsCcMatchId || m.matchId;
+    const ccMatch = ccId ? ccMatchDetailsMap[ccId] : null;
+    if (!ccMatch) return m;
+    const hasMissing = (m.missingRoundNums && m.missingRoundNums.length > 0)
+      || (Array.isArray(ccMatch.rounds) && ccMatch.rounds.length > m.rounds.length);
+    if (!hasMissing) return m;
+
+    const fillRounds = buildStatsCcFillRounds(m, ccMatch);
+    if (!fillRounds.length) return m;
+
+    anyFilled = true;
+    const combinedRounds = [...m.rounds, ...fillRounds].sort((a, b) => a.roundNum - b.roundNum);
+    const identities = new Map(m.identities);
+    for (const fr of fillRounds) {
+      for (const ip of fr.identity?.players || []) {
+        if (ip.player && ip.name && !identities.has(ip.player)) identities.set(ip.player, ip.name);
+      }
+    }
+    const filledNums = new Set(fillRounds.map((r) => r.roundNum));
+    const remainingMissing = (m.missingRoundNums || []).filter((rn) => !filledNums.has(rn));
+
+    let bestScore = m.finalScore;
+    let bestSum = (bestScore?.team0 || 0) + (bestScore?.team1 || 0);
+    for (const fr of fillRounds) {
+      const sa = fr.info?.score_after;
+      if (sa && sa.team0 + sa.team1 > bestSum) {
+        bestSum = sa.team0 + sa.team1;
+        bestScore = sa;
+      }
+    }
+
+    return {
+      ...m,
+      rounds: combinedRounds,
+      identities,
+      finalScore: bestScore,
+      missingRoundNums: remainingMissing,
+      ccFillRoundCount: combinedRounds.filter((r) => r.isStatsCcFill).length,
+      recRoundCount: combinedRounds.filter((r) => !r.isStatsCcFill).length,
+    };
+  });
+
+  if (!anyFilled) return baseDataset;
+  return {
+    matches: enrichedMatches,
+    rounds: enrichedMatches.flatMap((m) => m.rounds),
+    hasIdentity: baseDataset.hasIdentity,
+  };
 }
 

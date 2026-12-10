@@ -89,6 +89,145 @@ assert.equal(parsedCsv.length, 3);
 assert.equal(parsedCsv[1][4], 'R4-C');
 console.log('✓ CSV parser verified');
 
+// 4b. Verify disconnected match stitching by Ubisoft matchId UUID + profile_id reconnect unification
+{
+  const toRows = (cols, list) => [cols, ...list.map((o) => cols.map((c) => (o[c] === undefined ? '' : String(o[c]))))];
+  const pCols = ['player', 'team', 'side', 'operator'];
+  const eCols = ['t', 'type', 'player', 'target', 'weapon', 'headshot'];
+  const sharedUuid = '3c4b3c00-f754-4288-96de-89d32d8766b5';
+  const r1 = normalizeRound({
+    matchKey: 'Match-2026-12-10_19-40-51-19808',
+    roundKey: 'round-01',
+    roundInfo: {
+      map: 'Oregon', season: 'Y11S4', round: 1, winner_team: 1,
+      score_before: { team0: 0, team1: 0 }, score_after: { team0: 0, team1: 1 },
+    },
+    identity: {
+      match_id: sharedUuid,
+      datetime: '2026-12-10-19-40-51',
+      recorded_by: { player: 'P4', name: 'Flary.RJCT', profile_id: 'uuid-flary', account_id: '6169228978996833334' },
+      players: [
+        { player: 'P4', name: 'Flary.RJCT', profile_id: 'uuid-flary', account_id: '6169228978996833334' },
+        { player: 'P1', name: 'UncleRemix', profile_id: 'uuid-remix', account_id: '1111' },
+        { player: 'P6', name: 'EnemyOne', profile_id: 'uuid-e1', account_id: '2222' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P4', team: 1, side: 'defense', operator: 'MUTE' },
+        { player: 'P1', team: 1, side: 'defense', operator: 'AZAMI' },
+        { player: 'P6', team: 0, side: 'attack', operator: 'ASH' },
+      ]),
+      events: toRows(eCols, [{ t: 40, type: 'kill', player: 'P4', target: 'P6', weapon: 'MP5K', headshot: 'true' }]),
+    },
+  });
+  const r4 = normalizeRound({
+    matchKey: 'Match-2026-12-10_19-51-27-23940',
+    roundKey: 'round-04',
+    roundInfo: {
+      map: 'Oregon', season: 'Y11S4', round: 4, winner_team: 1,
+      score_before: { team0: 2, team1: 1 }, score_after: { team0: 2, team1: 2 },
+    },
+    identity: {
+      match_id: sharedUuid,
+      datetime: '2026-12-10-19-51-27',
+      recorded_by: { player: 'P5', name: 'Flary.RJCT', profile_id: 'uuid-flary', account_id: '6481009290885603331' },
+      players: [
+        { player: 'P5', name: 'Flary.RJCT', profile_id: 'uuid-flary', account_id: '6481009290885603331' },
+        { player: 'P2', name: 'UncleRemix', profile_id: 'uuid-remix', account_id: '1111' },
+        { player: 'P7', name: 'EnemyOne', profile_id: 'uuid-e1', account_id: '2222' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P5', team: 1, side: 'attack', operator: 'BUCK' },
+        { player: 'P2', team: 1, side: 'attack', operator: 'ACE' },
+        { player: 'P7', team: 0, side: 'defense', operator: 'SMOKE' },
+      ]),
+      events: toRows(eCols, [{ t: 50, type: 'kill', player: 'P5', target: 'P7', weapon: 'C8-SFW', headshot: 'false' }]),
+    },
+  });
+
+  const stitched = organizeDataset([r1, r4]);
+  assert.equal(stitched.matches.length, 1, 'Split .rec folders sharing match_id UUID must stitch into 1 match');
+  const sm = stitched.matches[0];
+  assert.equal(sm.stitchedFromCount, 2);
+  assert.equal(sm.sourceMatchKeys.length, 2);
+  assert.deepEqual(sm.missingRoundNums, [2, 3], 'Expected missing R2 & R3 detected');
+  assert.deepEqual(sm.finalScore, { team0: 2, team1: 2 });
+  const flaryIds = Array.from(sm.identities.entries()).filter(([, name]) => name === 'Flary.RJCT');
+  assert.equal(flaryIds.length, 1, 'Flary must unify into ONE canonical label even when account_id & P# change on reconnect');
+  const stStats = computeAnalytics(sm.rounds);
+  const flaryRow = stStats.scoreboard.find((p) => sm.identities.get(p.player) === 'Flary.RJCT');
+  assert.equal(flaryRow.kills, 2);
+  assert.equal(flaryRow.rounds, 2);
+  console.log('✓ Disconnected .rec UUID stitching & profile_id reconnect unification verified');
+}
+
+// 4c. Verify exact Siege DBNO kill credit, bleedout credit, TK exclusion, and unattributed death handling
+{
+  const toRows = (cols, list) => [cols, ...list.map((o) => cols.map((c) => (o[c] === undefined ? '' : String(o[c]))))];
+  const pCols = ['player', 'team', 'side', 'operator'];
+  const eCols = ['t', 'type', 'player', 'target', 'weapon', 'headshot'];
+  const accRound = normalizeRound({
+    matchKey: 'Match-Accuracy-Test',
+    roundKey: 'round-01',
+    roundInfo: {
+      map: 'Lair', season: 'Y11S4', round: 1, winner_team: 0,
+      score_before: { team0: 0, team1: 0 }, score_after: { team0: 1, team1: 0 },
+    },
+    identity: {
+      players: [
+        { player: 'P1', name: 'Downer', profile_id: 'pid-downer' },
+        { player: 'P2', name: 'Finisher', profile_id: 'pid-finisher' },
+        { player: 'P3', name: 'AllyVictim', profile_id: 'pid-allyv' },
+        { player: 'P6', name: 'EnemyFinished', profile_id: 'pid-e1' },
+        { player: 'P7', name: 'EnemyBledOut', profile_id: 'pid-e2' },
+        { player: 'P8', name: 'EnemySelfKill', profile_id: 'pid-e3' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P1', team: 0, side: 'attack', operator: 'ASH' },
+        { player: 'P2', team: 0, side: 'attack', operator: 'BUCK' },
+        { player: 'P3', team: 0, side: 'attack', operator: 'ACE' },
+        { player: 'P6', team: 1, side: 'defense', operator: 'MUTE' },
+        { player: 'P7', team: 1, side: 'defense', operator: 'SMOKE' },
+        { player: 'P8', team: 1, side: 'defense', operator: 'AZAMI' },
+      ]),
+      events: toRows(eCols, [
+        // 1) Downer (P1) downs EnemyFinished (P6), Finisher (P2) finishes P6 -> P1 gets official kill!
+        { t: 40, type: 'dbno', player: 'P1', target: 'P6', weapon: 'R4-C', headshot: 'false' },
+        { t: 44, type: 'kill', player: 'P2', target: 'P6', weapon: 'C8-SFW', headshot: 'false' },
+        { t: 44.1, type: 'death', player: 'P6' },
+        // 2) Downer (P1) downs EnemyBledOut (P7), P7 bleeds out with only a death event -> P1 gets official kill!
+        { t: 60, type: 'dbno', player: 'P1', target: 'P7', weapon: 'R4-C', headshot: 'false' },
+        { t: 78, type: 'death', player: 'P7' },
+        // 3) Finisher (P2) team-kills AllyVictim (P3) -> NOT counted in P2's kills, P3 gets 1 death
+        { t: 85, type: 'kill', player: 'P2', target: 'P3', weapon: 'C8-SFW', headshot: 'true' },
+        { t: 85.1, type: 'death', player: 'P3' },
+        // 4) EnemySelfKill (P8) dies with no killer/dbno -> 1 death, 0 kills credited
+        { t: 95, type: 'death', player: 'P8' },
+      ]),
+    },
+  });
+  const accDs = organizeDataset([accRound]);
+  const accAn = computeAnalytics(accDs.rounds);
+  const byName = (nm) => accAn.scoreboard.find((p) => accDs.matches[0].identities.get(p.player) === nm);
+  assert.equal(byName('Downer').kills, 2, 'Downer must receive kills for teammate-finished DBNO and bleedout DBNO');
+  assert.equal(byName('Finisher').kills, 0, 'Finisher must receive 0 kills (DBNO steal + team-kill excluded)');
+  assert.equal(byName('AllyVictim').deaths, 1, 'Team-killed ally must have 1 death');
+  assert.equal(byName('EnemyFinished').deaths, 1);
+  assert.equal(byName('EnemyBledOut').deaths, 1);
+  assert.equal(byName('EnemySelfKill').deaths, 1);
+
+  const downerProf = computePlayerProfile(accDs, { name: 'Downer', aliases: [] });
+  const finisherProf = computePlayerProfile(accDs, { name: 'Finisher', aliases: [] });
+  assert.equal(downerProf.overall.kills, 2, 'Profile kills must match Siege DBNO credit rule');
+  assert.equal(finisherProf.overall.kills, 0, 'Profile kills must exclude teammate DBNO finish and team kills');
+  console.log('✓ Siege DBNO kill attribution, bleedout credit, TK exclusion & self-death accuracy verified');
+}
+
 // 5. Verify Go WASM recexport.wasm binary in Node
 const require = createRequire(import.meta.url);
 require(path.join(appRoot, 'wasm/wasm_exec.js'));

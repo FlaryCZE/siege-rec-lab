@@ -297,7 +297,7 @@ function openDB() {
 }
 
 export function dehydrateRound(r) {
-  const { playerMap, posByPlayer, ...plain } = r;
+  const { playerMap, posByPlayer, ccRoundStats, ...plain } = r;
   return plain;
 }
 
@@ -318,6 +318,7 @@ export function hydrateRound(plain) {
 }
 
 export async function saveRoundsToDB(rounds) {
+  const rawOnly = (rounds || []).filter((r) => r && !r.isStatsCcFill);
   try {
     await ensurePersistentStorage();
     const db = await openDB();
@@ -325,13 +326,13 @@ export async function saveRoundsToDB(rounds) {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       store.clear();
-      for (const r of rounds) store.put(dehydrateRound(r));
+      for (const r of rawOnly) store.put(dehydrateRound(r));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
     db.close();
-    return { ok: true, count: rounds.length };
+    return { ok: true, count: rawOnly.length };
   } catch (err) {
     return { ok: false, count: 0, error: err?.message || String(err) };
   }
@@ -347,7 +348,7 @@ export async function loadRoundsFromDB() {
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return rows.map(hydrateRound);
+    return rows.filter((r) => r && !r.isStatsCcFill).map(hydrateRound);
   } catch {
     return [];
   }

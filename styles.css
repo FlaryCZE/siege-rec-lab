@@ -1457,6 +1457,82 @@ input[type="range"] {
   margin-bottom: 6px;
 }
 
+/* Season Dividers, Ranked 2.0 Badges & Inline RP Inputs */
+.season-divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 4px 2px;
+  margin-top: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.season-divider:first-child {
+  margin-top: 0;
+}
+
+.rank-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rp-inline-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rp-input {
+  width: 54px;
+  padding: 2px 5px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.rp-input:hover, .rp-input:focus {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.rp-start-input {
+  width: 82px;
+  padding: 3px 7px;
+  font-size: 12px;
+  text-align: right;
+}
+
+.alias-x {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 0 0 4px;
+  font-size: 10px;
+}
+
+.alias-x:hover {
+  color: var(--bad);
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }

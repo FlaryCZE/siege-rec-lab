@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
-  <script src="./wasm/wasm_exec.js?v=3"></script>
+  <link rel="stylesheet" href="./styles.css?v=4" />
+  <script src="./wasm/wasm_exec.js?v=4"></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,6 +33,7 @@
       </div>
 
       <div class="topbar-controls">
+        <select id="filter-season" aria-label="Filter by season"></select>
         <select id="filter-match" aria-label="Filter by match"></select>
         <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
           <button data-side="all" class="active">All</button>
@@ -159,6 +160,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=3"></script>
+  <script type="module" src="./js/app.js?v=4"></script>
 </body>
 </html>

@@ -1,19 +1,24 @@
-// app.js — Main state controller: Match Log, Player Profiles (Flary.RJCT pre-pinned),
-// bulk multi-folder import with additive merging & progress bar, IndexedDB persistence, and tab routing.
+// app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
+// (Flary.RJCT + UncleRemix/TotallyNotRemix), Manual Ranked 2.0 RP/Rank tracking, and bulk folder import.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=3';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=3';
-import { createDemoDataset } from './sample-data.js?v=3';
-import { computeAnalytics } from './analytics.js?v=3';
-import { loadTrackedProfiles, saveTrackedProfiles, loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB } from './storage.js?v=3';
-import { renderMatchLogView } from './render-matchlog.js?v=3';
-import { renderProfilesView } from './render-profiles.js?v=3';
-import { renderOverview } from './render-overview.js?v=3';
-import { renderHeatmapView } from './render-heatmap.js?v=3';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=3';
-import { renderWeaponsView } from './render-weapons.js?v=3';
-import { renderPacingView } from './render-pacing.js?v=3';
-import { renderIntelView } from './render-intel.js?v=3';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=4';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=4';
+import { createDemoDataset } from './sample-data.js?v=4';
+import { computeAnalytics } from './analytics.js?v=4';
+import {
+  loadTrackedProfiles, saveTrackedProfiles,
+  loadRpStore, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
+  loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
+} from './storage.js?v=4';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=4';
+import { renderMatchLogView } from './render-matchlog.js?v=4';
+import { renderProfilesView } from './render-profiles.js?v=4';
+import { renderOverview } from './render-overview.js?v=4';
+import { renderHeatmapView } from './render-heatmap.js?v=4';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=4';
+import { renderWeaponsView } from './render-weapons.js?v=4';
+import { renderPacingView } from './render-pacing.js?v=4';
+import { renderIntelView } from './render-intel.js?v=4';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -23,11 +28,14 @@ const state = {
   dataset: emptyDataset(),
   isDemo: false,
   activeTab: 'matchlog',
+  seasonFilter: 'all',
   matchFilter: 'all',
   sideFilter: 'all',
-  playerFilter: 'all',
+  playerFilter: 'all', // 'all', 'P#', or 'profile:<name>'
+  resolvedPlayerFilter: 'all', // 'all', 'P#', or Set<string>
   anonymize: false,
-  trackedProfiles: loadTrackedProfiles(), // Pre-seeded with ['Flary.RJCT']
+  trackedProfiles: loadTrackedProfiles(), // Pre-seeded: Flary.RJCT + UncleRemix (aka TotallyNotRemix)
+  rpStore: loadRpStore(),
   activeProfile: null,
   matchLog: {
     search: '',
@@ -62,19 +70,38 @@ const state = {
   importCancelRequested: false,
 };
 
-state.activeProfile = state.trackedProfiles[0] || 'Flary.RJCT';
-state.matchLog.perspective = state.trackedProfiles[0] || 'Flary.RJCT';
+state.activeProfile = state.trackedProfiles[0]?.name || 'Flary.RJCT';
+state.matchLog.perspective = state.trackedProfiles[0]?.name || 'Flary.RJCT';
+
+function getSeasonFilteredMatches() {
+  const all = state.dataset?.matches || [];
+  if (state.seasonFilter === 'all') return all;
+  return all.filter((m) => (m.season || 'Unknown') === state.seasonFilter);
+}
 
 function getActiveMatchObj() {
-  if (!state.dataset) return null;
-  if (state.matchFilter === 'all') return state.dataset.matches[0] || null;
-  return state.dataset.matches.find((m) => m.key === state.matchFilter) || null;
+  const matches = getSeasonFilteredMatches();
+  if (state.matchFilter === 'all') return matches[0] || null;
+  return matches.find((m) => m.key === state.matchFilter) || null;
 }
 
 function getFilteredRounds() {
-  if (!state.dataset) return [];
-  if (state.matchFilter === 'all') return state.dataset.rounds;
-  return state.dataset.rounds.filter((r) => r.matchKey === state.matchFilter);
+  const matches = getSeasonFilteredMatches();
+  if (state.matchFilter === 'all') return matches.flatMap((m) => m.rounds);
+  const m = matches.find((x) => x.key === state.matchFilter);
+  return m ? m.rounds : [];
+}
+
+function resolveCurrentPlayerFilter() {
+  const pf = state.playerFilter;
+  if (!pf || pf === 'all') return 'all';
+  if (pf.startsWith('profile:')) {
+    const profName = pf.slice('profile:'.length);
+    const profObj = state.trackedProfiles.find((p) => p.name.toLowerCase() === profName.toLowerCase()) || { name: profName, aliases: [] };
+    const labels = resolveProfileLabelsInDataset(state.dataset, profObj);
+    return labels.size > 0 ? labels : new Set(['__none__']);
+  }
+  return pf;
 }
 
 function getRawName(playerLabel) {
@@ -100,35 +127,77 @@ function isRecordedBy(playerLabel) {
   const m = getActiveMatchObj();
   if (m && m.recordedBy && m.recordedBy === playerLabel) return true;
   if (state.matchFilter === 'all') {
-    return state.dataset.matches.some((mx) => mx.recordedBy === playerLabel);
+    return getSeasonFilteredMatches().some((mx) => mx.recordedBy === playerLabel);
   }
   return false;
 }
 
-function isTracked(name) {
-  if (!name) return false;
+function findTrackedProfile(name) {
+  if (!name) return null;
   const q = String(name).trim().toLowerCase();
-  return state.trackedProfiles.some((t) => t.toLowerCase() === q);
+  return state.trackedProfiles.find((p) =>
+    p.name.toLowerCase() === q ||
+    (p.aliases || []).some((a) => a.toLowerCase() === q)) || null;
+}
+
+function isTracked(name) {
+  return Boolean(findTrackedProfile(name));
 }
 
 function toggleTrackPlayer(name) {
   const clean = String(name || '').trim();
   if (!clean) return;
-  if (isTracked(clean)) {
-    state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.filter((t) => t.toLowerCase() !== clean.toLowerCase()));
+  const existing = findTrackedProfile(clean);
+  if (existing) {
+    state.trackedProfiles = saveTrackedProfiles(
+      state.trackedProfiles.filter((p) => p.name.toLowerCase() !== existing.name.toLowerCase()),
+    );
   } else {
-    state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, clean]);
+    state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, { name: clean, aliases: [] }]);
   }
+  syncSelectors();
+  renderActiveView();
+}
+
+function addProfileAlias(profileName, alias) {
+  const cleanAlias = String(alias || '').trim();
+  if (!cleanAlias) return;
+  state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.map((p) => {
+    if (p.name.toLowerCase() !== profileName.toLowerCase()) return p;
+    return { name: p.name, aliases: [...(p.aliases || []), cleanAlias] };
+  }));
+  syncSelectors();
+  renderActiveView();
+}
+
+function removeProfileAlias(profileName, alias) {
+  state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.map((p) => {
+    if (p.name.toLowerCase() !== profileName.toLowerCase()) return p;
+    return { name: p.name, aliases: (p.aliases || []).filter((a) => a.toLowerCase() !== alias.toLowerCase()) };
+  }));
+  syncSelectors();
   renderActiveView();
 }
 
 function openProfile(name) {
-  state.activeProfile = name;
+  const found = findTrackedProfile(name);
+  state.activeProfile = found ? found.name : name;
   state.activeTab = 'profiles';
   renderActiveView();
 }
 
+function setSeasonFilter(season) {
+  state.seasonFilter = season || 'all';
+  state.matchFilter = 'all';
+  state.heatmap.map = null;
+  state.replay.roundId = getFilteredRounds()[0]?.id || null;
+  state.replay.t = null;
+  syncSelectors();
+  renderActiveView();
+}
+
 function syncSelectors() {
+  const seasonSel = document.getElementById('filter-season');
   const matchSel = document.getElementById('filter-match');
   const playerSel = document.getElementById('filter-player');
   const privacyBtn = document.getElementById('btn-privacy');
@@ -136,17 +205,34 @@ function syncSelectors() {
   const datasetPill = document.getElementById('dataset-pill');
   const banner = document.getElementById('status-banner');
 
-  const matches = state.dataset?.matches || [];
-  matchSel.innerHTML = `<option value="all">All Matches (${matches.length})</option>` +
-    matches.map((m) => {
-      const score = m.finalScore ? `${m.finalScore.team0}-${m.finalScore.team1}` : `${m.rounds.length}R`;
-      const mapClean = String(m.map || 'Map').replace(/Y\d+$/, '');
-      return `<option value="${m.key}" ${state.matchFilter === m.key ? 'selected' : ''}>${mapClean} (${score}) · ${m.dateLabel || m.key}</option>`;
-    }).join('');
-  if (state.matchFilter !== 'all' && !matches.some((m) => m.key === state.matchFilter)) {
-    state.matchFilter = 'all';
+  const allMatches = state.dataset?.matches || [];
+  const seasons = Array.from(new Set(allMatches.map((m) => m.season || 'Unknown')))
+    .sort((a, b) => seasonSortKey(b) - seasonSortKey(a));
+  if (state.seasonFilter !== 'all' && !seasons.includes(state.seasonFilter)) {
+    state.seasonFilter = 'all';
   }
-  matchSel.value = state.matchFilter;
+  if (seasonSel) {
+    seasonSel.innerHTML = `<option value="all">All Seasons (${seasons.length})</option>` +
+      seasons.map((sn) => {
+        const cnt = allMatches.filter((m) => (m.season || 'Unknown') === sn).length;
+        return `<option value="${sn}" ${state.seasonFilter === sn ? 'selected' : ''}>${sn} (${cnt}M)</option>`;
+      }).join('');
+    seasonSel.value = state.seasonFilter;
+  }
+
+  const matches = getSeasonFilteredMatches();
+  if (matchSel) {
+    matchSel.innerHTML = `<option value="all">All Matches (${matches.length})</option>` +
+      matches.map((m) => {
+        const score = m.finalScore ? `${m.finalScore.team0}-${m.finalScore.team1}` : `${m.rounds.length}R`;
+        const mapClean = String(m.map || 'Map').replace(/Y\d+$/, '');
+        return `<option value="${m.key}" ${state.matchFilter === m.key ? 'selected' : ''}>${mapClean} (${score}) · ${m.season || ''}</option>`;
+      }).join('');
+    if (state.matchFilter !== 'all' && !matches.some((m) => m.key === state.matchFilter)) {
+      state.matchFilter = 'all';
+    }
+    matchSel.value = state.matchFilter;
+  }
 
   const rounds = getFilteredRounds();
   const playerSet = new Set();
@@ -157,32 +243,51 @@ function syncSelectors() {
     return na - nb || a.localeCompare(b);
   });
 
-  playerSel.innerHTML = `<option value="all">All Players</option>` +
-    players.map((pl) => `<option value="${pl}" ${state.playerFilter === pl ? 'selected' : ''}>${getDisplayName(pl)}${isRecordedBy(pl) ? ' (You)' : ''}</option>`).join('');
-  if (state.playerFilter !== 'all' && !playerSet.has(state.playerFilter)) state.playerFilter = 'all';
-  playerSel.value = state.playerFilter;
+  if (playerSel) {
+    const profileOpts = state.trackedProfiles.map((tp) => {
+      const val = `profile:${tp.name}`;
+      const aliasTxt = tp.aliases?.length ? ` (+${tp.aliases.join(', ')})` : '';
+      return `<option value="${val}" ${state.playerFilter === val ? 'selected' : ''}>★ ${tp.name}${aliasTxt}</option>`;
+    }).join('');
+    const lobbyOpts = players.map((pl) => `<option value="${pl}" ${state.playerFilter === pl ? 'selected' : ''}>${getDisplayName(pl)}${isRecordedBy(pl) ? ' (You)' : ''}</option>`).join('');
+    playerSel.innerHTML = `<option value="all">All Players</option>` +
+      (profileOpts ? `<optgroup label="Tracked Profiles">${profileOpts}</optgroup>` : '') +
+      (lobbyOpts ? `<optgroup label="Lobby Players">${lobbyOpts}</optgroup>` : '');
 
-  privacyBtn.classList.toggle('active', state.anonymize);
-  privacyBtn.textContent = state.anonymize ? 'Privacy: P1–P10' : (state.dataset?.hasIdentity ? 'Names: Visible' : 'Privacy: P1–P10');
-
-  clearBtn.style.display = matches.length > 0 ? 'inline-flex' : 'none';
-
-  if (matches.length === 0) {
-    datasetPill.innerHTML = `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
-  } else if (state.isDemo) {
-    datasetPill.innerHTML = `<span class="tag tag-warn">SAMPLE DEMO</span><span>${matches.length}M · ${state.dataset.rounds.length}R</span>`;
-  } else {
-    datasetPill.innerHTML = `<span class="tag tag-good">LOCAL LOG</span><span>${matches.length}M · ${state.dataset.rounds.length}R</span>`;
+    const validProfile = state.playerFilter.startsWith('profile:') &&
+      state.trackedProfiles.some((tp) => `profile:${tp.name}` === state.playerFilter);
+    if (state.playerFilter !== 'all' && !validProfile && !playerSet.has(state.playerFilter)) {
+      state.playerFilter = 'all';
+    }
+    playerSel.value = state.playerFilter;
   }
 
-  banner.style.display = state.isDemo && matches.length > 0 ? 'flex' : 'none';
+  if (privacyBtn) {
+    privacyBtn.classList.toggle('active', state.anonymize);
+    privacyBtn.textContent = state.anonymize ? 'Privacy: P1–P10' : (state.dataset?.hasIdentity ? 'Names: Visible' : 'Privacy: P1–P10');
+  }
+
+  if (clearBtn) clearBtn.style.display = allMatches.length > 0 ? 'inline-flex' : 'none';
+
+  if (datasetPill) {
+    if (allMatches.length === 0) {
+      datasetPill.innerHTML = `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
+    } else if (state.isDemo) {
+      datasetPill.innerHTML = `<span class="tag tag-warn">SAMPLE DEMO</span><span>${matches.length}M · ${rounds.length}R</span>`;
+    } else {
+      datasetPill.innerHTML = `<span class="tag tag-good">LOCAL LOG</span><span>${matches.length}M · ${rounds.length}R</span>`;
+    }
+  }
+
+  if (banner) banner.style.display = state.isDemo && allMatches.length > 0 ? 'flex' : 'none';
 }
 
 function renderActiveView() {
   const rounds = getFilteredRounds();
+  state.resolvedPlayerFilter = resolveCurrentPlayerFilter();
   const analytics = computeAnalytics(rounds, {
     sideFilter: state.sideFilter,
-    playerFilter: state.playerFilter,
+    playerFilter: state.resolvedPlayerFilter,
   });
 
   if (state.activeTab !== 'replay') stopReplayLoop();
@@ -203,6 +308,10 @@ function renderActiveView() {
   };
 
   const inspectMatch = (matchKey) => {
+    const m = state.dataset?.matches.find((x) => x.key === matchKey);
+    if (m && state.seasonFilter !== 'all' && (m.season || 'Unknown') !== state.seasonFilter) {
+      state.seasonFilter = 'all';
+    }
     state.matchFilter = matchKey;
     state.playerFilter = 'all';
     state.activeTab = 'overview';
@@ -218,9 +327,15 @@ function renderActiveView() {
     renderActiveView();
   };
 
-  const openPlayerHeatmap = (playerLabel) => {
+  const openPlayerHeatmap = (profileObj) => {
     state.matchFilter = 'all';
-    state.playerFilter = playerLabel || 'all';
+    const tracked = findTrackedProfile(profileObj?.name || profileObj);
+    if (tracked) {
+      state.playerFilter = `profile:${tracked.name}`;
+    } else {
+      const labels = resolveProfileLabelsInDataset(state.dataset, profileObj);
+      state.playerFilter = labels.size ? Array.from(labels)[0] : 'all';
+    }
     state.heatmap.layer = 'deaths';
     state.activeTab = 'heatmap';
     syncSelectors();
@@ -244,6 +359,11 @@ function renderActiveView() {
       onInspectMatch: inspectMatch,
       onOpenReplay: openReplay,
       onOpenHeatmap: openMatchHeatmap,
+      onSetSeason: setSeasonFilter,
+      onSetMatchRp: (profName, matchKey, delta) => {
+        state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
+        renderActiveView();
+      },
       onDeleteMatch: async (matchKey) => {
         const next = removeMatchFromDataset(state.dataset, matchKey);
         await setDataset(next, state.isDemo && next.matches.length > 0, !state.isDemo);
@@ -258,19 +378,36 @@ function renderActiveView() {
       dataset: state.dataset,
       state,
       onSelectProfile: (name) => {
-        state.activeProfile = name;
+        const found = findTrackedProfile(name);
+        state.activeProfile = found ? found.name : name;
         renderActiveView();
       },
       onAddTracked: (name) => {
-        state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, name]);
-        state.activeProfile = name;
+        const existing = findTrackedProfile(name);
+        if (!existing) {
+          state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, { name, aliases: [] }]);
+        }
+        state.activeProfile = existing ? existing.name : name;
+        syncSelectors();
         renderActiveView();
       },
       onRemoveTracked: (name) => {
-        state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.filter((t) => t.toLowerCase() !== name.toLowerCase()));
+        state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.filter((t) => t.name.toLowerCase() !== name.toLowerCase()));
         if (state.activeProfile?.toLowerCase() === name.toLowerCase()) {
-          state.activeProfile = state.trackedProfiles[0] || '';
+          state.activeProfile = state.trackedProfiles[0]?.name || '';
         }
+        syncSelectors();
+        renderActiveView();
+      },
+      onAddAlias: addProfileAlias,
+      onRemoveAlias: removeProfileAlias,
+      onSetSeason: setSeasonFilter,
+      onSetMatchRp: (profName, matchKey, delta) => {
+        state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
+        renderActiveView();
+      },
+      onSetSeasonStartRp: (profName, season, startRp) => {
+        state.rpStore = setSeasonStartRp(state.rpStore, profName, season, startRp);
         renderActiveView();
       },
       onInspectMatch: inspectMatch,
@@ -307,6 +444,7 @@ function renderActiveView() {
 async function setDataset(dataset, isDemo = false, persist = true) {
   state.dataset = dataset;
   state.isDemo = isDemo;
+  state.seasonFilter = 'all';
   state.matchFilter = 'all';
   state.playerFilter = 'all';
   state.heatmap.map = null;
@@ -347,8 +485,8 @@ function updateProgressUI(visible, current = 0, total = 0, label = '') {
   if (!wrap) return;
   wrap.classList.toggle('visible', visible);
   const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
-  bar.style.width = `${pct}%`;
-  txt.textContent = label || (total > 0 ? `Processing ${current} / ${total} (${pct}%)` : 'Preparing…');
+  if (bar) bar.style.width = `${pct}%`;
+  if (txt) txt.textContent = label || (total > 0 ? `Processing ${current} / ${total} (${pct}%)` : 'Preparing…');
 }
 
 async function handleIncomingFiles(files) {
@@ -409,7 +547,7 @@ function exportScoreboardCSV() {
   if (!rounds.length) return;
   const analytics = computeAnalytics(rounds, {
     sideFilter: state.sideFilter,
-    playerFilter: state.playerFilter,
+    playerFilter: resolveCurrentPlayerFilter(),
   });
   const header = ['player', 'team', 'rounds', 'kills', 'deaths', 'kd', 'headshots', 'hs_pct', 'kost_pct', 'opening_kills', 'opening_deaths', 'trades', 'clutches_won', 'plants', 'disables', 'ads_kill_pct', 'reloads_per_round'];
   const lines = [header.join(',')];
@@ -430,15 +568,14 @@ function exportScoreboardCSV() {
 }
 
 function openModal() {
-  document.getElementById('import-modal').classList.add('open');
+  document.getElementById('import-modal')?.classList.add('open');
 }
 
 function closeModal() {
-  document.getElementById('import-modal').classList.remove('open');
+  document.getElementById('import-modal')?.classList.remove('open');
 }
 
 async function initUI() {
-  // Navigation tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeTab = btn.dataset.tab;
@@ -446,8 +583,11 @@ async function initUI() {
     });
   });
 
-  // Topbar filters
-  document.getElementById('filter-match').addEventListener('change', (e) => {
+  document.getElementById('filter-season')?.addEventListener('change', (e) => {
+    setSeasonFilter(e.target.value);
+  });
+
+  document.getElementById('filter-match')?.addEventListener('change', (e) => {
     state.matchFilter = e.target.value;
     state.heatmap.map = null;
     state.replay.roundId = getFilteredRounds()[0]?.id || null;
@@ -456,7 +596,7 @@ async function initUI() {
     renderActiveView();
   });
 
-  document.getElementById('filter-player').addEventListener('change', (e) => {
+  document.getElementById('filter-player')?.addEventListener('change', (e) => {
     state.playerFilter = e.target.value;
     renderActiveView();
   });
@@ -501,7 +641,6 @@ async function initUI() {
     closeModal();
   });
 
-  // File & folder pickers (clone FileList BEFORE clearing input.value!)
   const inputRec = document.getElementById('input-rec-files');
   const inputFolder = document.getElementById('input-export-folder');
   const inputLoose = document.getElementById('input-loose-files');
@@ -519,7 +658,6 @@ async function initUI() {
     });
   }
 
-  // Modal dropzone (clicking background opens folder picker; dropping supports multiple folders!)
   const dz = document.getElementById('modal-dropzone');
   const overlay = document.getElementById('global-drag-overlay');
   let dragDepth = 0;
@@ -529,10 +667,7 @@ async function initUI() {
       if (e.target.closest('button') || e.target.closest('input')) return;
       inputFolder?.click();
     });
-    dz.addEventListener('dragenter', (e) => {
-      e.preventDefault();
-      dz.classList.add('dragover');
-    });
+    dz.addEventListener('dragenter', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
     dz.addEventListener('dragover', (e) => {
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -552,7 +687,6 @@ async function initUI() {
     });
   }
 
-  // Full-window drag and drop (supports dragging multiple Match folders at once!)
   const hasFilesDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
   const isModalOpen = () => document.getElementById('import-modal')?.classList.contains('open');
 
@@ -579,7 +713,6 @@ async function initUI() {
     if (files.length) handleIncomingFiles(files);
   });
 
-  // Keyboard shortcuts: Escape closes modal, Space toggles 2D Replay
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isModalOpen()) {
       closeModal();
@@ -591,7 +724,7 @@ async function initUI() {
     }
   });
 
-  // Restore any user-imported matches from local IndexedDB; start cleanly empty if none exist (no preloaded demo!)
+  // Restore saved matches from IndexedDB (starts empty if none exist)
   const savedRounds = await loadRoundsFromDB();
   if (savedRounds.length > 0) {
     await setDataset(organizeDataset(savedRounds), false, false);
@@ -599,9 +732,9 @@ async function initUI() {
     await setDataset(emptyDataset(), false, false);
   }
 
-  // Initialize Go WASM .rec decoder in background
   const badge = document.getElementById('wasm-badge');
   wasmBridge.init().then((ok) => {
+    if (!badge) return;
     if (ok) {
       badge.classList.add('ready');
       badge.textContent = 'WASM .rec READY';

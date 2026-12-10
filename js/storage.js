@@ -1,41 +1,191 @@
-// storage.js — Local browser persistence for Tracked Player Profiles (localStorage)
-// and imported match rounds (IndexedDB, 100% client-side).
+// storage.js — Local browser persistence for Multi-Alias Tracked Player Profiles,
+// Ranked 2.0 manual RP/Rank entries (localStorage), and imported rounds (IndexedDB).
 
-const PROFILES_KEY = 'siege-rec-lab::tracked-profiles-v1';
-const DEFAULT_TRACKED = ['Flary.RJCT'];
+const PROFILES_KEY_V1 = 'siege-rec-lab::tracked-profiles-v1';
+const PROFILES_KEY_V2 = 'siege-rec-lab::tracked-profiles-v2';
+const RP_STORAGE_KEY = 'siege-rec-lab::rp-log-v1';
+
+const DEFAULT_TRACKED_PROFILES = [
+  { name: 'Flary.RJCT', aliases: [] },
+  { name: 'UncleRemix', aliases: ['TotallyNotRemix'] },
+];
+
+export function normalizeProfileEntry(entry) {
+  if (typeof entry === 'string') {
+    const name = entry.trim();
+    return name ? { name, aliases: [] } : null;
+  }
+  if (!entry || typeof entry.name !== 'string') return null;
+  const name = entry.name.trim();
+  if (!name) return null;
+  const seen = new Set([name.toLowerCase()]);
+  const aliases = [];
+  for (const a of Array.isArray(entry.aliases) ? entry.aliases : []) {
+    const clean = String(a || '').trim();
+    if (!clean || seen.has(clean.toLowerCase())) continue;
+    seen.add(clean.toLowerCase());
+    aliases.push(clean);
+  }
+  return { name, aliases };
+}
+
+export function allProfileHandles(profile) {
+  if (!profile) return [];
+  if (typeof profile === 'string') return [profile];
+  return [profile.name, ...(profile.aliases || [])].filter(Boolean);
+}
 
 export function loadTrackedProfiles() {
   try {
-    const raw = localStorage.getItem(PROFILES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.filter((s) => typeof s === 'string' && s.trim());
+    const rawV2 = localStorage.getItem(PROFILES_KEY_V2);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2);
+      if (Array.isArray(parsed)) {
+        return parsed.map(normalizeProfileEntry).filter(Boolean);
+      }
     }
-  } catch {}
-  return [...DEFAULT_TRACKED];
-}
-
-export function saveTrackedProfiles(list) {
-  try {
-    const clean = [];
-    const seen = new Set();
-    for (const s of list) {
-      const t = String(s || '').trim();
-      if (!t) continue;
-      const k = t.toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      clean.push(t);
+    // Migrate from v1 string array and merge required default profiles (Flary.RJCT + UncleRemix / TotallyNotRemix)
+    const merged = DEFAULT_TRACKED_PROFILES.map((p) => ({ name: p.name, aliases: [...p.aliases] }));
+    const rawV1 = localStorage.getItem(PROFILES_KEY_V1);
+    if (rawV1) {
+      const old = JSON.parse(rawV1);
+      if (Array.isArray(old)) {
+        for (const item of old) {
+          const norm = normalizeProfileEntry(item);
+          if (!norm) continue;
+          const exists = merged.some((m) =>
+            m.name.toLowerCase() === norm.name.toLowerCase() ||
+            m.aliases.some((a) => a.toLowerCase() === norm.name.toLowerCase()));
+          if (!exists) merged.push(norm);
+        }
+      }
     }
-    localStorage.setItem(PROFILES_KEY, JSON.stringify(clean));
-    return clean;
+    saveTrackedProfiles(merged);
+    return merged;
   } catch {
-    return list;
+    return DEFAULT_TRACKED_PROFILES.map((p) => ({ name: p.name, aliases: [...p.aliases] }));
   }
 }
 
-// Lightweight IndexedDB store for parsed rounds so Match Log survives refreshes
-// while keeping a 1-click "Clear Matches" reset.
+export function saveTrackedProfiles(list) {
+  const clean = [];
+  const seen = new Set();
+  for (const item of list || []) {
+    const norm = normalizeProfileEntry(item);
+    if (!norm) continue;
+    const key = norm.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(norm);
+  }
+  try {
+    localStorage.setItem(PROFILES_KEY_V2, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+// ---- Manual Ranked 2.0 RP & Rank Tracking (100% local) ----
+// Schema: { matchRp: { "profileLower::matchKey": number }, seasonStartRp: { "profileLower::season": number } }
+export function loadRpStore() {
+  try {
+    const raw = localStorage.getItem(RP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        matchRp: parsed?.matchRp && typeof parsed.matchRp === 'object' ? parsed.matchRp : {},
+        seasonStartRp: parsed?.seasonStartRp && typeof parsed.seasonStartRp === 'object' ? parsed.seasonStartRp : {},
+      };
+    }
+  } catch {}
+  return { matchRp: {}, seasonStartRp: {} };
+}
+
+export function saveRpStore(store) {
+  try {
+    localStorage.setItem(RP_STORAGE_KEY, JSON.stringify(store));
+  } catch {}
+  return store;
+}
+
+export function getMatchRpDelta(store, profileName, matchKey) {
+  if (!store || !profileName || !matchKey) return null;
+  const k = `${String(profileName).toLowerCase()}::${matchKey}`;
+  const v = store.matchRp?.[k];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+export function setMatchRpDelta(store, profileName, matchKey, delta) {
+  const k = `${String(profileName).toLowerCase()}::${matchKey}`;
+  if (delta === null || delta === '' || !Number.isFinite(Number(delta))) {
+    delete store.matchRp[k];
+  } else {
+    store.matchRp[k] = Math.round(Number(delta));
+  }
+  return saveRpStore(store);
+}
+
+export function getSeasonStartRp(store, profileName, season) {
+  if (!store || !profileName || !season) return null;
+  const k = `${String(profileName).toLowerCase()}::${season}`;
+  const v = store.seasonStartRp?.[k];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+export function setSeasonStartRp(store, profileName, season, rp) {
+  const k = `${String(profileName).toLowerCase()}::${season}`;
+  if (rp === null || rp === '' || !Number.isFinite(Number(rp))) {
+    delete store.seasonStartRp[k];
+  } else {
+    store.seasonStartRp[k] = Math.max(0, Math.round(Number(rp)));
+  }
+  return saveRpStore(store);
+}
+
+// Official Rainbow Six Siege Ranked 2.0 tiers (100 RP per division from Copper V = 1000 to Diamond I = 4499, Champion = 4500+)
+const RANK_TIERS = [
+  { name: 'Copper', min: 1000, color: '#b86842' },
+  { name: 'Bronze', min: 1500, color: '#c4864b' },
+  { name: 'Silver', min: 2000, color: '#aeb8c4' },
+  { name: 'Gold', min: 2500, color: '#e6b83a' },
+  { name: 'Platinum', min: 3000, color: '#45c5d4' },
+  { name: 'Emerald', min: 3500, color: '#2ec27e' },
+  { name: 'Diamond', min: 4000, color: '#7f8ff4' },
+  { name: 'Champion', min: 4500, color: '#e24b75' },
+];
+const ROMAN = ['V', 'IV', 'III', 'II', 'I'];
+
+export function rpToRank(rp) {
+  if (rp === null || rp === undefined || !Number.isFinite(rp)) return null;
+  const val = Math.max(0, Math.round(rp));
+  if (val >= 4500) {
+    return { tier: 'Champion', division: '', label: 'Champion', rp: val, color: '#e24b75' };
+  }
+  if (val < 1000) {
+    return { tier: 'Copper', division: 'V', label: 'Copper V', rp: val, color: '#b86842' };
+  }
+  let tier = RANK_TIERS[0];
+  for (const t of RANK_TIERS) {
+    if (val >= t.min) tier = t;
+  }
+  const divIdx = Math.min(4, Math.floor((val - tier.min) / 100));
+  const division = ROMAN[divIdx];
+  return {
+    tier: tier.name,
+    division,
+    label: `${tier.name} ${division}`,
+    rp: val,
+    color: tier.color,
+  };
+}
+
+// Season sort comparator (newest first: Y11S4 > Y11S3 > Y10S4 > Unknown)
+export function seasonSortKey(season) {
+  const m = String(season || '').match(/^Y(\d{1,2})S(\d)$/i);
+  if (!m) return -1;
+  return Number(m[1]) * 10 + Number(m[2]);
+}
+
+// ---- IndexedDB persistence for parsed match rounds ----
 const DB_NAME = 'siege-rec-lab-db-v2';
 const STORE_NAME = 'rounds';
 
@@ -58,7 +208,6 @@ function openDB() {
 }
 
 function dehydrateRound(r) {
-  // Strip Map instances (rebuilt cleanly on hydrate) to keep structured clone compact
   const { playerMap, posByPlayer, ...plain } = r;
   return plain;
 }
@@ -91,9 +240,7 @@ export async function saveRoundsToDB(rounds) {
       tx.onerror = () => reject(tx.error);
     });
     db.close();
-  } catch {
-    // Graceful fallback if private browsing / quota exceeded
-  }
+  } catch {}
 }
 
 export async function loadRoundsFromDB() {

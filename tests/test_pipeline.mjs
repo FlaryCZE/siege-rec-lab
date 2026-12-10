@@ -13,7 +13,8 @@ import { createRequire } from 'node:module';
 import { parseCSV, normalizeRound, organizeDataset, mergeDatasets, removeMatchFromDataset, parseReplayDateTime } from '../js/parser.js';
 import { createDemoDataset } from '../js/sample-data.js';
 import { computeAnalytics } from '../js/analytics.js';
-import { computePlayerProfile } from '../js/profiles.js';
+import { computePlayerProfile, resolveProfileLabelsInDataset } from '../js/profiles.js';
+import { rpToRank } from '../js/storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -27,21 +28,41 @@ assert.equal(stats.kpis.roundsCount, 12);
 assert.ok(stats.kpis.totalKills > 40, `Expected >40 kills, got ${stats.kpis.totalKills}`);
 assert.ok(stats.kpis.hsPct > 20 && stats.kpis.hsPct < 90, `Unexpected HS%: ${stats.kpis.hsPct}`);
 assert.ok(stats.kpis.avgPlantSec > 20 && stats.kpis.avgPlantSec < 170, `Unexpected avgPlantSec: ${stats.kpis.avgPlantSec}`);
-assert.equal(stats.scoreboard.length, 10, 'Expected 10 players in scoreboard');
+assert.equal(stats.scoreboard.length, 11, 'Expected 11 distinct canonical accounts (10 + TotallyNotRemix alt)');
 assert.ok(stats.cameras.length >= 7, 'Expected >=7 map cameras');
 assert.ok(stats.weapons.length >= 6, 'Expected >=6 weapons');
 assert.ok(stats.floorBands.length >= 3, 'Expected multi-floor Z bands detected');
 console.log(`✓ Demo dataset & analytics verified: ${stats.kpis.roundsCount} rounds, ${stats.kpis.totalKills} kills, ${stats.kpis.hsPct.toFixed(1)}% HS, avg plant ${stats.kpis.avgPlantSec.toFixed(1)}s, ${stats.floorBands.length - 1} floors`);
 
-// 2. Verify Player Profile tracking for Flary.RJCT (case-insensitive across multiple matches)
-const flary = computePlayerProfile(demo, 'flary.rjct');
-assert.equal(flary.found, true, 'Expected Flary.RJCT profile found');
-assert.equal(flary.displayName, 'Flary.RJCT');
-assert.equal(flary.matchesCount, 2, 'Expected Flary.RJCT across both matches');
-assert.equal(flary.overall.rounds, 12);
-assert.ok(flary.attack.rounds > 0 && flary.defense.rounds > 0, 'Expected ATK & DEF splits');
-assert.equal(flary.maps.length, 2, 'Expected 2 maps in Flary.RJCT profile');
-console.log(`✓ Player Profile verified: ${flary.displayName} (${flary.matchesWon}W-${flary.matchesLost}L, ${flary.overall.kd.toFixed(2)} K/D, ${flary.overall.hsPct.toFixed(0)}% HS, ${flary.overall.kostPct.toFixed(0)}% KOST)`);
+// 2. Verify Player Profile tracking for Flary.RJCT & multi-alias UncleRemix + TotallyNotRemix + Season Separation + Ranked 2.0 RP
+const rpStore = {
+  matchRp: { 'uncleremix::match-01': 38, 'uncleremix::match-02': 34 },
+  seasonStartRp: { 'uncleremix::Y11S1': 3480, 'uncleremix::Y11S3': 3500 },
+};
+const flary = computePlayerProfile(demo, { name: 'Flary.RJCT', aliases: [] });
+assert.equal(flary.found, true);
+assert.equal(flary.matchesCount, 2);
+assert.equal(flary.seasons.length, 2, 'Expected 2 seasons for Flary.RJCT');
+
+const remixObj = { name: 'UncleRemix', aliases: ['TotallyNotRemix'] };
+const remixAll = computePlayerProfile(demo, remixObj, { rpStore });
+assert.equal(remixAll.found, true, 'Expected UncleRemix profile found');
+assert.equal(remixAll.matchesCount, 2, 'Expected UncleRemix + TotallyNotRemix combined across both matches');
+assert.equal(remixAll.overall.rounds, 12);
+assert.ok(remixAll.handlesSeen.includes('UncleRemix') && remixAll.handlesSeen.includes('TotallyNotRemix'), 'Expected both main and alt handle seen');
+assert.equal(remixAll.totalNetRp, 72);
+assert.equal(remixAll.latestRank.label, 'Emerald V');
+
+const remixS3 = computePlayerProfile(demo, remixObj, { seasonFilter: 'Y11S3', rpStore });
+assert.equal(remixS3.matchesCount, 1, 'Expected season filter Y11S3 to isolate 1 match');
+assert.equal(remixS3.matchHistory[0].playedAs, 'TotallyNotRemix');
+
+const remixLabels = resolveProfileLabelsInDataset(demo, remixObj);
+assert.equal(remixLabels.size, 2, 'Expected 2 canonical labels (main + alt) resolved for multi-alias heatmap filtering');
+assert.equal(rpToRank(4520).label, 'Champion');
+assert.equal(rpToRank(3518).label, 'Emerald V');
+assert.equal(rpToRank(1050).label, 'Copper V');
+console.log(`✓ Multi-alias Profiles, Season separation & Ranked 2.0 RP verified: UncleRemix+TotallyNotRemix (${remixAll.matchesCount}M, ${remixAll.seasons.length} seasons, +${remixAll.totalNetRp} RP, ${remixAll.latestRank.label})`);
 
 // 3. Verify additive mergeDatasets + deduplication + removeMatchFromDataset + date parsing
 const dt1 = parseReplayDateTime('2026-12-08-20-15-33', '');

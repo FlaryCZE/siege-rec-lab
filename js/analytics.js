@@ -160,8 +160,15 @@ export function getFloorLabel(z, bands) {
   return `${z.toFixed(1)}m`;
 }
 
+export function matchesPlayerFilter(label, playerFilter) {
+  if (!playerFilter || playerFilter === 'all') return true;
+  if (playerFilter instanceof Set) return playerFilter.has(label);
+  return label === playerFilter;
+}
+
 // Compute full analytical metrics across a filtered set of rounds.
 export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'all' } = {}) {
+  const matchP = (lb) => matchesPlayerFilter(lb, playerFilter);
   const playerStats = new Map();
   const weaponStats = new Map();
   const operatorStats = new Map();
@@ -396,10 +403,10 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       // Determine whether this kill passes active global side/player filters for combat/weapon metrics
       const matchesKillerFilter =
         (sideFilter === 'all' || (killerObj && killerObj.side === sideFilter)) &&
-        (playerFilter === 'all' || k.player === playerFilter);
+        matchP(k.player);
       const matchesVictimFilter =
         (sideFilter === 'all' || (victimObj && victimObj.side === sideFilter)) &&
-        (playerFilter === 'all' || k.target === playerFilter);
+        matchP(k.target);
 
       killRecords.push({
         roundId: r.id,
@@ -525,7 +532,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       const pObj = r.playerMap.get(tv);
       if (pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
         ensurePlayer(tv, pObj.team).tradedDeaths++;
-        if (playerFilter === 'all' || tv === playerFilter) tradedDeathsFiltered++;
+        if (matchP(tv)) tradedDeathsFiltered++;
       }
     }
 
@@ -608,7 +615,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     for (const pg of r.pings) {
       const pObj = r.playerMap.get(pg.player);
       if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
-      if (playerFilter !== 'all' && pg.player !== playerFilter) continue;
+      if (!matchP(pg.player)) continue;
       if (pg.kind === 'red') pingCounts.red++;
       else if (pg.kind === 'smart') pingCounts.smart++;
       else pingCounts.yellow++;
@@ -705,7 +712,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     for (const [pl, arr] of watchByPlayer.entries()) {
       const pObj = r.playerMap.get(pl);
       if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
-      if (playerFilter !== 'all' && pl !== playerFilter) continue;
+      if (!matchP(pl)) continue;
       const deathT = deathTimeByPlayer.get(pl) ?? endStart;
       for (let i = 0; i < arr.length; i++) {
         const cur = arr[i];
@@ -757,7 +764,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       if (!o.kind || o.kind === 'weapon' || o.kind === 'map_camera' || o.kind === 'defuser') continue;
       const ownerObj = o.owner ? r.playerMap.get(o.owner) : null;
       if (sideFilter !== 'all' && ownerObj && ownerObj.side !== sideFilter) continue;
-      if (playerFilter !== 'all' && o.owner && o.owner !== playerFilter) continue;
+      if (o.owner && !matchP(o.owner)) continue;
       const gName = o.name || o.kind;
       const cur = gadgetUsage.get(gName) || { name: gName, kind: o.kind, count: 0, destroyed: 0 };
       cur.count++;
@@ -779,7 +786,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     for (const ef of r.effects) {
       const pObj = ef.player ? r.playerMap.get(ef.player) : null;
       if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
-      if (playerFilter !== 'all' && ef.player && ef.player !== playerFilter) continue;
+      if (ef.player && !matchP(ef.player)) continue;
       const k = ef.kind || 'unknown';
       effectCounts.set(k, (effectCounts.get(k) || 0) + 1);
     }

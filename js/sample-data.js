@@ -1,7 +1,7 @@
 // sample-data.js — Deterministic realistic recexport v0.1.2 demo matches
 // (ClubHouseY10 8 rounds Y11S1 + Oregon 4 rounds Y11S3) matching exact recexport CSV/JSON schema.
 
-import { normalizeRound, organizeDataset } from './parser.js?v=3';
+import { normalizeRound, organizeDataset } from './parser.js?v=4';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -37,7 +37,7 @@ const DEF_OPS = [
 ];
 
 const DEMO_NAMES = [
-  'Flary.RJCT', 'Vektor', 'Nyx_Siege', 'Brimstone', 'Taro',
+  'Flary.RJCT', 'UncleRemix', 'Nyx_Siege', 'Brimstone', 'Taro',
   'MirasGhost', 'Zedric', 'PulseCheck', 'Sable', 'Orchid',
 ];
 
@@ -607,12 +607,15 @@ function buildDemoRound({
     datetime: matchKey === 'match-01' ? '2026-12-08 21:15:00' : '2026-12-09 19:40:00',
     team_names: ['TEAM ALPHA', 'TEAM BRAVO'],
     recorded_by: { player: 'P1', account_id: '100001', profile_id: 'demo-p1' },
-    players: roster.map((p, idx) => ({
-      player: p.label,
-      name: DEMO_NAMES[idx],
-      account_id: String(100001 + idx),
-      profile_id: `demo-${p.label.toLowerCase()}`,
-    })),
+    players: roster.map((p, idx) => {
+      const isAlt = matchKey === 'match-02' && idx === 1;
+      return {
+        player: p.label,
+        name: isAlt ? 'TotallyNotRemix' : DEMO_NAMES[idx],
+        account_id: isAlt ? '200002' : String(100001 + idx),
+        profile_id: isAlt ? 'demo-alt-remix' : `demo-${p.label.toLowerCase()}`,
+      };
+    }),
   };
 
   return normalizeRound({

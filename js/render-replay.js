@@ -1,7 +1,7 @@
 // render-replay.js — Interactive 2D Tactical Round Replay Viewer
 // Renders live positions, FOV aim cones, health arcs, shot tracers, breaches, effects, pings, cameras & killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=3';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=4';
 
 let animHandle = null;
 

@@ -185,14 +185,15 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
   function gatherPoints() {
     const layer = state.heatmap.layer;
     const sf = state.sideFilter;
-    const pf = state.playerFilter;
+    const pf = state.resolvedPlayerFilter ?? state.playerFilter;
+    const matchP = (lb) => !pf || pf === 'all' ? true : (pf instanceof Set ? pf.has(lb) : lb === pf);
     const pts = [];
 
     if (layer === 'deaths') {
       for (const d of analytics.deathPoints) {
         if (d.map !== activeMap) continue;
         if (sf !== 'all' && d.side !== sf) continue;
-        if (pf !== 'all' && d.player !== pf) continue;
+        if (!matchP(d.player)) continue;
         if (!filterByFloor(d.z)) continue;
         pts.push({
           x: d.x, y: d.y, z: d.z, weight: 1.0, color: '#e25555',
@@ -205,7 +206,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       for (const k of analytics.killPoints) {
         if (k.map !== activeMap) continue;
         if (sf !== 'all' && k.side !== sf) continue;
-        if (pf !== 'all' && k.player !== pf) continue;
+        if (!matchP(k.player)) continue;
         if (!filterByFloor(k.z)) continue;
         pts.push({
           x: k.x, y: k.y, z: k.z, weight: 1.0, color: '#ec9a29',
@@ -221,7 +222,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
           const p = r.positions[i];
           const pl = r.playerMap.get(p.player);
           if (sf !== 'all' && pl && pl.side !== sf) continue;
-          if (pf !== 'all' && p.player !== pf) continue;
+          if (!matchP(p.player)) continue;
           if (!filterByFloor(p.z)) continue;
           pts.push({ x: p.x, y: p.y, z: p.z, weight: 0.22, color: '#2fa0ea', noMarker: true });
         }
@@ -231,7 +232,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
         for (const s of r.shots) {
           const pl = r.playerMap.get(s.player);
           if (sf !== 'all' && pl && pl.side !== sf) continue;
-          if (pf !== 'all' && s.player !== pf) continue;
+          if (!matchP(s.player)) continue;
           if (!filterByFloor(s.z)) continue;
           pts.push({
             x: s.x, y: s.y, z: s.z, weight: 0.45, color: '#f3c653',
@@ -258,7 +259,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
         for (const pg of r.pings) {
           const pl = r.playerMap.get(pg.player);
           if (sf !== 'all' && pl && pl.side !== sf) continue;
-          if (pf !== 'all' && pg.player !== pf) continue;
+          if (!matchP(pg.player)) continue;
           if (!filterByFloor(pg.z)) continue;
           pts.push({
             x: pg.x, y: pg.y, z: pg.z, weight: 0.85,
@@ -270,7 +271,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
         for (const ef of r.effects) {
           const pl = ef.player ? r.playerMap.get(ef.player) : null;
           if (sf !== 'all' && pl && pl.side !== sf) continue;
-          if (pf !== 'all' && ef.player && ef.player !== pf) continue;
+          if (ef.player && !matchP(ef.player)) continue;
           if (!filterByFloor(ef.z)) continue;
           pts.push({
             x: ef.x, y: ef.y, z: ef.z, weight: 1.0,

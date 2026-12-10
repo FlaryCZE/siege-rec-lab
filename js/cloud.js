@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=9';
+import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=10';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=9', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=10', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -42,7 +42,10 @@ async function apiFetch(apiUrl, path, { method = 'GET', syncSecret = '', body = 
     throw new Error(`HTTP ${resp.status}: ${text.slice(0, 160)}`);
   }
   if (!resp.ok || json?.ok === false) {
-    throw new Error(json?.error || `HTTP ${resp.status}`);
+    const err = new Error(json?.error || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.code = json?.code || null;
+    throw err;
   }
   return json;
 }
@@ -164,6 +167,24 @@ export async function syncLiveRanks(apiUrl, names, platform = 'uplay', { refresh
   if (!clean.length) return { ok: true, ranks: [] };
   const qs = `names=${encodeURIComponent(clean.join(','))}&platform=${encodeURIComponent(platform)}${refresh ? '&refresh=1' : ''}`;
   return apiFetch(apiUrl, `/api/rank?${qs}`);
+}
+
+const matchDetailCache = new Map();
+
+export async function fetchStatsCcMatch(apiUrl, matchId, { force = false } = {}) {
+  const base = normalizeApiUrl(apiUrl);
+  const id = String(matchId || '').trim();
+  if (!base) throw new Error('Cloud Worker URL is not configured.');
+  if (!id) throw new Error('Missing match ID.');
+  const cacheKey = `${base}::${id}`;
+  if (!force && matchDetailCache.has(cacheKey)) {
+    return { match: matchDetailCache.get(cacheKey), cached: true };
+  }
+  const res = await apiFetch(base, `/api/statscc/matches/${encodeURIComponent(id)}`);
+  if (res?.match) {
+    matchDetailCache.set(cacheKey, res.match);
+  }
+  return { match: res?.match || null, cached: Boolean(res?.cached) };
 }
 
 // ---- 1-Click Full Backup / Restore (.json) ----

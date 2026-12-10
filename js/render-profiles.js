@@ -1,8 +1,8 @@
 // render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs (Overview | Ranked & RP Log | Combat DNA),
 // read-only verified stats.cc Ranked Solo/Duo & Flex ranks, and per-match RP history.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=9';
-import { allProfileHandles, rpToRank } from './storage.js?v=9';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=10';
+import { allProfileHandles, rpToRank } from './storage.js?v=10';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -115,6 +115,7 @@ export function renderProfilesView(container, {
   onPickFolder,
   onSyncLiveRank,
   onOpenCloud,
+  onOpenStatsCcMatch,
 }) {
   const tracked = state.trackedProfiles || [];
   const knownPlayers = getAllKnownPlayers(dataset);
@@ -300,7 +301,7 @@ export function renderProfilesView(container, {
       renderProfilesView(container, {
         dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
         onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch,
       });
     });
   });
@@ -311,7 +312,7 @@ export function renderProfilesView(container, {
       renderProfilesView(container, {
         dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
         onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch,
       });
     });
   });
@@ -348,8 +349,23 @@ export function renderProfilesView(container, {
     el.addEventListener('click', () => onSetSeason(el.dataset.filterSeason));
   });
 
+  const ccGameById = new Map(allCcGames.map((g) => [g.id, g]));
+  container.querySelectorAll('[data-open-cc-match]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-inspect-match]') || e.target.closest('a')) return;
+      e.stopPropagation();
+      const id = el.dataset.openCcMatch;
+      if (!id) return;
+      onOpenStatsCcMatch?.(id, ccGameById.get(id) || null);
+    });
+  });
+
   container.querySelectorAll('[data-inspect-match]').forEach((el) => {
-    el.addEventListener('click', () => onInspectMatch(el.dataset.inspectMatch));
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-open-cc-match]')) return;
+      e.stopPropagation();
+      onInspectMatch(el.dataset.inspectMatch);
+    });
   });
 }
 
@@ -666,7 +682,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Recent Ranked Games — Solo/Duo &amp; Flex</h2>
-          <div class="panel-sub">Verified read-only match history &amp; RP gains/losses from stats.cc (includes games without .rec files)</div>
+          <div class="panel-sub">Click any game for the full 10-player stats.cc scoreboard, ranks &amp; round breakdown (includes games without .rec files)</div>
         </div>
         <div class="segmented" role="group" aria-label="Filter Ranked queue">
           <button data-prof-queue="all" class="${qFilter === 'all' ? 'active' : ''}">All (${allCcGames.length})</button>
@@ -686,7 +702,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
               <th class="num">K–D</th>
               <th class="num">Verified RP Δ</th>
               <th>Rank After</th>
-              <th>Replay</th>
+              <th>Details</th>
             </tr>
           </thead>
           <tbody>
@@ -699,7 +715,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
               const scoreTxt = Array.isArray(g.scores) ? `${g.scores[0]}–${g.scores[1]}` : '—';
               const badge = resolveRankBadge(g.rpAfter, g.rankLabel);
               return `
-                <tr ${recKey ? `data-inspect-match="${esc(recKey)}" style="cursor:pointer"` : ''}>
+                <tr class="clickable-row" data-open-cc-match="${esc(g.id)}" title="Click to open full 10-player scoreboard via stats.cc">
                   <td><span class="tag ${resTag}">${resLbl}</span></td>
                   <td><span class="tag ${g.queue === 'solo' ? 'tag-def' : 'tag-atk'}">${g.queue === 'solo' ? 'SOLO/DUO' : 'FLEX'}</span></td>
                   <td>
@@ -714,7 +730,10 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                     ${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)} (${g.rpAfter})</span>` : '<span style="color:var(--text-muted)">Unplaced</span>'}
                   </td>
                   <td>
-                    ${recKey ? `<button class="btn btn-sm btn-ghost" data-inspect-match="${esc(recKey)}" style="padding:2px 8px;font-size:11px">Inspect ↗</button>` : '<span style="color:var(--text-muted);font-size:11.5px">—</span>'}
+                    <div style="display:inline-flex;gap:4px;align-items:center">
+                      <button class="btn btn-sm" data-open-cc-match="${esc(g.id)}" style="padding:2px 8px;font-size:11px">Scoreboard</button>
+                      ${recKey ? `<button class="btn btn-sm btn-ghost" data-inspect-match="${esc(recKey)}" style="padding:2px 7px;font-size:11px" title="Inspect imported .rec replay telemetry">.rec ↗</button>` : ''}
+                    </div>
                   </td>
                 </tr>
               `;
@@ -746,7 +765,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                 <th class="num">K–D</th>
                 <th class="num">KOST</th>
                 <th class="num">Verified RP Δ</th>
-                <th>Rank</th>
+                <th>Rank / stats.cc</th>
               </tr>
             </thead>
             <tbody>
@@ -757,7 +776,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                 const badge = profMeta ? resolveRankBadge(profMeta.rpAfter, profMeta.rankLabel) : null;
                 const isAlt = mh.playedAs.toLowerCase() !== p.displayName.toLowerCase();
                 return `
-                  <tr data-inspect-match="${esc(mh.matchKey)}" style="cursor:pointer">
+                  <tr class="clickable-row" data-inspect-match="${esc(mh.matchKey)}">
                     <td><span class="tag ${mh.result === 'W' ? 'tag-good' : mh.result === 'L' ? 'tag-bad' : 'tag-neutral'}">${mh.result}</span></td>
                     <td>${q === 'solo' ? '<span class="tag tag-def">SOLO/DUO</span>' : q === 'flex' ? '<span class="tag tag-atk">FLEX</span>' : '<span style="color:var(--text-muted)">—</span>'}</td>
                     <td><span class="tag tag-neutral">${esc(mh.season)}</span></td>
@@ -768,7 +787,12 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                     <td class="num"><strong>${mh.kills}–${mh.deaths}</strong> <span style="color:var(--text-muted)">(${mh.kd.toFixed(2)})</span></td>
                     <td class="num">${mh.kostPct.toFixed(0)}%</td>
                     <td class="num">${profMeta ? formatVerifiedRpBadge(profMeta.rpDelta, profMeta.rpAfter, profMeta.isPlacement) : '<span style="color:var(--text-muted)">—</span>'}</td>
-                    <td>${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
+                    <td>
+                      <div style="display:inline-flex;align-items:center;gap:6px">
+                        ${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}
+                        ${profMeta?.statsCcMatchId ? `<button class="btn btn-sm btn-ghost" data-open-cc-match="${esc(profMeta.statsCcMatchId)}" style="padding:1px 6px;font-size:10.5px" title="Open full stats.cc scoreboard">Scoreboard</button>` : ''}
+                      </div>
+                    </td>
                   </tr>
                 `;
               }).join('') || '<tr><td colspan="11" class="empty-state">No replays match this queue filter.</td></tr>'}

@@ -1,9 +1,9 @@
 // render-matchlog.js — Clean Match Log separated by Season, with Solo/Duo & Flex filtering,
 // multi-alias perspective tracking, read-only verified stats.cc ±RP badges, and expandable box scores.
 
-import { computeAnalytics } from './analytics.js?v=9';
-import { resolvePlayerInMatch } from './profiles.js?v=9';
-import { seasonSortKey } from './storage.js?v=9';
+import { computeAnalytics } from './analytics.js?v=10';
+import { resolvePlayerInMatch } from './profiles.js?v=10';
+import { seasonSortKey } from './storage.js?v=10';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -42,6 +42,7 @@ export function renderMatchLogView(container, args) {
     onOpenImport,
     onPickFolder,
     onPickRecFiles,
+    onOpenStatsCcMatch,
   } = args;
 
   const allMatches = dataset?.matches || [];
@@ -131,6 +132,8 @@ export function renderMatchLogView(container, args) {
     }
     const matchEntry = metaMap[m.key] || null;
     const perspMeta = (activePerspObj && matchEntry?.byProfile?.[activePerspObj.name.toLowerCase()]) || null;
+    const anyProfMeta = matchEntry?.byProfile ? Object.values(matchEntry.byProfile)[0] || null : null;
+    const statsCcMatchId = perspMeta?.statsCcMatchId || anyProfMeta?.statsCcMatchId || null;
     const queue = perspMeta?.queue || matchEntry?.queue || null; // 'solo' | 'flex' | null
     const rpDelta = perspMeta && typeof perspMeta.rpDelta === 'number' ? perspMeta.rpDelta : null;
 
@@ -153,6 +156,7 @@ export function renderMatchLogView(container, args) {
       result,
       queue,
       perspMeta,
+      statsCcMatchId,
       rpDelta,
       searchHaystack: `${m.map} ${m.key} ${m.season} ${m.matchType} ${queue === 'solo' ? 'solo duo' : queue === 'flex' ? 'flex' : ''} ${allNames.join(' ')} ${allOps.join(' ')}`.toLowerCase(),
     };
@@ -281,7 +285,7 @@ export function renderMatchLogView(container, args) {
           </div>
         </div>
 
-        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked }) : ''}
+        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked, statsCcMatchId: item.statsCcMatchId, queue: item.queue }) : ''}
       </div>
     `;
   };
@@ -420,9 +424,18 @@ export function renderMatchLogView(container, args) {
   container.querySelectorAll('[data-open-prof]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onOpenProfile(b.dataset.openProf); }));
   container.querySelectorAll('[data-track-name]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onToggleTrack(b.dataset.trackName); }));
   container.querySelectorAll('[data-open-round]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); onOpenReplay(b.dataset.openRound); }));
+  container.querySelectorAll('[data-open-cc-match]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = b.dataset.openCcMatch;
+      const map = b.dataset.ccMap || '';
+      const queue = b.dataset.ccQueue || '';
+      if (id) onOpenStatsCcMatch?.(id, { map, queue });
+    });
+  });
 }
 
-function renderExpandedMatchBox(match, an, { getDisplayName, isTracked }) {
+function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null }) {
   const team0 = an.scoreboard.filter((p) => p.team === 0);
   const team1 = an.scoreboard.filter((p) => p.team === 1);
   const renderTeamRows = (list, teamIdx) => list.map((p) => {
@@ -452,6 +465,12 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked }) {
 
   return `
     <div class="match-drawer">
+      ${statsCcMatchId ? `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">Paired with official stats.cc Ranked match</span>
+          <button class="btn btn-sm" data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}" style="padding:3px 9px;font-size:11.5px">Full stats.cc Scoreboard (Ranks &amp; RP) ↗</button>
+        </div>
+      ` : ''}
       <div class="round-strip" style="margin-bottom:12px">
         ${an.roundSummaries.map((rs) => `
           <button class="round-chip" style="min-width:96px;padding:6px 8px" data-open-round="${esc(rs.id)}">

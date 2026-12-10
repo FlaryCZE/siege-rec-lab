@@ -239,6 +239,7 @@ const statsCcEnv = {
 let configCalls = 0;
 let batchCalls = 0;
 let updateCalls = 0;
+let matchDetailCalls = 0;
 const mockFlaryProfile = {
   id: 'uuid-flary',
   user_id: 'uuid-flary',
@@ -281,6 +282,25 @@ globalThis.fetch = async (url, init = {}) => {
         'v7-emerald-iii': { display: 'Emerald III', tier: 'emerald', min_points: 3700 },
         'v7-diamond-v': { display: 'Diamond V', tier: 'diamond', min_points: 4000 },
         'v7-platinum-i': { display: 'Platinum I', tier: 'platinum', min_points: 3400 },
+      },
+      maps: {
+        consulate: { display: 'Consulate' },
+        oregon: { display: 'Oregon' },
+      },
+      operators: {
+        ash: { display: 'Ash', side: 'attack' },
+        mute: { display: 'Mute', side: 'defense' },
+        azami: { display: 'Azami', side: 'defense' },
+      },
+      round_end_reasons: {
+        killed_opponents: { display: 'Elimination' },
+        defuser_disabled: { display: 'Defuser Disabled' },
+      },
+      end_game_reasons: {
+        normal: { display: 'Normal' },
+      },
+      datacenters: {
+        weu: { display: 'West Europe' },
       },
     }), { status: 200 });
   }
@@ -332,6 +352,129 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes('/v2/profiles/uuid-flary/sessions')) {
     return new Response(JSON.stringify([]), { status: 200 });
   }
+  if (u.endsWith('/v2/matches/ubi-match-1')) {
+    matchDetailCalls++;
+    return new Response(JSON.stringify({
+      id: 'ubi-match-1',
+      map: 'consulate',
+      playlist: 'ranked-solo',
+      mode: 'bomb',
+      datacenter: 'weu',
+      end_reason: 'normal',
+      scores: [5, 4],
+      started_at: '2026-12-07T22:13:00Z',
+      ended_at: '2026-12-07T22:48:00Z',
+      parties: [['uuid-flary', 'uuid-mate'], ['uuid-opp1']],
+      profiles: [
+        {
+          id: 'uuid-flary',
+          username: 'Flary.RJCT',
+          platform: 'pc',
+          level: 339,
+          hidden: false,
+          is_cheating_banned: false,
+          ranked_solo_session: { rank: 'v7-emerald-iii', rank_points: 3755, rank_points_delta: 41 },
+        },
+        {
+          id: 'uuid-mate',
+          username: 'SecretRealName',
+          platform: 'pc',
+          level: 190,
+          hidden: true,
+          ranked_solo_session: { rank: 'v7-platinum-i', rank_points: 3410, rank_points_delta: 32 },
+        },
+        {
+          id: 'uuid-opp1',
+          username: 'EnemyFragger',
+          platform: 'pc',
+          level: 240,
+          hidden: false,
+          is_cheating_banned: true,
+          ranked_solo_session: { rank: 'v7-diamond-v', rank_points: 4010, rank_points_delta: -24 },
+        },
+      ],
+      player_summaries: [
+        {
+          profile_id: 'uuid-flary',
+          username: 'Flary.RJCT',
+          hidden: false,
+          team: 0,
+          outcome: 'win',
+          rounds: 9,
+          kills: 9,
+          deaths: 5,
+          assists: 2,
+          headshots: 6,
+          opening_kills: 2,
+          opening_deaths: 1,
+          trades: 1,
+          round_survivals: 4,
+          clutch_1v1_wins: 1,
+          clutch_1v2_wins: 1,
+          kills_3k: 1,
+        },
+        {
+          profile_id: 'uuid-mate',
+          username: 'SecretRealName',
+          privacy_username: 'MaskedMate',
+          hidden: true,
+          team: 0,
+          outcome: 'win',
+          rounds: 9,
+          kills: 6,
+          deaths: 6,
+          assists: 3,
+          headshots: 3,
+          opening_kills: 1,
+          opening_deaths: 1,
+          trades: 2,
+          round_survivals: 3,
+        },
+        {
+          profile_id: 'uuid-opp1',
+          username: 'EnemyFragger',
+          hidden: false,
+          team: 1,
+          outcome: 'loss',
+          rounds: 9,
+          kills: 8,
+          deaths: 7,
+          assists: 1,
+          headshots: 5,
+          opening_kills: 2,
+          opening_deaths: 2,
+          trades: 0,
+          round_survivals: 2,
+        },
+      ],
+      rounds: [
+        {
+          index: 0,
+          winner_team: 0,
+          end_reason: 'killed_opponents',
+          scores: [1, 0],
+          kill_feed: [{ killer_profile_id: 'uuid-flary', victim_profile_id: 'uuid-opp1' }],
+          player_summaries: [
+            { profile_id: 'uuid-flary', operator: 'ash', kills: 2, deaths: 0, assists: 0, headshots: 2, opening_kills: 1, clutch: 0 },
+            { profile_id: 'uuid-opp1', operator: 'azami', kills: 1, deaths: 1, assists: 0, headshots: 0, opening_kills: 0, clutch: 0 },
+          ],
+        },
+        {
+          index: 1,
+          winner_team: 1,
+          end_reason: 'defuser_disabled',
+          scores: [1, 1],
+          kill_feed: [],
+          player_summaries: [
+            { profile_id: 'uuid-flary', operator: 'mute', kills: 1, deaths: 1, assists: 1, headshots: 1, opening_kills: 0, clutch: 0 },
+          ],
+        },
+      ],
+    }), { status: 200 });
+  }
+  if (u.endsWith('/v2/matches/missing-match-404')) {
+    return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+  }
   throw new Error(`Unexpected stats.cc fetch: ${u}`);
 };
 
@@ -340,6 +483,7 @@ try {
   const hData = await (await worker.fetch(hReq, statsCcEnv)).json();
   assert.equal(hData.rankProvider, 'stats.cc');
   assert.equal(hData.hasRankApi, true);
+  assert.equal(hData.hasMatchScoreboard, true);
 
   const rReq = new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay&refresh=1');
   const rData = await (await worker.fetch(rReq, statsCcEnv)).json();
@@ -422,11 +566,60 @@ try {
   assert.equal(autoRes.ccToRecKey['ubi-match-1'], 'Match-2026-12-07_23-13-20-30896');
   assert.equal(autoRes.ccToRecKey['ubi-match-2'], 'Match-2026-12-07_22-10-00-11111');
 
-  // Second call reuses KV cached config AND KV cached profile UUID via single POST /v2/profiles/batch!
+  // Verify GET /api/statscc/matches/:id compacts scoreboard, respects privacy usernames, resolves config names, and caches in KV!
+  const m1Resp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/ubi-match-1'), statsCcEnv);
+  assert.equal(m1Resp.status, 200);
+  const m1Data = await m1Resp.json();
+  assert.equal(m1Data.ok, true);
+  assert.equal(m1Data.cached, false);
+  assert.equal(m1Data.match.map, 'Consulate');
+  assert.equal(m1Data.match.queue, 'solo');
+  assert.equal(m1Data.match.datacenter, 'West Europe');
+  assert.equal(m1Data.match.durationSec, 35 * 60);
+  assert.equal(m1Data.match.partyCount, 1);
+  assert.equal(m1Data.match.players.length, 3);
+  const flaryPl = m1Data.match.players.find((p) => p.profileId === 'uuid-flary');
+  assert.equal(flaryPl.rankLabel, 'Emerald III');
+  assert.equal(flaryPl.rpDelta, 41);
+  assert.equal(flaryPl.clutchesWon, 2);
+  assert.equal(flaryPl.partyIndex, 1);
+  assert.equal(flaryPl.operators.length, 2);
+  const maskedPl = m1Data.match.players.find((p) => p.profileId === 'uuid-mate');
+  assert.equal(maskedPl.username, 'MaskedMate', 'Expected privacy_username when player is hidden');
+  assert.equal(maskedPl.hidden, true);
+  const oppPl = m1Data.match.players.find((p) => p.profileId === 'uuid-opp1');
+  assert.equal(oppPl.isCheatingBanned, true);
+  assert.equal(oppPl.partyIndex, null, 'Solo party should not receive a multi-party index');
+  assert.equal(m1Data.match.rounds.length, 2);
+  assert.equal(m1Data.match.rounds[0].roundNum, 1, 'Expected 0-based round indices normalized to 1-based');
+  assert.equal(m1Data.match.rounds[0].endReason, 'Elimination');
+  assert.equal(m1Data.match.rounds[0].players[0].operator, 'Ash');
+  assert.equal(m1Data.match.rounds[0].players[0].side, 'attack');
+  assert.equal(matchDetailCalls, 1);
+
+  // Second request hits KV cache with 0 upstream API fetches
+  const m1CachedResp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/ubi-match-1'), statsCcEnv);
+  const m1CachedData = await m1CachedResp.json();
+  assert.equal(m1CachedData.ok, true);
+  assert.equal(m1CachedData.cached, true);
+  assert.equal(matchDetailCalls, 1, 'Expected second scoreboard fetch to serve from KV cache');
+
+  // 404 match_not_found and 400 invalid_match_id handling
+  const m404Resp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/missing-match-404'), statsCcEnv);
+  assert.equal(m404Resp.status, 404);
+  const m404Data = await m404Resp.json();
+  assert.equal(m404Data.code, 'match_not_found');
+
+  const mBadResp = await worker.fetch(new Request('https://worker.example.com/api/statscc/matches/bad%20id!'), statsCcEnv);
+  assert.equal(mBadResp.status, 400);
+  const mBadData = await mBadResp.json();
+  assert.equal(mBadData.code, 'invalid_match_id');
+
+  // Second /api/rank call reuses KV cached config AND KV cached profile UUID via single POST /v2/profiles/batch!
   await worker.fetch(new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay'), statsCcEnv);
   assert.equal(configCalls, 1, 'Expected stats.cc config cached in KV');
   assert.equal(batchCalls, 1, 'Expected second lookup to use 1-call POST /v2/profiles/batch');
-  console.log('✓ stats.cc v2 Solo/Duo + Flex queues, placement guard, read-only RP linking & batch cache verified');
+  console.log('✓ stats.cc v2 Solo/Duo + Flex queues, full match scoreboard KV cache, privacy guard & error paths verified');
 } finally {
   globalThis.fetch = origFetch;
 }

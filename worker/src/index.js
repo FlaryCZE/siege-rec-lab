@@ -111,17 +111,32 @@ async function statsCcFetch(env, path, { method = 'GET', body = null, allowRetry
   return text ? JSON.parse(text) : null;
 }
 
+function prettifySlug(slug) {
+  if (!slug) return '';
+  return String(slug)
+    .replace(/^v\d+-/i, '')
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((part) => (/^[ivx]+$/i.test(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1)))
+    .join(' ');
+}
+
 async function getStatsCcConfig(env) {
   const kv = env.SIEGE_KV;
   if (kv) {
-    const cached = await kv.get('statscc:config:v3', 'json');
-    if (cached && cached.seasons && cached.ranks) return cached;
+    const cached = await kv.get('statscc:config:v4', 'json');
+    if (cached && cached.seasons && cached.ranks && cached.maps && cached.operators) return cached;
   }
   const cfg = await statsCcFetch(env, '/v2/config');
   const compact = {
     currentSeason: cfg?.constants?.current_season || null,
     seasons: {},
     ranks: {},
+    maps: {},
+    operators: {},
+    roundEndReasons: {},
+    endGameReasons: {},
+    datacenters: {},
   };
   for (const src of [cfg?.seasons, cfg?.upcoming_seasons]) {
     for (const [slug, s] of Object.entries(src || {})) {
@@ -141,8 +156,28 @@ async function getStatsCcConfig(env) {
       min_points: r.min_points ?? null,
     };
   }
+  for (const [slug, m] of Object.entries(cfg?.maps || {})) {
+    if (m?.display) compact.maps[slug] = m.display;
+  }
+  for (const [slug, op] of Object.entries(cfg?.operators || {})) {
+    if (op?.display) {
+      compact.operators[slug] = {
+        display: op.display,
+        side: op.side || null,
+      };
+    }
+  }
+  for (const [slug, rr] of Object.entries(cfg?.round_end_reasons || {})) {
+    if (rr?.display) compact.roundEndReasons[slug] = rr.display;
+  }
+  for (const [slug, er] of Object.entries(cfg?.end_game_reasons || {})) {
+    if (er?.display) compact.endGameReasons[slug] = er.display;
+  }
+  for (const [slug, dc] of Object.entries(cfg?.datacenters || {})) {
+    if (dc?.display) compact.datacenters[slug] = dc.display;
+  }
   if (kv) {
-    await kv.put('statscc:config:v3', JSON.stringify(compact), { expirationTtl: 3600 });
+    await kv.put('statscc:config:v4', JSON.stringify(compact), { expirationTtl: 3600 });
   }
   return compact;
 }
@@ -175,8 +210,7 @@ function formatRankSlug(slug, config) {
   if (!slug) return null;
   const fromCfg = config?.ranks?.[slug]?.display;
   if (fromCfg) return fromCfg;
-  const clean = String(slug).replace(/^v\d+-/i, '');
-  return clean.split('-').map((part) => (/^[ivx]+$/i.test(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1))).join(' ');
+  return prettifySlug(slug);
 }
 
 function sumRankedModes(modeMap) {
@@ -530,6 +564,212 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
   return { ranks: results, warning: warnings.join(' ') || null };
 }
 
+function compactStatsCcMatch(raw, config) {
+  const isSoloPlaylist = raw?.playlist === 'ranked-solo';
+  const isRankedPlaylist = isSoloPlaylist || (/ranked/i.test(`${raw?.playlist || ''} ${raw?.mode || ''}`) && !/unranked/i.test(`${raw?.playlist || ''} ${raw?.mode || ''}`));
+
+  // Map profiles by id and user_id for rank sessions, platform, level, and ban flags
+  const profileMap = new Map();
+  for (const prof of raw?.profiles || []) {
+    if (!prof) continue;
+    if (prof.id) profileMap.set(prof.id, prof);
+    if (prof.user_id) profileMap.set(prof.user_id, prof);
+  }
+
+  // Assign 1-based party index for squads of 2+ players
+  const partyByPid = new Map();
+  const multiParties = [];
+  for (const grp of raw?.parties || []) {
+    if (Array.isArray(grp) && grp.length >= 2) {
+      const idx = multiParties.length + 1;
+      multiParties.push(grp);
+      for (const pid of grp) partyByPid.set(pid, idx);
+    }
+  }
+
+  // Normalize rounds & count operator picks per player
+  const rawRounds = Array.isArray(raw?.rounds) ? [...raw.rounds] : [];
+  rawRounds.sort((a, b) => Number(a?.index ?? 0) - Number(b?.index ?? 0));
+  const minRoundIdx = rawRounds.length > 0 ? Math.min(...rawRounds.map((r, i) => Number(r?.index ?? i))) : 1;
+  const roundOffset = minRoundIdx === 0 ? 1 : 0;
+
+  const opCountsByPid = new Map();
+  const rounds = rawRounds.map((r, idx) => {
+    const rPlayers = (r?.player_summaries || []).map((rp) => {
+      const opSlug = rp?.operator || '';
+      const opCfg = opSlug ? config?.operators?.[opSlug] : null;
+      const opName = opCfg?.display || (opSlug ? prettifySlug(opSlug) : '');
+      const opSide = opCfg?.side || null;
+      if (rp?.profile_id && opName) {
+        if (!opCountsByPid.has(rp.profile_id)) opCountsByPid.set(rp.profile_id, new Map());
+        const m = opCountsByPid.get(rp.profile_id);
+        const prev = m.get(opName) || { name: opName, side: opSide, count: 0 };
+        prev.count += 1;
+        m.set(opName, prev);
+      }
+      return {
+        profileId: rp?.profile_id || '',
+        operator: opName,
+        side: opSide,
+        outcome: rp?.outcome || '',
+        kills: Number(rp?.kills ?? 0),
+        deaths: Number(rp?.deaths ?? 0),
+        assists: Number(rp?.assists ?? 0),
+        headshots: Number(rp?.headshots ?? 0),
+        openingKills: Number(rp?.opening_kills ?? 0),
+        openingDeaths: Number(rp?.opening_deaths ?? 0),
+        trades: Number(rp?.trades ?? 0),
+        clutch: Number(rp?.clutch ?? 0),
+      };
+    });
+    return {
+      roundNum: Number(r?.index ?? idx) + roundOffset,
+      winnerTeam: r?.winner_team !== null && r?.winner_team !== undefined ? Number(r.winner_team) : null,
+      endReason: config?.roundEndReasons?.[r?.end_reason] || prettifySlug(r?.end_reason),
+      scores: Array.isArray(r?.scores) ? r.scores.map((s) => Number(s ?? 0)) : null,
+      killsCount: Array.isArray(r?.kill_feed) ? r.kill_feed.length : 0,
+      players: rPlayers,
+    };
+  });
+
+  // Determine whether any profile uses solo session when playlist wasn't explicit
+  const players = (raw?.player_summaries || []).map((ps) => {
+    const pid = ps?.profile_id || '';
+    const prof = profileMap.get(pid) || null;
+    const isHidden = Boolean(ps?.hidden || prof?.hidden);
+    const username = isHidden && ps?.privacy_username
+      ? ps.privacy_username
+      : (ps?.username || prof?.username || ps?.privacy_username || 'Unknown');
+
+    const sess = isSoloPlaylist
+      ? (prof?.ranked_solo_session || prof?.ranked_session || null)
+      : (prof?.ranked_session || prof?.ranked_solo_session || null);
+    const rpAfter = sess && sess.rank_points !== null && sess.rank_points !== undefined ? Number(sess.rank_points) : null;
+    const rpDelta = sess && sess.rank_points_delta !== null && sess.rank_points_delta !== undefined ? Number(sess.rank_points_delta) : null;
+    const isPlacement = rpDelta !== null && Math.abs(rpDelta) >= 500;
+
+    const clutchesWon =
+      Number(ps?.clutch_1v1_wins ?? 0) +
+      Number(ps?.clutch_1v2_wins ?? 0) +
+      Number(ps?.clutch_1v3_wins ?? 0) +
+      Number(ps?.clutch_1v4_wins ?? 0) +
+      Number(ps?.clutch_1v5_wins ?? 0);
+    const clutchesLost =
+      Number(ps?.clutch_1v1_losses ?? 0) +
+      Number(ps?.clutch_1v2_losses ?? 0) +
+      Number(ps?.clutch_1v3_losses ?? 0) +
+      Number(ps?.clutch_1v4_losses ?? 0) +
+      Number(ps?.clutch_1v5_losses ?? 0);
+
+    const opsMap = opCountsByPid.get(pid);
+    const operators = opsMap
+      ? Array.from(opsMap.values()).sort((a, b) => b.count - a.count)
+      : [];
+
+    return {
+      profileId: pid,
+      username,
+      hidden: isHidden,
+      platform: prof?.platform || '',
+      level: Number(prof?.level ?? 0),
+      team: Number(ps?.team ?? 0),
+      outcome: ps?.outcome || '',
+      rounds: Number(ps?.rounds ?? rounds.length),
+      kills: Number(ps?.kills ?? 0),
+      deaths: Number(ps?.deaths ?? 0),
+      assists: Number(ps?.assists ?? 0),
+      headshots: Number(ps?.headshots ?? 0),
+      openingKills: Number(ps?.opening_kills ?? 0),
+      openingDeaths: Number(ps?.opening_deaths ?? 0),
+      closingKills: Number(ps?.closing_kills ?? 0),
+      trades: Number(ps?.trades ?? 0),
+      survivals: Number(ps?.round_survivals ?? 0),
+      clutchesWon,
+      clutchesLost,
+      multikills: {
+        k2: Number(ps?.kills_2k ?? 0),
+        k3: Number(ps?.kills_3k ?? 0),
+        k4: Number(ps?.kills_4k ?? 0),
+        k5: Number(ps?.kills_5k ?? 0),
+      },
+      teamKills: Number(ps?.team_kills ?? 0),
+      partyIndex: partyByPid.get(pid) || null,
+      operators,
+      rankLabel: formatRankSlug(sess?.rank, config),
+      rpAfter,
+      rpDelta,
+      isPlacement,
+      isCheatingBanned: Boolean(prof?.is_cheating_banned),
+      isCheatingFlagged: Boolean(prof?.is_cheating_flagged),
+    };
+  });
+
+  players.sort((a, b) => a.team - b.team || b.kills - a.kills || a.deaths - b.deaths || b.assists - a.assists);
+
+  const startedMs = raw?.started_at ? Date.parse(raw.started_at) : NaN;
+  const endedMs = raw?.ended_at ? Date.parse(raw.ended_at) : NaN;
+  const durationSec = Number.isFinite(startedMs) && Number.isFinite(endedMs) && endedMs > startedMs
+    ? Math.round((endedMs - startedMs) / 1000)
+    : null;
+
+  return {
+    id: raw?.id || '',
+    source: 'stats.cc',
+    mapSlug: raw?.map || '',
+    map: config?.maps?.[raw?.map] || prettifySlug(raw?.map) || 'Unknown',
+    playlist: raw?.playlist || '',
+    queue: isSoloPlaylist ? 'solo' : isRankedPlaylist ? 'flex' : 'other',
+    mode: raw?.mode || '',
+    datacenter: config?.datacenters?.[raw?.datacenter] || raw?.datacenter || '',
+    endReason: config?.endGameReasons?.[raw?.end_reason] || prettifySlug(raw?.end_reason),
+    scores: Array.isArray(raw?.scores) ? raw.scores.map((s) => Number(s ?? 0)) : [0, 0],
+    startedAt: raw?.started_at || null,
+    endedAt: raw?.ended_at || null,
+    durationSec,
+    partyCount: multiParties.length,
+    players,
+    rounds,
+  };
+}
+
+async function fetchStatsCcMatchDetails(env, matchId) {
+  const cleanId = String(matchId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(cleanId)) {
+    const err = new Error('Invalid match ID format');
+    err.status = 400;
+    err.code = 'invalid_match_id';
+    throw err;
+  }
+
+  const kv = env.SIEGE_KV;
+  const cacheKey = `statscc:match:v1:${cleanId}`;
+  if (kv) {
+    const cached = await kv.get(cacheKey, 'json');
+    if (cached && cached.id && Array.isArray(cached.players)) {
+      return { match: cached, cached: true };
+    }
+  }
+
+  if (!env.STATSCC_API_KEY) {
+    const err = new Error('STATSCC_API_KEY is not configured on this Worker.');
+    err.status = 501;
+    err.code = 'missing_api_key';
+    throw err;
+  }
+
+  const config = await getStatsCcConfig(env).catch(() => ({
+    seasons: {}, ranks: {}, maps: {}, operators: {}, roundEndReasons: {}, endGameReasons: {}, datacenters: {},
+  }));
+  const raw = await statsCcFetch(env, `/v2/matches/${encodeURIComponent(cleanId)}`, { allowRetry: true });
+  const compacted = compactStatsCcMatch(raw, config);
+  if (!compacted.id) compacted.id = cleanId;
+
+  if (kv && Array.isArray(compacted.players) && compacted.players.length > 0) {
+    await kv.put(cacheKey, JSON.stringify(compacted), { expirationTtl: 60 * 60 * 24 * 30 });
+  }
+  return { match: compacted, cached: false };
+}
+
 // ---- Provider 2: Arenyze R6 Public API ----
 async function fetchLiveRanksArenyze(env, names, platform = 'uplay') {
   const platType = platform === 'pc' || platform === 'ubi' ? 'uplay' : platform;
@@ -800,6 +1040,7 @@ export default {
           rankProvider: provider,
           hasRankApi: Boolean(provider),
           hasUbisoftAuth: Boolean(provider),
+          hasMatchScoreboard: Boolean(env.STATSCC_API_KEY),
           writeProtected: Boolean(env.SYNC_SECRET),
           matchCount: index.length,
         }, 200, env, req);
@@ -937,6 +1178,32 @@ export default {
           await kv.put('ubi:ranks:latest', JSON.stringify(prev));
         }
         return jsonResp({ ok: true, provider: getRankProvider(env), ranks, warning }, 200, env, req);
+      }
+
+      // GET /api/statscc/matches/:matchId — full 10-player match scoreboard from stats.cc (KV-cached 30d)
+      if (req.method === 'GET' && path.startsWith('/api/statscc/matches/')) {
+        const matchId = decodeURIComponent(path.slice('/api/statscc/matches/'.length));
+        try {
+          const { match, cached } = await fetchStatsCcMatchDetails(env, matchId);
+          return jsonResp({ ok: true, cached, match }, 200, env, req);
+        } catch (err) {
+          if (err?.code === 'invalid_match_id') {
+            return jsonResp({ ok: false, code: 'invalid_match_id', error: err.message }, 400, env, req);
+          }
+          if (err?.code === 'missing_api_key') {
+            return jsonResp({ ok: false, code: 'missing_api_key', error: err.message }, 501, env, req);
+          }
+          if (err?.status === 404) {
+            return jsonResp({ ok: false, code: 'match_not_found', error: 'Match scoreboard not found on stats.cc.' }, 404, env, req);
+          }
+          if (err?.status === 403) {
+            return jsonResp({ ok: false, code: 'missing_scope', error: 'stats.cc API key lacks the matches scope (403).' }, 403, env, req);
+          }
+          if (err?.status === 429) {
+            return jsonResp({ ok: false, code: 'rate_limited', error: 'stats.cc rate limit reached — wait a few seconds and retry.' }, 429, env, req);
+          }
+          return jsonResp({ ok: false, code: 'upstream_error', error: err?.message || String(err) }, err?.status || 502, env, req);
+        }
       }
 
       return jsonResp({ ok: false, error: 'Not found' }, 404, env, req);

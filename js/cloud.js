@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { dehydrateRound, hydrateRound } from './storage.js?v=6';
+import { dehydrateRound, hydrateRound } from './storage.js?v=7';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=6', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=7', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -51,16 +51,41 @@ export async function testConnection(apiUrl) {
   return apiFetch(apiUrl, '/api/health');
 }
 
-export async function pullFromCloud(apiUrl) {
-  const [stateRes, matchesRes] = await Promise.all([
-    apiFetch(apiUrl, '/api/state'),
-    apiFetch(apiUrl, '/api/matches'),
-  ]);
-  const rawRounds = Array.isArray(matchesRes.rounds) ? matchesRes.rounds : [];
-  const rounds = rawRounds.map((r) => hydrateRound(r));
+export async function pullFromCloud(apiUrl, { existingKeys = null, onProgress = null } = {}) {
+  const stateRes = await apiFetch(apiUrl, '/api/state');
+  const index = Array.isArray(stateRes.matchesIndex) ? stateRes.matchesIndex : [];
+  const have = existingKeys instanceof Set ? existingKeys : new Set();
+  const missing = index.filter((item) => item?.key && !have.has(item.key));
+
+  const rounds = [];
+  let loaded = 0;
+  let failed = 0;
+
+  // Fetch missing matches in small batches of 2 so Worker stays well under 128 MB RAM
+  const CONCURRENCY = 2;
+  for (let i = 0; i < missing.length; i += CONCURRENCY) {
+    const chunk = missing.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(chunk.map(async (item) => {
+      try {
+        const res = await apiFetch(apiUrl, `/api/matches/${encodeURIComponent(item.key)}`);
+        return Array.isArray(res.rounds) ? res.rounds : [];
+      } catch {
+        failed++;
+        return [];
+      }
+    }));
+    for (const rList of results) {
+      for (const r of rList) rounds.push(hydrateRound(r));
+      loaded++;
+      onProgress?.({ loaded, total: missing.length, totalOnServer: index.length });
+    }
+  }
+
   return {
     ok: true,
-    matchCount: matchesRes.matchCount ?? 0,
+    matchCount: index.length,
+    fetchedMatches: loaded - failed,
+    failedMatches: failed,
     rounds,
     trackedProfiles: Array.isArray(stateRes.trackedProfiles) ? stateRes.trackedProfiles : null,
     rpStore: stateRes.rpStore || null,
@@ -134,10 +159,10 @@ export async function pushMetaToCloud(apiUrl, syncSecret, { trackedProfiles, rpS
   });
 }
 
-export async function syncLiveRanks(apiUrl, names, platform = 'uplay') {
+export async function syncLiveRanks(apiUrl, names, platform = 'uplay', { refresh = true } = {}) {
   const clean = Array.from(new Set((names || []).map((s) => String(s || '').trim()).filter(Boolean)));
   if (!clean.length) return { ok: true, ranks: [] };
-  const qs = `names=${encodeURIComponent(clean.join(','))}&platform=${encodeURIComponent(platform)}`;
+  const qs = `names=${encodeURIComponent(clean.join(','))}&platform=${encodeURIComponent(platform)}${refresh ? '&refresh=1' : ''}`;
   return apiFetch(apiUrl, `/api/rank?${qs}`);
 }
 

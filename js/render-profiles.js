@@ -1,8 +1,8 @@
 // render-profiles.js — Multi-alias Player Profiles (Flary.RJCT, UncleRemix + TotallyNotRemix),
 // Season-by-Season Breakdown, Manual Ranked 2.0 RP & Rank Progression, ATK/DEF Splits, and Combat DNA.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=6';
-import { allProfileHandles, rpToRank } from './storage.js?v=6';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=7';
+import { allProfileHandles, rpToRank } from './storage.js?v=7';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -107,10 +107,12 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
               const snaps = Array.isArray(data.snapshots) ? [...data.snapshots].reverse().slice(0, 6) : [];
               const metaParts = [
                 data.seasonId ? String(data.seasonId) : '',
+                data.queueType ? data.queueType : '',
                 data.level ? `Lvl ${data.level}` : '',
                 data.source ? data.source : '',
                 `Updated ${formatShortTime(data.fetchedAt)}`,
               ].filter(Boolean);
+              const pastSeasons = Array.isArray(data.seasonRanks) ? data.seasonRanks.slice(1, 4) : [];
               return `
                 <div class="live-rank-card">
                   <div class="live-rank-top">
@@ -119,7 +121,7 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
                         <strong style="font-size:14px">${esc(data.name || handle)}</strong>
                         ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
                         ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
-                        ${data.soloRankPoints ? `<span class="tag tag-def">Solo ${esc(data.soloRankLabel || '')} (${data.soloRankPoints} RP)</span>` : ''}
+                        ${data.soloRankPoints ? `<span class="tag tag-def">${esc(data.soloRankLabel || 'Alt Queue')} (${data.soloRankPoints} RP)</span>` : ''}
                       </div>
                       <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">
                         ${esc(metaParts.join(' · '))}
@@ -160,6 +162,22 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
                           : '';
                         return `<span class="rp-snap-chip mono" title="${esc(formatShortTime(sn.t))}">${sn.rp} ${dTxt}</span>`;
                       }).join('')}
+                    </div>
+                  ` : ''}
+
+                  ${pastSeasons.length > 0 ? `
+                    <div class="rp-snap-strip">
+                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Past Seasons:</span>
+                      ${pastSeasons.map((sr) => {
+                        const col = rankColorForLabel(sr.rankLabel);
+                        return `<span class="rp-snap-chip mono" style="border-color:${col}44;color:${col}">${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
+                      }).join('')}
+                    </div>
+                  ` : ''}
+
+                  ${data.updateQueued ? `
+                    <div class="mono" style="font-size:11px;color:var(--atk)">
+                      ↻ Background Ubisoft refresh queued on stats.cc — click <strong>Refresh Live Rank</strong> again in ~10s to pull latest matches.
                     </div>
                   ` : ''}
                 </div>

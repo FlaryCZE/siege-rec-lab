@@ -1,9 +1,9 @@
 // render-matchlog.js — Match Log separated by Season, with multi-alias perspective tracking
 // (Flary.RJCT, UncleRemix + TotallyNotRemix), inline Ranked 2.0 RP logging, and expandable box scores.
 
-import { computeAnalytics } from './analytics.js?v=6';
-import { resolvePlayerInMatch } from './profiles.js?v=6';
-import { getMatchRpDelta, seasonSortKey } from './storage.js?v=6';
+import { computeAnalytics } from './analytics.js?v=7';
+import { resolvePlayerInMatch } from './profiles.js?v=7';
+import { getMatchRpDelta, seasonSortKey } from './storage.js?v=7';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

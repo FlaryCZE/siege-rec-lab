@@ -1,31 +1,31 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=6';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=6';
-import { createDemoDataset } from './sample-data.js?v=6';
-import { computeAnalytics } from './analytics.js?v=6';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=7';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=7';
+import { createDemoDataset } from './sample-data.js?v=7';
+import { computeAnalytics } from './analytics.js?v=7';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
   loadRpStore, saveRpStore, mergeRpStores, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=6';
+} from './storage.js?v=7';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
   syncLiveRanks, downloadBackupJSON, parseBackupJSON,
-} from './cloud.js?v=6';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=6';
-import { renderMatchLogView } from './render-matchlog.js?v=6';
-import { renderProfilesView } from './render-profiles.js?v=6';
-import { renderOverview } from './render-overview.js?v=6';
-import { renderHeatmapView } from './render-heatmap.js?v=6';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=6';
-import { renderWeaponsView } from './render-weapons.js?v=6';
-import { renderPacingView } from './render-pacing.js?v=6';
-import { renderIntelView } from './render-intel.js?v=6';
+} from './cloud.js?v=7';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=7';
+import { renderMatchLogView } from './render-matchlog.js?v=7';
+import { renderProfilesView } from './render-profiles.js?v=7';
+import { renderOverview } from './render-overview.js?v=7';
+import { renderHeatmapView } from './render-heatmap.js?v=7';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=7';
+import { renderWeaponsView } from './render-weapons.js?v=7';
+import { renderPacingView } from './render-pacing.js?v=7';
+import { renderIntelView } from './render-intel.js?v=7';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -272,13 +272,22 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
   const apiUrl = getEffectiveApiUrl();
   if (!apiUrl) return { ok: false, error: 'No Worker API URL configured.' };
   state.cloudSyncing = true;
+  state.cloudPullProgress = 'Connecting…';
   updateCloudUI();
+  syncSelectors();
   try {
     const health = await testConnection(apiUrl);
     state.cloudConnected = Boolean(health.ok);
-    state.cloudHasUbisoft = Boolean(health.hasUbisoftAuth);
+    state.cloudHasUbisoft = Boolean(health.hasRankApi || health.hasUbisoftAuth);
 
-    const remote = await pullFromCloud(apiUrl);
+    const existingKeys = new Set(state.isDemo ? [] : (state.dataset?.matches || []).map((m) => m.key));
+    const remote = await pullFromCloud(apiUrl, {
+      existingKeys,
+      onProgress: ({ loaded, total }) => {
+        state.cloudPullProgress = `${loaded}/${total}`;
+        syncSelectors();
+      },
+    });
     if (remote.trackedProfiles?.length) {
       state.trackedProfiles = saveTrackedProfiles(mergeTrackedProfiles(state.trackedProfiles, remote.trackedProfiles));
     }
@@ -295,10 +304,12 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
       const merged = mergeDatasets(baseDs, remoteDs);
       await setDataset(merged.dataset, false, true);
       if (!silent) {
-        logFn?.(`Pulled ${remoteDs.matches.length} match(es) from website cloud (${merged.addedRounds} new round(s) merged).`);
+        logFn?.(`Pulled ${remote.fetchedMatches} new match(es) from website cloud (${merged.addedRounds} round(s) merged · ${remote.matchCount} total on website).`);
       }
     } else if (!silent) {
-      logFn?.('Connected to website cloud (0 matches stored on server yet).');
+      logFn?.(remote.matchCount > 0
+        ? `Already up to date (${remote.matchCount} match(es) on website cloud).`
+        : 'Connected to website cloud (0 matches stored on server yet).');
       syncSelectors();
       renderActiveView();
     } else {
@@ -311,6 +322,7 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
     return { ok: false, error: err.message || String(err) };
   } finally {
     state.cloudSyncing = false;
+    state.cloudPullProgress = '';
     updateCloudUI();
     syncSelectors();
   }
@@ -320,7 +332,7 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
   const apiUrl = getEffectiveApiUrl();
   if (!apiUrl) {
     openCloudModal();
-    appendCloudLog('Connect your Cloudflare Worker URL first to pull live Ubisoft Ranked 2.0 ranks.');
+    appendCloudLog('Connect your Cloudflare Worker URL first to pull live Ranked stats.');
     return;
   }
   const names = Array.isArray(targetNames) && targetNames.length
@@ -333,8 +345,8 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
   updateCloudUI();
   renderActiveView();
   try {
-    logFn?.(`Fetching live Ubisoft Ranked 2.0 RP for: ${uniqueNames.join(', ')}…`);
-    const res = await syncLiveRanks(apiUrl, uniqueNames, 'uplay');
+    logFn?.(`Fetching live Ranked RP for: ${uniqueNames.join(', ')}…`);
+    const res = await syncLiveRanks(apiUrl, uniqueNames, 'uplay', { refresh: true });
     const nextMap = { ...state.liveRanks };
     for (const r of res.ranks || []) {
       if (r?.name) nextMap[r.name.toLowerCase()] = r;
@@ -342,7 +354,9 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
     state.liveRanks = saveLiveRanks(nextMap);
     state.cloudConnected = true;
     state.cloudHasUbisoft = true;
-    logFn?.(`Synced live Ranked 2.0 data for ${(res.ranks || []).length} account(s).`);
+    const queuedCount = (res.ranks || []).filter((r) => r.updateQueued).length;
+    logFn?.(`Synced live Ranked data for ${(res.ranks || []).length} account(s)${res.provider ? ` via ${res.provider}` : ''}.${queuedCount ? ' Background Ubisoft refresh queued on stats.cc — click Refresh again in ~10s for newest matches.' : ''}`);
+    if (res.warning) logFn?.(`Note: ${res.warning}`);
   } catch (err) {
     logFn?.(`Live rank sync failed: ${err.message || err}`);
   } finally {
@@ -481,7 +495,10 @@ function syncSelectors() {
   if (clearBtn) clearBtn.style.display = allMatches.length > 0 ? 'inline-flex' : 'none';
 
   if (datasetPill) {
-    if (allMatches.length === 0) {
+    if (state.cloudSyncing && state.cloudPullProgress) {
+      datasetPill.innerHTML = `<span class="tag tag-warn">CLOUD ${state.cloudPullProgress}</span><span>Loading…</span>`;
+      datasetPill.title = 'Loading saved matches from Website Cloud…';
+    } else if (allMatches.length === 0) {
       datasetPill.innerHTML = state.cloudConnected
         ? `<span class="tag tag-good">CLOUD</span><span>0 matches</span>`
         : `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
@@ -492,12 +509,12 @@ function syncSelectors() {
     } else if (state.localSaveState === 'saving' || state.cloudSyncing) {
       datasetPill.innerHTML = `<span class="tag tag-warn">SAVING…</span><span>${matches.length}M · ${rounds.length}R</span>`;
       datasetPill.title = 'Saving matches…';
+    } else if (state.cloudConnected) {
+      datasetPill.innerHTML = `<span class="tag tag-good">CLOUD SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Synced with Website Cloud';
     } else if (state.localSaveState === 'error') {
       datasetPill.innerHTML = `<span class="tag tag-bad">SAVE ERR</span><span>${matches.length}M · ${rounds.length}R</span>`;
       datasetPill.title = `Browser IndexedDB error: ${state.localSaveError}. Open Cloud & Rank to export a backup.`;
-    } else if (state.cloudConnected) {
-      datasetPill.innerHTML = `<span class="tag tag-good">CLOUD SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
-      datasetPill.title = 'Saved locally in IndexedDB and connected to Website Cloud';
     } else {
       datasetPill.innerHTML = `<span class="tag tag-good">SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
       datasetPill.title = 'Saved automatically in this browser (IndexedDB). Open Cloud & Rank for cross-device Website Cloud save.';

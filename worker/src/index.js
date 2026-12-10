@@ -76,45 +76,63 @@ async function recordRpSnapshot(kv, pid, { seasonId, rp, wins, losses, abandons,
 }
 
 // ---- Provider 1: Official stats.cc Siege v2 API ----
-async function statsCcFetch(env, path) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function statsCcFetch(env, path, { method = 'GET', body = null, allowRetry = true } = {}) {
+  const headers = {
+    'Accept': 'application/json',
+    'x-api-key': env.STATSCC_API_KEY,
+    'x-locale': 'en',
+    'User-Agent': 'siege-rec-lab-worker/1.1',
+  };
+  if (body !== null) headers['Content-Type'] = 'application/json';
+
   const resp = await fetch(`${STATSCC_BASE}${path}`, {
-    headers: {
-      'Accept': 'application/json',
-      'x-api-key': env.STATSCC_API_KEY,
-      'x-locale': 'en',
-      'User-Agent': 'siege-rec-lab-worker/1.0',
-    },
+    method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : undefined,
   });
+
+  if (resp.status === 429 && allowRetry) {
+    const retrySec = Number(resp.headers.get('Retry-After') || 1);
+    const waitMs = Math.min(3500, Math.max(800, retrySec * 1000));
+    await sleep(waitMs);
+    return statsCcFetch(env, path, { method, body, allowRetry: false });
+  }
+
+  if (resp.status === 204) return { ok: true, status: 204 };
+
   const text = await resp.text();
   if (!resp.ok) {
     const err = new Error(`stats.cc API ${resp.status}: ${text.slice(0, 220)}`);
     err.status = resp.status;
     throw err;
   }
-  return JSON.parse(text);
+  return text ? JSON.parse(text) : null;
 }
 
 async function getStatsCcConfig(env) {
   const kv = env.SIEGE_KV;
   if (kv) {
-    const cached = await kv.get('statscc:config:v2', 'json');
+    const cached = await kv.get('statscc:config:v3', 'json');
     if (cached && cached.seasons && cached.ranks) return cached;
   }
   const cfg = await statsCcFetch(env, '/v2/config');
-  // Store only compact lookup maps (seasons, ranks, constants) to keep KV tiny and fast
   const compact = {
     currentSeason: cfg?.constants?.current_season || null,
     seasons: {},
     ranks: {},
   };
-  for (const [slug, s] of Object.entries(cfg?.seasons || {})) {
-    compact.seasons[slug] = {
-      year: s.year,
-      season: s.season,
-      display: s.display,
-      started_at: s.started_at,
-      ended_at: s.ended_at || null,
-    };
+  for (const src of [cfg?.seasons, cfg?.upcoming_seasons]) {
+    for (const [slug, s] of Object.entries(src || {})) {
+      compact.seasons[slug] = {
+        year: s.year,
+        season: s.season,
+        display: s.display,
+        started_at: s.started_at,
+        ended_at: s.ended_at || null,
+      };
+    }
   }
   for (const [slug, r] of Object.entries(cfg?.ranks || {})) {
     compact.ranks[slug] = {
@@ -124,7 +142,7 @@ async function getStatsCcConfig(env) {
     };
   }
   if (kv) {
-    await kv.put('statscc:config:v2', JSON.stringify(compact), { expirationTtl: 21600 });
+    await kv.put('statscc:config:v3', JSON.stringify(compact), { expirationTtl: 3600 });
   }
   return compact;
 }
@@ -137,73 +155,181 @@ function mapPlatformToStatsCc(platform) {
   return 'pc';
 }
 
-function pickLatestSeasonSlug(records, config) {
-  const keys = Object.keys(records || {});
-  if (!keys.length) return config?.currentSeason || null;
-  if (config?.currentSeason && records[config.currentSeason]) return config.currentSeason;
-  // Sort by year*10 + season descending using config metadata
-  return keys.sort((a, b) => {
-    const sa = config?.seasons?.[a];
-    const sb = config?.seasons?.[b];
-    const ka = sa ? (sa.year || 0) * 10 + (sa.season || 0) : 0;
-    const kb = sb ? (sb.year || 0) * 10 + (sb.season || 0) : 0;
-    return kb - ka;
-  })[0];
+function statsCcSeasonScore(slug, config) {
+  if (!slug) return -1;
+  if (config?.currentSeason && slug === config.currentSeason) return 99999;
+  const s = config?.seasons?.[slug];
+  if (s && s.year) return (s.year || 0) * 100 + (s.season || 0);
+  // Unknown brand-new season slug not yet in cached config should sort ABOVE older seasons
+  return 9999;
+}
+
+function seasonCodeForSlug(slug, config) {
+  if (!slug) return '';
+  const meta = config?.seasons?.[slug];
+  if (meta && meta.year && meta.season) return `Y${meta.year}S${meta.season}`;
+  return slug;
 }
 
 function formatRankSlug(slug, config) {
   if (!slug) return null;
   const fromCfg = config?.ranks?.[slug]?.display;
   if (fromCfg) return fromCfg;
-  // Fallback humanizer: "v7-emerald-iii" -> "Emerald III"
   const clean = String(slug).replace(/^v\d+-/i, '');
   return clean.split('-').map((part) => (/^[ivx]+$/i.test(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1))).join(' ');
 }
 
-async function fetchLiveRanksStatsCc(env, names, platform = 'pc') {
+function sumRankedModes(modeMap) {
+  let wins = 0, losses = 0, abandons = 0, kills = 0, deaths = 0;
+  for (const [modeSlug, rec] of Object.entries(modeMap || {})) {
+    if (!rec || /unranked/i.test(modeSlug) || !/ranked/i.test(modeSlug)) continue;
+    wins += Number(rec.wins ?? 0);
+    losses += Number(rec.losses ?? 0);
+    abandons += Number(rec.abandons ?? 0);
+    kills += Number(rec.kills ?? 0);
+    deaths += Number(rec.deaths ?? 0);
+  }
+  return { wins, losses, abandons, kills, deaths };
+}
+
+async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = false } = {}) {
+  const kv = env.SIEGE_KV;
   const plat = mapPlatformToStatsCc(platform);
   const config = await getStatsCcConfig(env).catch(() => ({ currentSeason: null, seasons: {}, ranks: {} }));
   const nowIso = new Date().toISOString();
-  const results = [];
+  const warnings = [];
 
-  for (const rawName of names) {
-    let profile;
+  // 1. Check cached profile UUIDs so known accounts can be fetched in ONE single batch request!
+  const cachedIds = [];
+  const uncachedNames = [];
+  for (const name of names) {
+    const pid = kv ? await kv.get(`statscc:pid:${plat}:${name.toLowerCase()}`) : null;
+    if (pid) cachedIds.push({ name, pid });
+    else uncachedNames.push(name);
+  }
+
+  const fetchedProfiles = [];
+  let rateLimited = false;
+
+  // 2. Fetch all cached-UUID profiles in ONE batch API call (counts as 1 request!)
+  if (cachedIds.length > 0) {
     try {
-      profile = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(plat)}/${encodeURIComponent(rawName)}?increment_views=false`);
+      const batch = await statsCcFetch(env, '/v2/profiles/batch', {
+        method: 'POST',
+        body: { profile_ids: cachedIds.slice(0, 10).map((x) => x.pid) },
+      });
+      if (Array.isArray(batch)) {
+        for (const p of batch) if (p && (p.id || p.user_id)) fetchedProfiles.push(p);
+      }
     } catch (err) {
-      if (err.status === 404) continue; // skip unknown profile cleanly
+      if (err.status === 429) {
+        rateLimited = true;
+        warnings.push('stats.cc rate limit hit on batch lookup; wait a few seconds and retry.');
+      } else {
+        // Fall back to individual username lookup if batch endpoint fails
+        for (const x of cachedIds) uncachedNames.push(x.name);
+      }
+    }
+  }
+
+  // 3. Resolve any uncached usernames individually (and cache their UUIDs in KV!)
+  for (let i = 0; i < uncachedNames.length && !rateLimited; i++) {
+    const rawName = uncachedNames[i];
+    if (i > 0) await sleep(350);
+    try {
+      const profile = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(plat)}/${encodeURIComponent(rawName)}?increment_views=false`);
+      if (profile && (profile.id || profile.user_id)) {
+        fetchedProfiles.push(profile);
+        if (kv) {
+          const pid = profile.id || profile.user_id;
+          await kv.put(`statscc:pid:${plat}:${rawName.toLowerCase()}`, pid);
+          if (profile.username && profile.username.toLowerCase() !== rawName.toLowerCase()) {
+            await kv.put(`statscc:pid:${plat}:${profile.username.toLowerCase()}`, pid);
+          }
+        }
+      }
+    } catch (err) {
+      if (err.status === 404) continue;
+      if (err.status === 429) {
+        rateLimited = true;
+        warnings.push(`Rate limited before fetching ${rawName}; wait ~5s and click Refresh again.`);
+        break;
+      }
       throw err;
     }
+  }
 
+  const results = [];
+
+  for (const profile of fetchedProfiles) {
     const pid = profile.id || profile.user_id;
     const flexRecords = profile.ranked_season_records || {};
     const soloRecords = profile.ranked_solo_season_records || {};
-    const seasonSlug = pickLatestSeasonSlug(flexRecords, config) || pickLatestSeasonSlug(soloRecords, config);
+    const modeRecords = profile.season_mode_records || {};
+
+    // Consider UNION of all seasons across Flex, Solo/Duo, and ranked mode records, sorted newest first
+    const allSeasonSlugs = Array.from(new Set([
+      ...Object.keys(flexRecords),
+      ...Object.keys(soloRecords),
+      ...Object.keys(modeRecords).filter((slug) => {
+        const s = sumRankedModes(modeRecords[slug]);
+        return s.wins + s.losses + s.abandons > 0;
+      }),
+    ])).sort((a, b) => statsCcSeasonScore(b, config) - statsCcSeasonScore(a, config));
+
+    const seasonSlug = allSeasonSlugs[0] || config?.currentSeason || null;
     const flexRec = seasonSlug ? flexRecords[seasonSlug] : null;
     const soloRec = seasonSlug ? soloRecords[seasonSlug] : null;
 
-    // Prefer whichever ranked queue has active points (Flex default, or Solo/Duo if higher/only played)
-    const primaryRec = (flexRec && (flexRec.rank_points > 0 || !soloRec)) ? flexRec : (soloRec || flexRec || {});
-    const seasonMeta = seasonSlug ? config?.seasons?.[seasonSlug] : null;
-    const seasonCode = seasonMeta && seasonMeta.year && seasonMeta.season ? `Y${seasonMeta.year}S${seasonMeta.season}` : (seasonSlug || '');
+    // Pick whichever queue has active RP in this season (Flex if played, else Solo/Duo)
+    const primaryIsSolo = Boolean(soloRec && (!flexRec || (Number(flexRec.rank_points ?? 0) === 0 && Number(soloRec.rank_points ?? 0) > 0)));
+    const primaryRec = primaryIsSolo ? soloRec : (flexRec || soloRec || {});
+    const secondaryRec = primaryIsSolo ? flexRec : soloRec;
 
-    // Aggregate Ranked mode stats (wins/losses/kills/deaths) for this season
-    const modeMap = (seasonSlug && profile.season_mode_records?.[seasonSlug]) || {};
-    let wins = 0, losses = 0, abandons = 0, kills = 0, deaths = 0;
-    for (const [modeSlug, rec] of Object.entries(modeMap)) {
-      if (!rec || /unranked/i.test(modeSlug) || !/ranked/i.test(modeSlug)) continue;
-      wins += Number(rec.wins ?? 0);
-      losses += Number(rec.losses ?? 0);
-      abandons += Number(rec.abandons ?? 0);
-      kills += Number(rec.kills ?? 0);
-      deaths += Number(rec.deaths ?? 0);
-    }
+    const seasonMeta = seasonSlug ? config?.seasons?.[seasonSlug] : null;
+    const seasonCode = seasonCodeForSlug(seasonSlug, config);
+    const { wins, losses, abandons, kills, deaths } = sumRankedModes(seasonSlug ? modeRecords[seasonSlug] : {});
 
     const rp = Number(primaryRec.rank_points ?? 0);
     const maxRp = Number(primaryRec.max_rank_points ?? 0);
-    const topPos = Number(primaryRec.rank_position ?? profile.leaderboard_position ?? 0);
+    const topPos = Number(
+      primaryRec.rank_position ??
+      (primaryIsSolo ? profile.ranked_solo_leaderboard_position : profile.leaderboard_position) ??
+      0,
+    );
 
-    // Record KV snapshot + also try fetching recent ranked matches from stats.cc for exact session RP deltas!
+    // Build compact multi-season Ranked summary (last 4 seasons)
+    const seasonRanks = allSeasonSlugs.slice(0, 4).map((slug) => {
+      const f = flexRecords[slug];
+      const s = soloRecords[slug];
+      const best = (f && Number(f.rank_points ?? 0) >= Number(s?.rank_points ?? 0)) ? f : (s || f);
+      return {
+        season: seasonCodeForSlug(slug, config),
+        rankLabel: formatRankSlug(best?.rank, config),
+        rankPoints: Number(best?.rank_points ?? 0),
+        maxRankLabel: formatRankSlug(best?.max_rank, config),
+        maxRankPoints: Number(best?.max_rank_points ?? 0),
+      };
+    });
+
+    // Queue a background Ubisoft refresh on stats.cc if user clicked Refresh or profile is stale / missing currentSeason
+    let updateQueued = false;
+    const fetchedAgeMs = profile.fetched_at ? Date.now() - Date.parse(profile.fetched_at) : Infinity;
+    const missingCurrent = Boolean(config?.currentSeason && seasonSlug !== config.currentSeason);
+    if (!rateLimited && (refresh || missingCurrent || fetchedAgeMs > 10 * 60_000)) {
+      try {
+        const upRes = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/update`, {
+          method: 'POST',
+          allowRetry: false,
+        });
+        if (upRes?.status === 204) updateQueued = true;
+      } catch (err) {
+        if (err.status === 429) rateLimited = true;
+        // 409 profile_update_too_soon or 403 missing_scope is totally fine
+      }
+    }
+
+    // Record KV snapshot
     const snapRes = await recordRpSnapshot(env.SIEGE_KV, pid, {
       seasonId: seasonCode || seasonSlug || 'current',
       rp,
@@ -216,53 +342,54 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc') {
     let lastDelta = snapRes.lastDelta;
     let snapshots = snapRes.snapshots;
 
-    // Optional: fetch recent ranked match RP sessions if key has `matches` scope
-    try {
-      const matches = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/matches?playlist=ranked&limit=8`);
-      if (Array.isArray(matches) && matches.length > 0) {
-        const sessionSnaps = [];
-        const seenSessions = new Set();
-        for (const m of matches) {
-          const sess = m.ranked_session || m.ranked_solo_session;
-          if (!sess || sess.rank_points === null || sess.rank_points === undefined) continue;
-          const sid = `${sess.created_at || m.started_at}::${sess.rank_points}`;
-          if (seenSessions.has(sid)) continue;
-          seenSessions.add(sid);
-          sessionSnaps.push({
-            t: sess.created_at || m.ended_at || m.started_at || nowIso,
-            seasonId: seasonCode || seasonSlug,
-            rp: Number(sess.rank_points),
-            delta: sess.rank_points_delta !== null && sess.rank_points_delta !== undefined ? Number(sess.rank_points_delta) : null,
-            wins: Number(sess.wins ?? 0),
-            losses: Number(sess.losses ?? 0),
-          });
+    // Fetch current season's official Ranked RP sessions (uses `profiles` scope!)
+    if (!rateLimited) {
+      try {
+        const sessPath = `/v2/profiles/${encodeURIComponent(pid)}/sessions${primaryIsSolo ? '?playlist=ranked-solo' : ''}`;
+        const sessions = await statsCcFetch(env, sessPath, { allowRetry: false });
+        if (Array.isArray(sessions) && sessions.length > 0) {
+          const mapped = sessions
+            .filter((s) => s && s.rank_points !== null && s.rank_points !== undefined)
+            .map((s) => ({
+              t: s.created_at || nowIso,
+              seasonId: seasonCode || seasonSlug,
+              rp: Number(s.rank_points),
+              delta: s.rank_points_delta !== null && s.rank_points_delta !== undefined ? Number(s.rank_points_delta) : null,
+              wins: Number(s.wins ?? 0),
+              losses: Number(s.losses ?? 0),
+            }));
+          if (mapped.length > 0) {
+            // Sort chronological oldest -> newest
+            mapped.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+            snapshots = mapped.slice(-15);
+            const latestWithDelta = [...mapped].reverse().find((s) => s.delta !== null && s.delta !== 0);
+            if (latestWithDelta) lastDelta = latestWithDelta.delta;
+          }
         }
-        if (sessionSnaps.length > 0) {
-          sessionSnaps.reverse(); // chronological oldest -> newest
-          snapshots = sessionSnaps.slice(-15);
-          const latestWithDelta = [...sessionSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0);
-          if (latestWithDelta) lastDelta = latestWithDelta.delta;
-        }
+      } catch (err) {
+        if (err.status === 429) rateLimited = true;
       }
-    } catch {
-      // Key may only have `profiles` scope without `matches` — KV snapshots still work cleanly!
     }
 
     results.push({
       source: 'stats.cc',
       profileId: pid,
-      name: profile.username || rawName,
+      name: profile.username || '',
       platform: plat,
       level: Number(profile.level ?? 0),
       seasonId: seasonCode || seasonSlug || '',
       seasonName: seasonMeta?.display || seasonCode || '',
+      queueType: primaryIsSolo ? 'Solo/Duo' : 'Flex',
       rankLabel: formatRankSlug(primaryRec.rank, config),
       maxRankLabel: formatRankSlug(primaryRec.max_rank, config),
       rankPoints: rp,
       maxRankPoints: maxRp,
       topRankPosition: topPos,
-      soloRankPoints: soloRec && soloRec !== primaryRec ? Number(soloRec.rank_points ?? 0) : null,
-      soloRankLabel: soloRec && soloRec !== primaryRec ? formatRankSlug(soloRec.rank, config) : null,
+      soloRankPoints: secondaryRec && Number(secondaryRec.rank_points ?? 0) > 0 ? Number(secondaryRec.rank_points) : null,
+      soloRankLabel: secondaryRec && Number(secondaryRec.rank_points ?? 0) > 0
+        ? `${primaryIsSolo ? 'Flex' : 'Solo'} ${formatRankSlug(secondaryRec.rank, config) || ''}`.trim()
+        : null,
+      seasonRanks,
       wins,
       losses,
       abandons,
@@ -270,11 +397,13 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc') {
       deaths,
       lastDelta,
       snapshots,
+      updateQueued,
+      statsCcFetchedAt: profile.fetched_at || null,
       fetchedAt: nowIso,
     });
   }
 
-  return results;
+  return { ranks: results, warning: warnings.join(' ') || null };
 }
 
 // ---- Provider 2: Arenyze R6 Public API ----
@@ -501,17 +630,17 @@ async function fetchLiveRanksUbisoft(env, names, platform = 'uplay') {
   return results;
 }
 
-async function fetchLiveRanks(env, names, platform = 'uplay') {
+async function fetchLiveRanks(env, names, platform = 'uplay', opts = {}) {
   const cleanNames = names.map((s) => s.trim()).filter(Boolean).slice(0, 15);
-  if (!cleanNames.length) return [];
+  if (!cleanNames.length) return { ranks: [], warning: null };
 
   if (env.STATSCC_API_KEY) {
-    return fetchLiveRanksStatsCc(env, cleanNames, platform);
+    return fetchLiveRanksStatsCc(env, cleanNames, platform, opts);
   }
   if (env.ARENYZE_API_KEY) {
-    return fetchLiveRanksArenyze(env, cleanNames, platform);
+    return { ranks: await fetchLiveRanksArenyze(env, cleanNames, platform), warning: null };
   }
-  return fetchLiveRanksUbisoft(env, cleanNames, platform);
+  return { ranks: await fetchLiveRanksUbisoft(env, cleanNames, platform), warning: null };
 }
 
 // ---- Cloud Match Storage in Cloudflare KV ----
@@ -569,10 +698,19 @@ export default {
         }, 200, env, req);
       }
 
-      // GET /api/matches — returns all saved matches' rounds
+      // GET /api/matches — returns saved match index (and rounds only when <= 3 matches to stay under Worker RAM limit)
       if (req.method === 'GET' && path === '/api/matches') {
         if (!kv) return jsonResp({ ok: false, error: 'SIEGE_KV binding missing' }, 500, env, req);
         const index = await getMatchIndex(kv);
+        if (index.length > 3) {
+          return jsonResp({
+            ok: true,
+            matchCount: index.length,
+            matchesIndex: index,
+            rounds: [],
+            note: 'Fetch individual matches via GET /api/matches/:key',
+          }, 200, env, req);
+        }
         const payloads = await Promise.all(index.map((item) => kv.get(`match:${item.key}`, 'json')));
         const rounds = [];
         for (const p of payloads) {
@@ -581,13 +719,20 @@ export default {
         return jsonResp({ ok: true, matchCount: index.length, rounds }, 200, env, req);
       }
 
-      // GET /api/matches/:key — returns one match
+      // GET /api/matches/:key — returns one match zero-copy from KV (no JSON parse/stringify RAM spike)
       if (req.method === 'GET' && path.startsWith('/api/matches/')) {
         if (!kv) return jsonResp({ ok: false, error: 'SIEGE_KV binding missing' }, 500, env, req);
         const key = decodeURIComponent(path.slice('/api/matches/'.length));
-        const data = await kv.get(`match:${key}`, 'json');
-        if (!data) return jsonResp({ ok: false, error: 'Match not found' }, 404, env, req);
-        return jsonResp({ ok: true, ...data }, 200, env, req);
+        const raw = await kv.get(`match:${key}`, 'text');
+        if (!raw) return jsonResp({ ok: false, error: 'Match not found' }, 404, env, req);
+        const bodyStr = raw.startsWith('{') && !raw.startsWith('{"ok":') ? `{"ok":true,${raw.slice(1)}` : raw;
+        return new Response(bodyStr, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            ...corsHeaders(env, req),
+          },
+        });
       }
 
       // PUT /api/matches/:key — save/upsert one match (rounds array + summary)
@@ -651,14 +796,15 @@ export default {
         return jsonResp({ ok: true }, 200, env, req);
       }
 
-      // GET /api/rank?names=Flary.RJCT,UncleRemix,TotallyNotRemix&platform=uplay
+      // GET /api/rank?names=Flary.RJCT,UncleRemix,TotallyNotRemix&platform=uplay&refresh=1
       if (req.method === 'GET' && path === '/api/rank') {
         const namesParam = url.searchParams.get('names') || '';
         const platform = url.searchParams.get('platform') || 'uplay';
+        const refresh = url.searchParams.get('refresh') === '1';
         const names = namesParam.split(',').map((s) => s.trim()).filter(Boolean);
         if (!names.length) return jsonResp({ ok: false, error: 'Missing ?names= parameter' }, 400, env, req);
 
-        const ranks = await fetchLiveRanks(env, names, platform);
+        const { ranks, warning } = await fetchLiveRanks(env, names, platform, { refresh });
         if (kv && ranks.length) {
           const prev = (await kv.get('ubi:ranks:latest', 'json')) || {};
           for (const r of ranks) {
@@ -666,7 +812,7 @@ export default {
           }
           await kv.put('ubi:ranks:latest', JSON.stringify(prev));
         }
-        return jsonResp({ ok: true, provider: getRankProvider(env), ranks }, 200, env, req);
+        return jsonResp({ ok: true, provider: getRankProvider(env), ranks, warning }, 200, env, req);
       }
 
       return jsonResp({ ok: false, error: 'Not found' }, 404, env, req);

@@ -15,10 +15,21 @@ function createMockKV() {
     async get(key, type) {
       if (!store.has(key)) return null;
       const raw = store.get(key);
-      return type === 'json' ? JSON.parse(raw) : raw;
+      if (type === 'arrayBuffer') {
+        if (raw instanceof ArrayBuffer) return raw.slice(0);
+        if (ArrayBuffer.isView(raw)) return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+        const enc = new TextEncoder().encode(String(raw));
+        return enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength);
+      }
+      const str = typeof raw === 'string'
+        ? raw
+        : new TextDecoder('utf-8').decode(raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw);
+      return type === 'json' ? JSON.parse(str) : str;
     },
     async put(key, val) {
-      store.set(key, String(val));
+      if (val instanceof ArrayBuffer) store.set(key, val.slice(0));
+      else if (ArrayBuffer.isView(val)) store.set(key, val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength));
+      else store.set(key, String(val));
     },
     async delete(key) {
       store.delete(key);
@@ -755,3 +766,160 @@ try {
 } finally {
   globalThis.fetch = origFetch;
 }
+
+// 8. Verify Gzip KV storage (~10x compression), legacy uncompressed read compatibility & POST /api/admin/compress
+{
+  const gzKv = createMockKV();
+  const gzEnv = { SIEGE_KV: gzKv, SYNC_SECRET: 'gz-secret', ALLOWED_ORIGIN: '*' };
+
+  // Seed 1 legacy uncompressed UTF-8 match directly in KV
+  const legacyObj = { key: 'legacy-m1', summary: { map: 'Oregon', season: 'Y11S4', timestamp: 1000 }, rounds: m1Payload.rounds };
+  const legacyStr = JSON.stringify(legacyObj);
+  await gzKv.put('match:legacy-m1', legacyStr);
+  await gzKv.put('matches:index', JSON.stringify([
+    { key: 'legacy-m1', map: 'Oregon', season: 'Y11S4', timestamp: 1000, roundCount: m1Payload.rounds.length },
+  ]));
+
+  // Legacy uncompressed match reads transparently
+  const legGet = await worker.fetch(new Request('https://worker.example.com/api/matches/legacy-m1'), gzEnv);
+  assert.equal(legGet.status, 200);
+  const legData = await legGet.json();
+  assert.equal(legData.ok, true);
+  assert.equal(legData.rounds.length, m1Payload.rounds.length);
+
+  // PUT new match stores Gzipped bytes (magic header 0x1f 0x8b) and saves space
+  const gzPut = await worker.fetch(new Request('https://worker.example.com/api/matches/new-gz-m2', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-Sync-Secret': 'gz-secret' },
+    body: JSON.stringify(m1Payload),
+  }), gzEnv);
+  assert.equal(gzPut.status, 200);
+  const gzPutData = await gzPut.json();
+  assert.equal(gzPutData.compressed, true);
+  assert.ok(gzPutData.gzBytes < gzPutData.rawBytes, `Expected gzipped (${gzPutData.gzBytes}) < raw (${gzPutData.rawBytes})`);
+  const rawStored = gzKv.store.get('match:new-gz-m2');
+  const head = new Uint8Array(rawStored.slice(0, 2));
+  assert.equal(head[0], 0x1f, 'Expected gzip magic byte 0x1f');
+  assert.equal(head[1], 0x8b, 'Expected gzip magic byte 0x8b');
+
+  // GET new gzipped match decompresses transparently
+  const gzGet = await worker.fetch(new Request('https://worker.example.com/api/matches/new-gz-m2'), gzEnv);
+  assert.equal(gzGet.status, 200);
+  const gzGetData = await gzGet.json();
+  assert.equal(gzGetData.ok, true);
+  assert.equal(gzGetData.rounds.length, m1Payload.rounds.length);
+
+  // Health reports 1 compressed, 1 uncompressed
+  const h1 = await (await worker.fetch(new Request('https://worker.example.com/api/health'), gzEnv)).json();
+  assert.equal(h1.storage.compressedMatches, 1);
+  assert.equal(h1.storage.uncompressedMatches, 1);
+
+  // POST /api/admin/compress requires auth and migrates legacy-m1 in-place
+  const compUnauth = await worker.fetch(new Request('https://worker.example.com/api/admin/compress', { method: 'POST' }), gzEnv);
+  assert.equal(compUnauth.status, 401);
+  const compOk = await worker.fetch(new Request('https://worker.example.com/api/admin/compress', {
+    method: 'POST',
+    headers: { 'X-Sync-Secret': 'gz-secret' },
+  }), gzEnv);
+  assert.equal(compOk.status, 200);
+  const compData = await compOk.json();
+  assert.equal(compData.compressedNow, 1);
+  assert.equal(compData.remainingUncompressed, 0);
+  assert.ok(compData.savedBytes > 0);
+  assert.equal(compData.storage.compressedMatches, 2);
+  assert.equal(compData.storage.uncompressedMatches, 0);
+
+  // Verify migrated legacy-m1 still reads cleanly
+  const legAfter = await (await worker.fetch(new Request('https://worker.example.com/api/matches/legacy-m1'), gzEnv)).json();
+  assert.equal(legAfter.rounds.length, m1Payload.rounds.length);
+  console.log(`✓ Gzip KV storage (${gzPutData.compressionRatio}× ratio), legacy backwards-compat read & /api/admin/compress verified`);
+}
+
+// 9. Verify Cheater / Rollback Radar (/api/statscc/bans/check + /api/statscc/bans/timeline + 6h KV cache)
+{
+  const banKv = createMockKV();
+  const banEnv = { SIEGE_KV: banKv, STATSCC_API_KEY: 'test-ban-key', ALLOWED_ORIGIN: '*' };
+  let banBatchCalls = 0;
+  let timelineCalls = 0;
+  const pidBanned = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const pidFlagged = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const pidClean = 'cccccccc-1111-2222-3333-444444444444';
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/v2/config')) {
+      return new Response(JSON.stringify({
+        seasons: {}, ranks: {}, maps: {}, operators: {},
+        ban_reasons: { cheating: { display: 'Cheating' }, battleye: { display: 'BattlEye' } },
+      }), { status: 200 });
+    }
+    if (u.endsWith('/v2/profiles/batch') && init.method === 'POST') {
+      banBatchCalls++;
+      return new Response(JSON.stringify([
+        {
+          id: pidBanned, username: 'SpinBot99', platform: 'pc', level: 54,
+          is_cheating_banned: true,
+          bans: [{ reason: 'battleye', created_at: '2026-12-09T12:00:00Z', expired_at: null }],
+          external_bans: [],
+        },
+        {
+          id: pidFlagged, username: 'WallerXD', platform: 'pc', level: 88,
+          is_cheating_banned: false, is_cheating_flagged: true,
+          bans: [],
+          external_bans: [{ provider: 'reputation', reason: 'cheating', created_at: '2026-12-08T10:00:00Z', source: 'https://reputation.gg/reports/example' }],
+        },
+        {
+          id: pidClean, username: 'LegitPlayer', platform: 'pc', level: 320,
+          is_cheating_banned: false, is_cheating_flagged: false,
+          bans: [], external_bans: [],
+        },
+      ]), { status: 200 });
+    }
+    if (u.includes('/v2/bans/timeline')) {
+      timelineCalls++;
+      return new Response(JSON.stringify({
+        points: [
+          { timestamp: '2026-12-10T00:00:00Z', counts: { cheating: 1420, battleye: 310, toxicity: 90 } },
+          { timestamp: '2026-12-09T00:00:00Z', counts: { cheating: 1200, battleye: 250 } },
+        ],
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    const r1 = await worker.fetch(new Request('https://worker.example.com/api/statscc/bans/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileIds: [pidBanned, pidFlagged, pidClean, 'invalid-id'], includeTimeline: true }),
+    }), banEnv);
+    assert.equal(r1.status, 200);
+    const d1 = await r1.json();
+    assert.equal(d1.ok, true);
+    assert.equal(d1.checked, 3, 'Expected invalid UUID ignored and 3 valid UUIDs checked');
+    assert.equal(d1.bannedCount, 1);
+    assert.equal(d1.flaggedCount, 1);
+    assert.equal(d1.results[pidBanned].isCheatingBanned, true);
+    assert.equal(d1.results[pidFlagged].isCheatingFlagged, true);
+    assert.equal(d1.results[pidFlagged].externalBans[0].source, 'https://reputation.gg/reports/example');
+    assert.equal(d1.timeline.last7d.cheating, 3180);
+    assert.equal(banBatchCalls, 1);
+    assert.equal(timelineCalls, 1);
+
+    // Second call hits 6h KV cache with ZERO additional upstream stats.cc calls!
+    const r2 = await worker.fetch(new Request('https://worker.example.com/api/statscc/bans/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileIds: [pidBanned, pidFlagged, pidClean], includeTimeline: true }),
+    }), banEnv);
+    const d2 = await r2.json();
+    assert.equal(d2.cachedCount, 3);
+    assert.equal(d2.fetchedCount, 0);
+    assert.equal(banBatchCalls, 1, 'Expected 0 extra batch calls when KV cached');
+    assert.equal(timelineCalls, 1, 'Expected 0 extra timeline calls when KV cached');
+    console.log('✓ Cheater / Rollback Radar (/api/statscc/bans/check + timeline + KV cache) verified');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
+

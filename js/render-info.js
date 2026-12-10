@@ -114,14 +114,18 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
               <span>Select your <code>MatchReplay/</code> folder — every <code>.rec</code> round file decodes locally in WebAssembly into structured telemetry (positions, gunfights, gadgets, cameras).</span>
             </li>
             <li>
-              <strong>Cloudflare Worker + KV Sync</strong>
-              <span>Authenticated uploads save matches per-key to Cloudflare KV so anyone with the website URL can browse your Match Log, Heatmaps, and 2D Replays across devices.</span>
+              <strong>Cloudflare Worker + Gzipped KV Sync</strong>
+              <span>Authenticated uploads gzip-compress replays (~10× capacity, thousands of matches on Cloudflare KV free tier) so anyone with the URL can browse your Match Log, Heatmaps, and 2D Replays across devices.</span>
             </li>
             <li>
-              <strong>Verified stats.cc RP Linking</strong>
-              <span>Your Cloudflare Worker queries the official <code>stats.cc</code> v2 API for both Ranked Solo/Duo and Flex queues, linking each replay by map, score, and timestamp to show verified <code>±RP</code>.</span>
+              <strong>Verified stats.cc RP, Cheater Radar &amp; Windows Auto-Sync</strong>
+              <span>Your Cloudflare Worker queries the official <code>stats.cc</code> v2 API for Ranked Solo/Duo &amp; Flex RP, full 10-player scoreboards, and Ubisoft cheating bans. Optionally run <code>tools/start-auto-sync.bat</code> on Windows to auto-upload every new match hands-free.</span>
             </li>
           </ol>
+          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12px;color:var(--text-secondary)">Want automatic replay uploads after every Siege match?</span>
+            <a class="btn btn-sm" href="https://github.com/FlaryCZE/siege-rec-lab/tree/main/tools" target="_blank" rel="noopener">Windows Auto-Sync Watcher ↗</a>
+          </div>
         </div>
       </div>
 
@@ -150,14 +154,15 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
 
           <div style="padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);line-height:1.6">
             <strong style="color:var(--text-secondary)">Visual Assets &amp; Map Blueprints</strong><br />
-            Ranked 2.0 SVG badges via <a href="https://github.com/danielwerg/r6data" target="_blank" rel="noopener">r6data</a> (MIT License).
-            2D Replay &amp; Heatmap floor plans use official Rainbow Six Siege Map Blueprints from Ubisoft calibrated to <code>.rec</code> world telemetry.
+            Ranked 3.0 (<code>v7</code>) rank emblems &amp; Y11 operator SVGs via <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>;
+            operator vector icons via <a href="https://github.com/danielwerg/r6data" target="_blank" rel="noopener">r6data</a> (MIT License).
+            2D Replay &amp; Heatmap floor plans use official Rainbow Six Siege Map Blueprints from Ubisoft calibrated to <code>.rec</code> world telemetry with auto-detected Ranked bomb sites.
           </div>
 
           <div style="padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);line-height:1.6">
             <strong style="color:var(--text-secondary)">Privacy &amp; Trademark Disclaimer</strong><br />
             Siege Rec Lab is an independent fan project and is not affiliated with, endorsed by, or connected to Ubisoft Entertainment.
-            <em>Tom Clancy's Rainbow Six Siege</em>, its maps, floor plans, and rank emblems are trademarks and copyrighted works of Ubisoft Entertainment.
+            <em>Tom Clancy's Rainbow Six Siege</em>, its maps, floor plans, operator icons, and rank emblems are trademarks and copyrighted works of Ubisoft Entertainment.
             Player names can be anonymized to <code>P1–P10</code> at any time via the topbar <strong>Names</strong> toggle.
           </div>
         </div>

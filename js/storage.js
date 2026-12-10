@@ -157,9 +157,6 @@ const ROMAN = ['V', 'IV', 'III', 'II', 'I'];
 export function rpToRank(rp) {
   if (rp === null || rp === undefined || !Number.isFinite(rp)) return null;
   const val = Math.max(0, Math.round(rp));
-  if (val >= 4500) {
-    return { tier: 'Champion', division: '', label: 'Champion', rp: val, color: '#e24b75' };
-  }
   if (val < 1000) {
     return { tier: 'Copper', division: 'V', label: 'Copper V', rp: val, color: '#b86842' };
   }
@@ -181,27 +178,27 @@ export function rpToRank(rp) {
 const ROMAN_TO_NUM = { v: 5, iv: 4, iii: 3, ii: 2, i: 1 };
 
 export function rankLabelToIconUrl(label) {
-  const s = String(label || '').trim().toLowerCase();
-  if (!s || s === 'unranked' || s === 'no rank' || s === 'unplaced') {
-    return './assets/ranks/unranked.svg';
+  const s = String(label || '').replace(/\u00a0/g, ' ').trim().toLowerCase();
+  if (!s || s === 'unranked' || s === 'no rank' || s === 'unplaced' || s === 'v7-unranked') {
+    return './assets/ranks/unranked.webp';
   }
-  if (s.includes('champion') || s.includes('legend')) {
-    return './assets/ranks/champion.svg';
+  if (s.includes('legend')) {
+    return './assets/ranks/legend.webp';
   }
-  const tierMatch = s.match(/(copper|bronze|silver|gold|platinum|emerald|diamond)/);
-  if (!tierMatch) return './assets/ranks/unranked.svg';
+  const tierMatch = s.match(/(copper|bronze|silver|gold|platinum|emerald|diamond|champion)/);
+  if (!tierMatch) return './assets/ranks/unranked.webp';
   const tier = tierMatch[1];
   const after = s.slice(s.indexOf(tier) + tier.length).replace(/[^a-z0-9]+/g, ' ').trim();
   const tok = after.split(/\s+/)[0] || '';
-  let div = 5;
+  let div = tier === 'champion' ? 1 : 5;
   if (/^[1-5]$/.test(tok)) div = Number(tok);
   else if (ROMAN_TO_NUM[tok]) div = ROMAN_TO_NUM[tok];
-  return `./assets/ranks/${tier}-${div}.svg`;
+  return `./assets/ranks/${tier}-${div}.webp`;
 }
 
 export function renderRankIcon(label, size = 20, extraClass = '') {
   const url = rankLabelToIconUrl(label);
-  const alt = String(label || 'Unranked').replace(/"/g, '&quot;');
+  const alt = String(label || 'Unranked').replace(/\u00a0/g, ' ').replace(/"/g, '&quot;');
   const cls = extraClass ? `rank-icon ${extraClass}` : 'rank-icon';
   return `<img class="${cls}" src="${url}" alt="${alt}" width="${size}" height="${size}" loading="lazy" decoding="async" />`;
 }
@@ -215,6 +212,7 @@ export function seasonSortKey(season) {
 
 const CLOUD_CONFIG_KEY = 'siege-rec-lab::cloud-config-v1';
 const LIVE_RANKS_KEY = 'siege-rec-lab::live-ranks-v1';
+const BAN_CACHE_KEY = 'siege-rec-lab::ban-radar-v1';
 
 export function loadCloudConfig() {
   try {
@@ -258,6 +256,35 @@ export function saveLiveRanks(ranksMap) {
   const clean = ranksMap && typeof ranksMap === 'object' ? ranksMap : {};
   try {
     localStorage.setItem(LIVE_RANKS_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+export function loadBanCache() {
+  try {
+    const raw = localStorage.getItem(BAN_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          byProfileId: parsed.byProfileId && typeof parsed.byProfileId === 'object' ? parsed.byProfileId : {},
+          timeline: parsed.timeline || null,
+          lastScanAt: parsed.lastScanAt || null,
+        };
+      }
+    }
+  } catch {}
+  return { byProfileId: {}, timeline: null, lastScanAt: null };
+}
+
+export function saveBanCache(cacheObj) {
+  const clean = {
+    byProfileId: cacheObj?.byProfileId && typeof cacheObj.byProfileId === 'object' ? cacheObj.byProfileId : {},
+    timeline: cacheObj?.timeline || null,
+    lastScanAt: cacheObj?.lastScanAt || new Date().toISOString(),
+  };
+  try {
+    localStorage.setItem(BAN_CACHE_KEY, JSON.stringify(clean));
   } catch {}
   return clean;
 }

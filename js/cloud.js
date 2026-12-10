@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=12';
+import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=13';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=12', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=13', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -90,6 +90,7 @@ export async function pullFromCloud(apiUrl, { existingKeys = null, onProgress = 
     fetchedMatches: loaded - failed,
     failedMatches: failed,
     rounds,
+    storage: stateRes.storage || null,
     trackedProfiles: Array.isArray(stateRes.trackedProfiles) ? stateRes.trackedProfiles : null,
     rpStore: stateRes.rpStore || null,
     liveRanks: stateRes.liveRanks && typeof stateRes.liveRanks === 'object' ? stateRes.liveRanks : {},
@@ -171,6 +172,26 @@ export async function syncLiveRanks(apiUrl, names, platform = 'uplay', { refresh
 
 const matchDetailCache = new Map();
 
+export function getCachedStatsCcMatch(apiUrl, matchId) {
+  const base = normalizeApiUrl(apiUrl);
+  const id = String(matchId || '').trim();
+  if (!id) return null;
+  if (base && matchDetailCache.has(`${base}::${id}`)) return matchDetailCache.get(`${base}::${id}`);
+  for (const [k, v] of matchDetailCache.entries()) {
+    if (k.endsWith(`::${id}`)) return v;
+  }
+  return null;
+}
+
+export function getAllCachedStatsCcMatches() {
+  const out = {};
+  for (const [k, v] of matchDetailCache.entries()) {
+    const id = v?.id || k.split('::')[1];
+    if (id) out[id] = v;
+  }
+  return out;
+}
+
 export async function fetchStatsCcMatch(apiUrl, matchId, { force = false } = {}) {
   const base = normalizeApiUrl(apiUrl);
   const id = String(matchId || '').trim();
@@ -185,6 +206,65 @@ export async function fetchStatsCcMatch(apiUrl, matchId, { force = false } = {})
     matchDetailCache.set(cacheKey, res.match);
   }
   return { match: res?.match || null, cached: Boolean(res?.cached) };
+}
+
+export async function compressCloudMatches(apiUrl, syncSecret, { onProgress = null, force = false } = {}) {
+  let totalCompressed = 0;
+  let totalSavedBytes = 0;
+  let lastStorage = null;
+  for (let pass = 0; pass < 30; pass++) {
+    const qs = force && pass === 0 ? '?force=1&limit=12' : '?limit=12';
+    const res = await apiFetch(apiUrl, `/api/admin/compress${qs}`, {
+      method: 'POST',
+      syncSecret,
+    });
+    totalCompressed += Number(res.compressedNow || 0);
+    totalSavedBytes += Number(res.savedBytes || 0);
+    lastStorage = res.storage || lastStorage;
+    onProgress?.({
+      compressedNow: totalCompressed,
+      remaining: Number(res.remainingUncompressed || 0),
+      savedBytes: totalSavedBytes,
+      storage: lastStorage,
+    });
+    if (!res.remainingUncompressed || Number(res.compressedNow || 0) === 0) break;
+  }
+  return { ok: true, compressedTotal: totalCompressed, savedBytes: totalSavedBytes, storage: lastStorage };
+}
+
+export async function checkCloudBans(apiUrl, profileIds, { includeTimeline = true, force = false } = {}) {
+  const clean = Array.from(new Set((profileIds || []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)));
+  if (!clean.length) {
+    return { ok: true, checked: 0, bannedCount: 0, flaggedCount: 0, results: {}, timeline: null };
+  }
+  const merged = {};
+  let timeline = null;
+  let rateLimited = false;
+  for (let i = 0; i < clean.length; i += 40) {
+    const chunk = clean.slice(i, i + 40);
+    const res = await apiFetch(apiUrl, '/api/statscc/bans/check', {
+      method: 'POST',
+      body: { profileIds: chunk, includeTimeline: includeTimeline && i === 0, force },
+    });
+    Object.assign(merged, res.results || {});
+    if (res.timeline) timeline = res.timeline;
+    if (res.rateLimited) { rateLimited = true; break; }
+  }
+  const vals = Object.values(merged);
+  return {
+    ok: true,
+    checked: vals.length,
+    bannedCount: vals.filter((r) => r.isCheatingBanned).length,
+    flaggedCount: vals.filter((r) => !r.isCheatingBanned && r.isCheatingFlagged).length,
+    rateLimited,
+    results: merged,
+    timeline,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export async function getCloudBanTimeline(apiUrl) {
+  return apiFetch(apiUrl, '/api/statscc/bans/timeline');
 }
 
 // ---- 1-Click Full Backup / Restore (.json) ----

@@ -1,34 +1,37 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=12';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=12';
-import { createDemoDataset } from './sample-data.js?v=12';
-import { computeAnalytics } from './analytics.js?v=12';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=13';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=13';
+import { createDemoDataset } from './sample-data.js?v=13';
+import { computeAnalytics } from './analytics.js?v=13';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
   loadRpStore, saveRpStore, mergeRpStores, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
+  loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=12';
+} from './storage.js?v=13';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
-  syncLiveRanks, fetchStatsCcMatch, downloadBackupJSON, parseBackupJSON,
+  syncLiveRanks, fetchStatsCcMatch, getAllCachedStatsCcMatches,
+  compressCloudMatches, checkCloudBans,
+  downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=12';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=12';
-import { renderMatchLogView } from './render-matchlog.js?v=12';
-import { renderProfilesView } from './render-profiles.js?v=12';
-import { renderOverview } from './render-overview.js?v=12';
-import { renderHeatmapView } from './render-heatmap.js?v=12';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=12';
-import { renderWeaponsView } from './render-weapons.js?v=12';
-import { renderPacingView } from './render-pacing.js?v=12';
-import { renderIntelView } from './render-intel.js?v=12';
-import { renderInfoView } from './render-info.js?v=12';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=12';
+} from './cloud.js?v=13';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=13';
+import { renderMatchLogView } from './render-matchlog.js?v=13';
+import { renderProfilesView } from './render-profiles.js?v=13';
+import { renderOverview } from './render-overview.js?v=13';
+import { renderHeatmapView } from './render-heatmap.js?v=13';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=13';
+import { renderWeaponsView } from './render-weapons.js?v=13';
+import { renderPacingView } from './render-pacing.js?v=13';
+import { renderIntelView } from './render-intel.js?v=13';
+import { renderInfoView } from './render-info.js?v=13';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=13';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -56,9 +59,13 @@ const state = {
   effectiveApiUrl: '',
   cloudConnected: false,
   cloudHasUbisoft: false,
+  cloudStorage: null,
   cloudSyncing: false,
   cloudPullProgress: '',
   rankSyncing: false,
+  banCache: loadBanCache(),
+  banScanning: false,
+  banScanMessage: '',
   liveRanks: loadLiveRanks(),
   localSaveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
   localSaveError: '',
@@ -242,6 +249,34 @@ function updateCloudUI() {
       localEl.textContent = `Saved in browser IndexedDB · ${mCount} match${mCount === 1 ? '' : 'es'} (${rCount} rounds)`;
     }
   }
+
+  const storageRow = document.getElementById('cloud-storage-row');
+  const storageTxt = document.getElementById('cloud-storage-text');
+  const storageFill = document.getElementById('cloud-storage-fill');
+  const compressBtn = document.getElementById('btn-cloud-compress');
+  const st = state.cloudStorage;
+  if (storageRow && storageTxt) {
+    if (state.cloudConnected && st) {
+      storageRow.style.display = 'block';
+      const mbStored = st.totalStoredBytes ? (st.totalStoredBytes / (1024 * 1024)).toFixed(2) : null;
+      const mbRaw = st.totalRawBytes ? (st.totalRawBytes / (1024 * 1024)).toFixed(2) : null;
+      const ratioStr = st.compressionRatio && st.compressionRatio > 1.1 ? ` (${st.compressionRatio}× gzip)` : '';
+      const pct = st.estimatedCapacityMatches ? Math.min(100, (st.totalMatches / st.estimatedCapacityMatches) * 100) : 0;
+      storageTxt.textContent = mbStored
+        ? `Cloud KV: ${st.totalMatches} / ~${st.estimatedCapacityMatches.toLocaleString()} matches · ${mbStored} MB stored${mbRaw ? ` from ${mbRaw} MB` : ''}${ratioStr}`
+        : `Cloud KV: ${st.totalMatches} match(es) stored (${st.compressedMatches} gzipped, ${st.uncompressedMatches} legacy)`;
+      if (storageFill) {
+        storageFill.style.width = `${Math.max(st.totalMatches ? 2 : 0, pct).toFixed(1)}%`;
+        storageFill.style.background = pct > 80 ? 'var(--bad)' : pct > 55 ? 'var(--warn)' : 'var(--good)';
+      }
+      if (compressBtn) {
+        compressBtn.style.display = st.uncompressedMatches > 0 ? 'inline-flex' : 'none';
+        compressBtn.textContent = `Compress ${st.uncompressedMatches} Legacy Match${st.uncompressedMatches === 1 ? '' : 'es'} (~10×)`;
+      }
+    } else {
+      storageRow.style.display = 'none';
+    }
+  }
 }
 
 let metaSyncTimer = null;
@@ -279,6 +314,10 @@ async function pushMatchesSequential(matches, { logFn = appendCloudLog } = {}) {
       rpStore: state.rpStore,
     });
     state.cloudConnected = true;
+    try {
+      const h = await testConnection(apiUrl);
+      if (h?.storage) state.cloudStorage = h.storage;
+    } catch {}
     logFn?.(`Saved ${pushed} match(es) + tracked profiles to website cloud!`);
     return { ok: true, pushed };
   } finally {
@@ -299,6 +338,7 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
     const health = await testConnection(apiUrl);
     state.cloudConnected = Boolean(health.ok);
     state.cloudHasUbisoft = Boolean(health.hasRankApi || health.hasUbisoftAuth);
+    if (health.storage) state.cloudStorage = health.storage;
 
     const existingKeys = new Set();
     if (!state.isDemo) {
@@ -314,6 +354,7 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
         syncSelectors();
       },
     });
+    if (remote.storage) state.cloudStorage = remote.storage;
     if (remote.trackedProfiles?.length) {
       state.trackedProfiles = saveTrackedProfiles(mergeTrackedProfiles(state.trackedProfiles, remote.trackedProfiles));
     }
@@ -460,6 +501,59 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
   } finally {
     state.rankSyncing = false;
     updateCloudUI();
+    renderActiveView();
+  }
+}
+
+async function handleScanCheaterRadar(profileObj, allCcGames = []) {
+  const apiUrl = getEffectiveApiUrl();
+  if (!apiUrl) {
+    openCloudModal();
+    appendCloudLog('Connect your Cloudflare Worker URL first to scan lobbies for bans.');
+    return;
+  }
+  state.banScanning = true;
+  state.banScanMessage = 'Collecting lobby players from recent matches & replays…';
+  renderActiveView();
+
+  try {
+    // Prefetch up to 6 recent stats.cc match scoreboards so we have all 10 lobby player UUIDs + partyIndex
+    const cachedMap = getAllCachedStatsCcMatches();
+    const uncachedRecent = (allCcGames || [])
+      .filter((g) => g?.id && !cachedMap[g.id])
+      .slice(0, 6);
+    for (let i = 0; i < uncachedRecent.length; i++) {
+      state.banScanMessage = `Loading lobby ${i + 1}/${uncachedRecent.length} (${uncachedRecent[i].map || 'Ranked'})…`;
+      renderActiveView();
+      try {
+        await fetchStatsCcMatch(apiUrl, uncachedRecent[i].id);
+      } catch {
+        // Ignore individual match fetch errors (404 / rate limit) and keep scanning others
+      }
+    }
+
+    const ids = collectScanProfileIds(state.dataset, getAllCachedStatsCcMatches());
+    if (!ids.length) {
+      state.banScanMessage = 'No player profile UUIDs found yet. Sync Live Rank or import .rec replays with player names enabled.';
+      return;
+    }
+
+    state.banScanMessage = `Scanning ${ids.length} unique lobby player(s) via stats.cc…`;
+    renderActiveView();
+    const res = await checkCloudBans(apiUrl, ids, { includeTimeline: true });
+    state.banCache = saveBanCache({
+      byProfileId: { ...(state.banCache?.byProfileId || {}), ...(res.results || {}) },
+      timeline: res.timeline || state.banCache?.timeline || null,
+      lastScanAt: res.checkedAt || new Date().toISOString(),
+    });
+    state.banScanMessage = `Scanned ${res.checked} player(s): ${res.bannedCount} Ubisoft banned · ${res.flaggedCount} third-party flagged.${res.rateLimited ? ' (Hit rate limit — retry in a few seconds for remaining players.)' : ''}`;
+  } catch (err) {
+    const isOldWorker = err?.status === 404 && !err?.code;
+    state.banScanMessage = isOldWorker
+      ? 'Worker update required for Cheater Radar (/api/statscc/bans/check). Redeploy worker/src/index.js.'
+      : `Ban radar scan failed: ${err?.message || err}`;
+  } finally {
+    state.banScanning = false;
     renderActiveView();
   }
 }
@@ -781,6 +875,7 @@ function renderActiveView() {
       onOpenCloud: openCloudModal,
       onOpenStatsCcMatch: openStatsCcMatch,
       onUploadReplayForMatch: openUploadForMatch,
+      onScanCheaterRadar: handleScanCheaterRadar,
     });
   } else if (state.activeTab === 'overview') {
     renderOverview(container, {
@@ -1217,6 +1312,32 @@ async function initUI() {
     await handleSyncLiveRanks(null, { logFn: appendCloudLog });
   });
 
+  document.getElementById('btn-cloud-compress')?.addEventListener('click', async () => {
+    readCloudFormIntoConfig();
+    const apiUrl = getEffectiveApiUrl();
+    if (!apiUrl) {
+      appendCloudLog('Enter your Worker API URL first.');
+      return;
+    }
+    const btn = document.getElementById('btn-cloud-compress');
+    if (btn) { btn.disabled = true; btn.textContent = 'Compressing…'; }
+    try {
+      appendCloudLog('Compressing legacy KV matches with Gzip…');
+      const res = await compressCloudMatches(apiUrl, state.cloudConfig.syncSecret, {
+        onProgress: ({ compressedNow, remaining, savedBytes }) => {
+          appendCloudLog(`Compressed ${compressedNow} match(es) · saved ${(savedBytes / (1024 * 1024)).toFixed(2)} MB${remaining ? ` (${remaining} left)` : ''}…`);
+        },
+      });
+      if (res.storage) state.cloudStorage = res.storage;
+      appendCloudLog(`Done! Compressed ${res.compressedTotal} match(es), saved ${(res.savedBytes / (1024 * 1024)).toFixed(2)} MB in KV.`);
+    } catch (err) {
+      appendCloudLog(`Compression failed: ${err.message || err}`);
+    } finally {
+      if (btn) btn.disabled = false;
+      updateCloudUI();
+    }
+  });
+
   document.getElementById('btn-cloud-disconnect')?.addEventListener('click', () => {
     state.cloudConfig = saveCloudConfig({ apiUrl: '', syncSecret: '', autoSync: true });
     state.cloudConnected = false;
@@ -1310,10 +1431,6 @@ async function initUI() {
       if (isStatsCcMatchModalOpen()) { closeStatsCcMatchModal(); return; }
       if (isCloudModalOpen()) { closeCloudModal(); return; }
       if (isImportModalOpen()) { closeModal(); return; }
-    }
-    if (state.activeTab === 'replay' && e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
-      e.preventDefault();
-      document.getElementById('rp-play')?.click();
     }
   });
 

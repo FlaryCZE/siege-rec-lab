@@ -1,4 +1,6 @@
-// render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Operator Bans & Picks, Telemetry Confidence
+// render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
+
+import { renderOperatorIcon } from './operators.js?v=13';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -31,7 +33,7 @@ export function renderOverview(container, {
     return;
   }
 
-  const { kpis, scoreboard, roundSummaries, operators, bans } = analytics;
+  const { kpis, scoreboard, roundSummaries, operators, bans, bombSites = [] } = analytics;
   const sortKey = state.scoreboardSort?.key || 'kostPct';
   const sortDir = state.scoreboardSort?.dir || 'desc';
 
@@ -105,7 +107,7 @@ export function renderOverview(container, {
       <div class="panel-body">
         <div class="round-strip">
           ${roundSummaries.map((rs) => `
-            <button class="round-chip ${rs.isStatsCcFill ? 'cc-fill-chip' : ''}" ${rs.isStatsCcFill ? 'disabled' : `data-open-round="${esc(rs.id)}"`} title="${rs.isStatsCcFill ? `Round ${rs.roundNum} backfilled from stats.cc (disconnected — no .rec telemetry)` : `Open Round ${rs.roundNum} in 2D Replay`}">
+            <button class="round-chip ${rs.isStatsCcFill ? 'cc-fill-chip' : ''}" ${rs.isStatsCcFill ? 'disabled' : `data-open-round="${esc(rs.id)}"`} title="${rs.isStatsCcFill ? `Round ${rs.roundNum} backfilled from stats.cc (disconnected — no .rec telemetry)` : `Open Round ${rs.roundNum} in 2D Replay${rs.bombSite ? ` (${rs.bombSite.label})` : ''}`}">
               <div class="round-chip-top">
                 <span>${esc(rs.map.replace(/Y\d+$/, ''))} R${rs.roundNum}</span>
                 <span class="tag ${rs.winnerSide === 'attack' ? 'tag-atk' : rs.winnerSide === 'defense' ? 'tag-def' : 'tag-neutral'}">
@@ -113,7 +115,7 @@ export function renderOverview(container, {
                 </span>
               </div>
               <div class="round-chip-score">${rs.scoreAfter ? `${rs.scoreAfter.team0} – ${rs.scoreAfter.team1}` : `R${rs.roundNum}`}</div>
-              <div class="round-chip-meta">${esc(rs.winCondition)}</div>
+              <div class="round-chip-meta">${rs.bombSite ? esc(rs.bombSite.short) : esc(rs.winCondition)}</div>
               <div class="round-chip-meta mono">${rs.killsCount}K${rs.isStatsCcFill ? ' · stats.cc' : rs.plantedSec !== null ? ` · Plant ${rs.plantedSec.toFixed(0)}s` : ''}</div>
             </button>
           `).join('')}
@@ -153,6 +155,9 @@ export function renderOverview(container, {
               const rawName = getRawName ? getRawName(p.player) : p.player;
               const tracked = isTracked && isTracked(rawName);
               const isFocus = state.playerFilter === p.player || isRecordedBy(p.player) || tracked;
+              const opsHtml = p.topOps.length
+                ? `<div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 18)}<span>${esc(op)}</span></span>`).join('')}</div>`
+                : '—';
               return `
                 <tr class="${isFocus ? 'highlight-row' : ''}">
                   <td>
@@ -163,7 +168,7 @@ export function renderOverview(container, {
                       ${isRecordedBy(p.player) ? '<span class="you-pill">YOU</span>' : ''}
                     </div>
                   </td>
-                  <td style="color:var(--text-secondary)">${esc(p.topOps.join(', ') || '—')}</td>
+                  <td style="color:var(--text-secondary)">${opsHtml}</td>
                   <td class="num">${p.rounds}</td>
                   <td class="num"><strong>${p.kills}</strong></td>
                   <td class="num">${p.deaths}</td>
@@ -183,6 +188,51 @@ export function renderOverview(container, {
         </table>
       </div>
     </div>
+
+    ${bombSites.length ? `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Bomb Site Win Rates (Auto-Detected)</h2>
+            <div class="panel-sub">Attack vs. Defense conversion by bomb site inferred from defender spawns &amp; defuser plants</div>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${bombSites.length} sites tracked</span>
+        </div>
+        <div class="table-wrap" style="max-height:260px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Map</th>
+                <th>Bomb Site</th>
+                <th class="num">Rounds</th>
+                <th>ATK vs DEF Split</th>
+                <th class="num">ATK Win%</th>
+                <th class="num">DEF Win%</th>
+                <th class="num">Plant%</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${bombSites.slice(0, 12).map((bs) => `
+                <tr>
+                  <td><strong>${esc(bs.map.replace(/Y\d+$/i, ''))}</strong></td>
+                  <td><span class="tag tag-neutral mono" style="margin-right:6px;font-size:10px">${esc(bs.floor)}</span>${esc(bs.site)}</td>
+                  <td class="num">${bs.rounds}</td>
+                  <td style="min-width:130px">
+                    <div class="site-split-bar" title="ATK ${bs.atkWins}W · DEF ${bs.defWins}W">
+                      <div class="site-split-atk" style="width:${bs.atkWinPct.toFixed(1)}%"></div>
+                      <div class="site-split-def" style="width:${bs.defWinPct.toFixed(1)}%"></div>
+                    </div>
+                  </td>
+                  <td class="num" style="color:var(--atk)">${bs.atkWinPct.toFixed(0)}% <span class="mono" style="color:var(--text-muted);font-size:10.5px">(${bs.atkWins})</span></td>
+                  <td class="num" style="color:var(--def)">${bs.defWinPct.toFixed(0)}% <span class="mono" style="color:var(--text-muted);font-size:10.5px">(${bs.defWins})</span></td>
+                  <td class="num">${bs.plantPct.toFixed(0)}%</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
 
     <div class="grid-2">
       <div class="panel">
@@ -207,7 +257,9 @@ export function renderOverview(container, {
             <tbody>
               ${operators.slice(0, 16).map((op) => `
                 <tr>
-                  <td><strong>${esc(op.operator)}</strong></td>
+                  <td>
+                    <div class="op-cell">${renderOperatorIcon(op.operator, 20)}<strong>${esc(op.operator)}</strong></div>
+                  </td>
                   <td><span class="tag ${op.side === 'attack' ? 'tag-atk' : 'tag-def'}">${esc(op.side || '?')}</span></td>
                   <td class="num">${op.picks}</td>
                   <td class="num" style="color:${op.winRate >= 55 ? 'var(--good)' : op.winRate <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${op.winRate.toFixed(0)}%</td>
@@ -233,8 +285,8 @@ export function renderOverview(container, {
             ${bans.length ? `
               <div style="display:flex;flex-wrap:wrap;gap:8px">
                 ${bans.map((b) => `
-                  <span class="tag ${b.side === 'attack' ? 'tag-atk' : b.side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="padding:5px 10px;font-size:12px">
-                    ${esc(b.operator)} ${b.count > 1 ? `×${b.count}` : ''}
+                  <span class="tag ${b.side === 'attack' ? 'tag-atk' : b.side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="padding:4px 10px 4px 6px;font-size:12px;display:inline-flex;align-items:center;gap:5px">
+                    ${renderOperatorIcon(b.operator, 18)}${esc(b.operator)} ${b.count > 1 ? `×${b.count}` : ''}
                   </span>
                 `).join('')}
               </div>

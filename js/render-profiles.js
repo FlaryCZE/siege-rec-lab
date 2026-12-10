@@ -1,8 +1,17 @@
-// render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs (Overview | Ranked & RP Log | Combat DNA),
-// read-only verified stats.cc Ranked Solo/Duo & Flex ranks, and per-match RP history.
+// render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs
+// (Overview & Splits | Ranked & RP Log | Squad & Radar | Combat DNA),
+// interactive RP Progression SVG chart, Ranked Sessions, Squad Chemistry, and Cheater/Rollback Radar.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=12';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=12';
+import {
+  computePlayerProfile,
+  getAllKnownPlayers,
+  computeRankedSessions,
+  computeSquadChemistry,
+  evaluateCheaterRadar,
+} from './profiles.js?v=13';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=13';
+import { renderOperatorIcon } from './operators.js?v=13';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=13';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -89,7 +98,6 @@ function getSafeLastDelta(data) {
 function extractQueues(data) {
   if (!data) return { solo: null, flex: null };
   if (data.queues) return data.queues;
-  // Backwards-compat fallback before Worker redeploy
   const primary = {
     rankLabel: data.rankLabel,
     maxRankLabel: data.maxRankLabel,
@@ -101,23 +109,26 @@ function extractQueues(data) {
   return isSolo ? { solo: primary, flex: null } : { solo: null, flex: primary };
 }
 
-export function renderProfilesView(container, {
-  dataset,
-  state,
-  onSelectProfile,
-  onAddTracked,
-  onRemoveTracked,
-  onAddAlias,
-  onRemoveAlias,
-  onSetSeason,
-  onInspectMatch,
-  onOpenPlayerHeatmap,
-  onPickFolder,
-  onSyncLiveRank,
-  onOpenCloud,
-  onOpenStatsCcMatch,
-  onUploadReplayForMatch,
-}) {
+export function renderProfilesView(container, args) {
+  const {
+    dataset,
+    state,
+    onSelectProfile,
+    onAddTracked,
+    onRemoveTracked,
+    onAddAlias,
+    onRemoveAlias,
+    onSetSeason,
+    onInspectMatch,
+    onOpenPlayerHeatmap,
+    onPickFolder,
+    onSyncLiveRank,
+    onOpenCloud,
+    onOpenStatsCcMatch,
+    onUploadReplayForMatch,
+    onScanCheaterRadar,
+  } = args;
+
   const tracked = state.trackedProfiles || [];
   const knownPlayers = getAllKnownPlayers(dataset);
   const seasonFilter = state.seasonFilter || 'all';
@@ -153,6 +164,11 @@ export function renderProfilesView(container, {
     }
   }
   allCcGames.sort((a, b) => Date.parse(b.startedAt || b.endedAt || 0) - Date.parse(a.startedAt || a.endedAt || 0));
+
+  const ccDetailsMap = getAllCachedStatsCcMatches();
+  const sessionInfo = computeRankedSessions(allCcGames);
+  const squadInfo = computeSquadChemistry(dataset, activeProfileObj, ccDetailsMap, allCcGames);
+  const radarInfo = evaluateCheaterRadar(dataset, activeProfileObj, allCcGames, ccDetailsMap, state.banCache?.byProfileId || {});
 
   const subTab = state.profileSubTab;
   const qFilter = state.profileQueueFilter;
@@ -253,6 +269,10 @@ export function renderProfilesView(container, {
             Ranked &amp; RP Log
             ${allCcGames.length > 0 ? `<span class="subtab-count mono">${allCcGames.length}</span>` : ''}
           </button>
+          <button class="subtab-btn ${subTab === 'squad' ? 'active' : ''}" data-prof-subtab="squad">
+            Squad &amp; Radar
+            ${radarInfo.flaggedMatchCount > 0 ? `<span class="subtab-count subtab-count-bad mono">${radarInfo.flaggedMatchCount}</span>` : ''}
+          </button>
           <button class="subtab-btn ${subTab === 'dna' ? 'active' : ''}" data-prof-subtab="dna">Combat DNA</button>
         </div>
         ${activeLiveRanks.length > 0 ? `
@@ -264,12 +284,14 @@ export function renderProfilesView(container, {
     </div>
 
     ${subTab === 'ranked'
-      ? renderRankedAndRpTab(profile, activeLiveRanks, allCcGames, state, qFilter)
-      : !profile.found
-        ? renderNoReplaysCard(activeProfileObj, dataset, seasonFilter)
-        : subTab === 'dna'
-          ? renderCombatDnaTab(profile)
-          : renderOverviewSubTab(profile, activeLiveRanks)}
+      ? renderRankedAndRpTab(profile, activeLiveRanks, allCcGames, state, qFilter, sessionInfo)
+      : subTab === 'squad'
+        ? renderSquadAndRadarTab(activeProfileObj, squadInfo, radarInfo, state, cloudConnected, allCcGames)
+        : !profile.found
+          ? renderNoReplaysCard(activeProfileObj, dataset, seasonFilter)
+          : subTab === 'dna'
+            ? renderCombatDnaTab(profile)
+            : renderOverviewSubTab(profile, activeLiveRanks)}
   `;
 
   // Wire events
@@ -299,23 +321,19 @@ export function renderProfilesView(container, {
   container.querySelectorAll('[data-prof-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.profileSubTab = btn.dataset.profSubtab;
-      renderProfilesView(container, {
-        dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
-        onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch, onUploadReplayForMatch,
-      });
+      renderProfilesView(container, args);
     });
   });
 
   container.querySelectorAll('[data-prof-queue]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.profileQueueFilter = btn.dataset.profQueue;
-      renderProfilesView(container, {
-        dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
-        onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
-        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud, onOpenStatsCcMatch, onUploadReplayForMatch,
-      });
+      renderProfilesView(container, args);
     });
+  });
+
+  container.querySelector('#prof-scan-bans')?.addEventListener('click', () => {
+    onScanCheaterRadar?.(activeProfileObj, allCcGames);
   });
 
   container.querySelector('#prof-import-btn')?.addEventListener('click', onPickFolder);
@@ -694,7 +712,169 @@ function renderOverviewSubTab(p, activeLiveRanks) {
   `;
 }
 
-function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
+function renderRpProgressionSVG(allCcGames, qFilter) {
+  const pts = (allCcGames || [])
+    .filter((g) => g && g.rpAfter && Number(g.rpAfter) > 0 && (qFilter === 'all' || g.queue === qFilter))
+    .map((g) => ({
+      ...g,
+      rp: Number(g.rpAfter),
+      ts: Date.parse(g.startedAt || g.endedAt || '') || 0,
+    }))
+    .sort((a, b) => a.ts - b.ts);
+
+  if (pts.length < 2) {
+    return `<div class="empty-state" style="padding:20px">Play &amp; sync at least 2 ranked matches with RP data to render your RP progression chart.</div>`;
+  }
+
+  const soloPts = pts.filter((p) => p.queue === 'solo');
+  const flexPts = pts.filter((p) => p.queue !== 'solo');
+  const allRps = pts.map((p) => p.rp);
+  const rawMin = Math.min(...allRps);
+  const rawMax = Math.max(...allRps);
+  const yMin = Math.max(800, Math.floor((rawMin - 90) / 100) * 100);
+  const yMax = Math.ceil((rawMax + 90) / 100) * 100;
+  const span = Math.max(200, yMax - yMin);
+
+  const W = 760, H = 210, padL = 54, padR = 20, padT = 18, padB = 30;
+  const pw = W - padL - padR, ph = H - padT - padB;
+
+  const xAtIdx = (i) => padL + (i / Math.max(1, pts.length - 1)) * pw;
+  const idxById = new Map(pts.map((p, i) => [p, i]));
+  const yAt = (rp) => padT + (1 - (rp - yMin) / span) * ph;
+
+  // Major rank tier thresholds visible inside [yMin, yMax]
+  const TIER_BANDS = [
+    { rp: 1000, label: 'Copper', color: '#b86842' },
+    { rp: 1500, label: 'Bronze', color: '#c4864b' },
+    { rp: 2000, label: 'Silver', color: '#aeb8c4' },
+    { rp: 2500, label: 'Gold', color: '#e6b83a' },
+    { rp: 3000, label: 'Plat', color: '#45c5d4' },
+    { rp: 3500, label: 'Emerald', color: '#2ec27e' },
+    { rp: 4000, label: 'Diamond', color: '#7f8ff4' },
+    { rp: 4500, label: 'Champ', color: '#e24b75' },
+  ];
+
+  // Grid ticks every 100–250 RP depending on span
+  const step = span <= 500 ? 100 : span <= 1200 ? 250 : 500;
+  const ticks = [];
+  for (let v = Math.ceil(yMin / step) * step; v <= yMax; v += step) ticks.push(v);
+
+  const buildPath = (series) => series.map((p, k) => `${k === 0 ? 'M' : 'L'} ${xAtIdx(idxById.get(p)).toFixed(1)} ${yAt(p.rp).toFixed(1)}`).join(' ');
+  const buildArea = (series) => {
+    if (series.length < 2) return '';
+    const firstX = xAtIdx(idxById.get(series[0])).toFixed(1);
+    const lastX = xAtIdx(idxById.get(series[series.length - 1])).toFixed(1);
+    const baseY = (padT + ph).toFixed(1);
+    return `${buildPath(series)} L ${lastX} ${baseY} L ${firstX} ${baseY} Z`;
+  };
+
+  const labelStep = Math.max(1, Math.ceil(pts.length / 8));
+
+  return `
+    <div class="rp-chart-wrap">
+      <svg class="svg-chart" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:225px">
+        <defs>
+          <linearGradient id="rpGradSolo" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0" />
+          </linearGradient>
+          <linearGradient id="rpGradFlex" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.0" />
+          </linearGradient>
+        </defs>
+
+        ${ticks.map((v) => `
+          <line x1="${padL}" y1="${yAt(v).toFixed(1)}" x2="${W - padR}" y2="${yAt(v).toFixed(1)}" stroke="rgba(216,228,242,0.08)" stroke-dasharray="3 3" />
+          <text x="${padL - 8}" y="${(yAt(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#68778a" font-size="10" font-family="JetBrains Mono, monospace">${v}</text>
+        `).join('')}
+
+        ${TIER_BANDS.filter((b) => b.rp >= yMin && b.rp <= yMax).map((b) => `
+          <line x1="${padL}" y1="${yAt(b.rp).toFixed(1)}" x2="${W - padR}" y2="${yAt(b.rp).toFixed(1)}" stroke="${b.color}" stroke-opacity="0.45" stroke-width="1.2" />
+          <text x="${W - padR - 4}" y="${(yAt(b.rp) - 4).toFixed(1)}" text-anchor="end" fill="${b.color}" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">${b.label.toUpperCase()} (${b.rp})</text>
+        `).join('')}
+
+        ${flexPts.length >= 2 ? `<path d="${buildArea(flexPts)}" fill="url(#rpGradFlex)" />` : ''}
+        ${soloPts.length >= 2 ? `<path d="${buildArea(soloPts)}" fill="url(#rpGradSolo)" />` : ''}
+        ${flexPts.length >= 2 ? `<path d="${buildPath(flexPts)}" fill="none" stroke="#f59e0b" stroke-width="2.3" stroke-linejoin="round" />` : ''}
+        ${soloPts.length >= 2 ? `<path d="${buildPath(soloPts)}" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round" />` : ''}
+
+        ${pts.map((p, i) => {
+          const cx = xAtIdx(i);
+          const cy = yAt(p.rp);
+          const stroke = p.queue === 'solo' ? '#38bdf8' : '#f59e0b';
+          const fill = p.outcome === 'win' ? '#2ec27e' : p.outcome === 'loss' ? '#e25555' : stroke;
+          const deltaTxt = p.rpDelta !== null && p.rpDelta !== undefined && !p.isPlacement ? `${p.rpDelta > 0 ? '+' : ''}${p.rpDelta} RP` : p.isPlacement ? 'PLACED' : '';
+          const tip = `${formatShortTime(p.startedAt)} · ${cleanMapSlug(p.map)} (${p.queue === 'solo' ? 'Solo/Duo' : 'Flex'}) · ${(p.outcome || '').toUpperCase()} ${deltaTxt} → ${p.rankLabel || ''} (${p.rp} RP)`;
+          const dateShort = p.ts ? new Date(p.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : `G${i + 1}`;
+          return `
+            <g class="rp-chart-pt" data-open-cc-match="${esc(p.id)}" style="cursor:pointer">
+              <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.6" fill="${fill}" stroke="${stroke}" stroke-width="1.8">
+                <title>${esc(tip)}</title>
+              </circle>
+              ${i % labelStep === 0 || i === pts.length - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="#68778a" font-size="9.5" font-family="JetBrains Mono, monospace">${esc(dateShort)}</text>` : ''}
+            </g>
+          `;
+        }).join('')}
+      </svg>
+      <div class="rp-chart-legend mono">
+        <span><i style="background:#38bdf8"></i> Solo/Duo (${soloPts.length})</span>
+        <span><i style="background:#f59e0b"></i> Flex (${flexPts.length})</span>
+        <span><i style="background:#2ec27e"></i> Win · <i style="background:#e25555"></i> Loss · Click any dot for scoreboard</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderRankedSessionsPanel(sessionInfo) {
+  const { sessions, streak, bestWinStreak } = sessionInfo || { sessions: [], streak: { type: null, count: 0 }, bestWinStreak: 0 };
+  if (!sessions.length) return '';
+
+  const streakHtml = streak.type && streak.count > 0
+    ? `<span class="tag ${streak.type === 'W' ? 'tag-good' : 'tag-bad'} mono" style="font-size:11.5px;padding:3px 9px">${streak.type === 'W' ? '🔥' : '❄️'} ${streak.count}${streak.type} Streak</span>`
+    : '';
+
+  return `
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Ranked Sessions &amp; Streak</h2>
+          <div class="panel-sub">Games within 3 hours grouped into chronological play sessions</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${streakHtml}
+          ${bestWinStreak > 1 ? `<span class="tag tag-neutral mono">Best Streak: ${bestWinStreak}W</span>` : ''}
+        </div>
+      </div>
+      <div class="panel-body" style="padding:12px">
+        <div class="session-strip">
+          ${sessions.slice(0, 8).map((s) => {
+            const rpCls = s.netRp === null ? '' : s.netRp > 0 ? 'var(--good)' : s.netRp < 0 ? 'var(--bad)' : 'var(--text-secondary)';
+            const resBorder = s.wins > s.losses ? 'session-win' : s.losses > s.wins ? 'session-loss' : '';
+            return `
+              <div class="session-card ${resBorder}">
+                <div class="session-card-top">
+                  <span class="mono" style="font-size:11px;color:var(--text-secondary)">${esc(s.dateLabel)}</span>
+                  <span class="tag ${s.queueMix === 'Solo/Duo' ? 'tag-def' : s.queueMix === 'Flex' ? 'tag-atk' : 'tag-neutral'}" style="font-size:9.5px;padding:1px 5px">${esc(s.queueMix)}</span>
+                </div>
+                <div class="session-card-mid mono">
+                  <span><strong style="color:var(--good)">${s.wins}W</strong>–<strong style="color:var(--bad)">${s.losses}L</strong></span>
+                  <strong style="color:${rpCls || 'var(--text-muted)'}">${s.netRp !== null ? `${s.netRp > 0 ? '+' : ''}${s.netRp} RP` : '—'}</strong>
+                </div>
+                <div class="session-card-bot mono">
+                  <span>${s.gamesCount}M · ${s.kd.toFixed(2)} KD (${s.kills}/${s.deaths})</span>
+                  <span>${s.winPct.toFixed(0)}%</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter, sessionInfo) {
   const filteredGames = qFilter === 'all' ? allCcGames : allCcGames.filter((g) => g.queue === qFilter);
   const soloCount = allCcGames.filter((g) => g.queue === 'solo').length;
   const flexCount = allCcGames.filter((g) => g.queue === 'flex').length;
@@ -710,6 +890,27 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
   }) : [];
 
   return `
+    ${allCcGames.length >= 2 ? `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">RP Progression Trajectory</h2>
+            <div class="panel-sub">Verified Solo/Duo &amp; Flex RP across synced Ranked games with tier lines</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Filter RP graph queue">
+            <button data-prof-queue="all" class="${qFilter === 'all' ? 'active' : ''}">All (${allCcGames.length})</button>
+            <button data-prof-queue="solo" class="${qFilter === 'solo' ? 'active-def' : ''}">Solo/Duo (${soloCount})</button>
+            <button data-prof-queue="flex" class="${qFilter === 'flex' ? 'active-atk' : ''}">Flex (${flexCount})</button>
+          </div>
+        </div>
+        <div class="panel-body" style="padding:12px 14px">
+          ${renderRpProgressionSVG(allCcGames, qFilter)}
+        </div>
+      </div>
+    ` : ''}
+
+    ${renderRankedSessionsPanel(sessionInfo)}
+
     <div class="panel">
       <div class="panel-header">
         <div>
@@ -820,7 +1021,9 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                     <td><span class="tag tag-neutral">${esc(mh.season)}</span></td>
                     <td><strong>${esc(mh.map.replace(/Y\d+$/, ''))}</strong><div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(mh.dateLabel)}</div></td>
                     <td><span class="tag ${isAlt ? 'tag-warn' : 'tag-neutral'}">${esc(mh.playedAs)}</span></td>
-                    <td style="color:var(--text-secondary)">${esc(mh.topOps.join(', '))}</td>
+                    <td style="color:var(--text-secondary)">
+                      <div class="op-strip">${mh.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('') || '—'}</div>
+                    </td>
                     <td class="num">${esc(mh.scoreStr)}</td>
                     <td class="num"><strong>${mh.kills}–${mh.deaths}</strong> <span style="color:var(--text-muted)">(${mh.kd.toFixed(2)})</span></td>
                     <td class="num">${mh.kostPct.toFixed(0)}%</td>
@@ -839,6 +1042,223 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
         </div>
       </div>
     ` : ''}
+  `;
+}
+
+function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, state, cloudConnected, allCcGames) {
+  const banCache = state.banCache || { byProfileId: {}, timeline: null, lastScanAt: null };
+  const scannedPlayers = Object.keys(banCache.byProfileId || {}).length;
+  const tl = banCache.timeline;
+  const { splits, frequentTeammates, recurringOpponents } = squadInfo;
+
+  const renderSplitCard = (b, accent) => `
+    <div class="kpi-card" style="border-top:2px solid ${accent}">
+      <div class="kpi-label">${esc(b.label)}</div>
+      <div class="kpi-value">${b.matches ? `${b.winPct.toFixed(0)}%` : '—'}</div>
+      <div class="kpi-sub mono">
+        ${b.matches
+          ? `<span style="color:var(--good)">${b.wins}W</span>–<span style="color:var(--bad)">${b.losses}L</span> · ${b.kd.toFixed(2)} KD${b.netRp !== null ? ` · <span style="color:${b.netRp >= 0 ? 'var(--good)' : 'var(--bad)'}">${b.netRp > 0 ? '+' : ''}${b.netRp} RP</span>` : ''}`
+          : 'No matches in bucket yet'}
+      </div>
+    </div>
+  `;
+
+  return `
+    <!-- Cheater / Rollback Radar (#4) -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Cheater &amp; Rollback Radar</h2>
+          <div class="panel-sub">
+            Scans lobbies from replays &amp; stats.cc scoreboards against Ubisoft bans + third-party flags
+            ${banCache.lastScanAt ? ` · Last scan ${esc(formatShortTime(banCache.lastScanAt))} (${scannedPlayers} players)` : ''}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${tl?.last7d?.cheating ? `<span class="tag tag-neutral mono" title="Global Ubisoft Siege cheating bans (stats.cc /v2/bans/timeline)">Global 7d Bans: ${tl.last7d.cheating.toLocaleString()}</span>` : ''}
+          ${cloudConnected
+            ? `<button class="btn btn-sm btn-primary" id="prof-scan-bans" ${state.banScanning ? 'disabled' : ''}>${state.banScanning ? 'Scanning Lobbies…' : 'Scan Lobbies for Bans'}</button>`
+            : `<button class="btn btn-sm" id="prof-open-cloud">Connect Worker to Scan</button>`}
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
+          <div class="kpi-card">
+            <div class="kpi-label">Banned Encountered</div>
+            <div class="kpi-value" style="color:${radarInfo.totalBannedPlayers ? 'var(--bad)' : 'var(--good)'}">${radarInfo.totalBannedPlayers}</div>
+            <div class="kpi-sub">${radarInfo.totalFlaggedPlayers} third-party flagged</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Expected RP Refund</div>
+            <div class="kpi-value" style="color:${radarInfo.refundExpectedMatches ? 'var(--good)' : 'var(--text-primary)'}">${radarInfo.refundExpectedMatches}M</div>
+            <div class="kpi-sub">${radarInfo.estimatedRpRefund ? `~+${radarInfo.estimatedRpRefund} RP recoverable` : 'Losses vs. banned opponent'}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Rollback Risk</div>
+            <div class="kpi-value" style="color:${radarInfo.rollbackRiskMatches ? 'var(--warn)' : 'var(--text-primary)'}">${radarInfo.rollbackRiskMatches}M</div>
+            <div class="kpi-sub">${radarInfo.estimatedRpRisk ? `~−${radarInfo.estimatedRpRisk} RP at risk` : 'Wins w/ banned teammate'}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Lobby Players Scanned</div>
+            <div class="kpi-value">${scannedPlayers}</div>
+            <div class="kpi-sub">${allCcGames.length} ranked games tracked</div>
+          </div>
+        </div>
+
+        ${state.banScanMessage ? `<div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:10px">${esc(state.banScanMessage)}</div>` : ''}
+
+        ${radarInfo.flaggedMatches.length ? `
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Match</th>
+                  <th>Outcome</th>
+                  <th>Flagged Player(s)</th>
+                  <th>RP Rollback Impact</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${radarInfo.flaggedMatches.map((fm) => {
+                  const impBadge = fm.impact === 'refund_expected'
+                    ? `<span class="tag tag-good">REFUND EXPECTED${fm.rpDelta && fm.rpDelta < 0 ? ` (+${Math.abs(fm.rpDelta)})` : ''}</span>`
+                    : fm.impact === 'rollback_risk'
+                      ? `<span class="tag tag-bad">ROLLBACK RISK${fm.rpDelta && fm.rpDelta > 0 ? ` (−${fm.rpDelta})` : ''}</span>`
+                      : fm.impact === 'beat_cheater'
+                        ? '<span class="tag tag-def">BEAT CHEATER</span>'
+                        : '<span class="tag tag-neutral">IN LOBBY</span>';
+                  return `
+                    <tr>
+                      <td>
+                        <strong>${esc(cleanMapSlug(fm.map))}</strong>
+                        <div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(formatShortTime(fm.date))}</div>
+                      </td>
+                      <td>
+                        <span class="tag ${fm.outcome === 'win' ? 'tag-good' : fm.outcome === 'loss' ? 'tag-bad' : 'tag-neutral'}">${esc((fm.outcome || '—').toUpperCase())}</span>
+                      </td>
+                      <td>
+                        <div style="display:flex;flex-direction:column;gap:4px">
+                          ${fm.flaggedPlayers.map((fp) => `
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                              <strong>${esc(fp.username)}</strong>
+                              <span class="tag ${fp.relation === 'teammate' ? 'tag-warn' : 'tag-atk'}" style="font-size:9.5px;padding:1px 5px">${esc(fp.relation.toUpperCase())}</span>
+                              ${fp.isCheatingBanned
+                                ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 5px">UBISOFT BAN</span>'
+                                : '<span class="tag tag-warn" style="font-size:9.5px;padding:1px 5px">FLAGGED</span>'}
+                              ${fp.externalBans?.[0]?.source ? `<a href="${esc(fp.externalBans[0].source)}" target="_blank" rel="noopener" style="font-size:11px">Report ↗</a>` : ''}
+                            </div>
+                          `).join('')}
+                        </div>
+                      </td>
+                      <td>${impBadge}</td>
+                      <td>
+                        ${fm.matchId
+                          ? `<button class="btn btn-sm" data-open-cc-match="${esc(fm.matchId)}" style="padding:2px 8px;font-size:11px">Scoreboard</button>`
+                          : fm.matchKey
+                            ? `<button class="btn btn-sm" data-inspect-match="${esc(fm.matchKey)}" style="padding:2px 8px;font-size:11px">Inspect</button>`
+                            : ''}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `
+          <div class="empty-state" style="padding:18px;background:var(--bg-base);border-radius:var(--radius-sm);border:1px solid var(--border-subtle)">
+            ${scannedPlayers > 0
+              ? `No banned or flagged cheaters found across ${scannedPlayers} scanned lobby players.`
+              : `Click <strong>Scan Lobbies for Bans</strong> to inspect your recent matches &amp; replays for banned or flagged cheaters (uses your stats.cc <code>bans</code> &amp; <code>profiles</code> API scopes).`}
+          </div>
+        `}
+      </div>
+    </div>
+
+    <!-- Squad Chemistry & Duo/Stack Splits (#5) -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Squad Chemistry — Solo vs. Duo vs. Stack</h2>
+          <div class="panel-sub">Analyzed across ${squadInfo.totalAnalyzedMatches} matches (${esc(profileObj.name)} · combines replays &amp; cached stats.cc scoreboards)</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px">
+          ${renderSplitCard(splits.solo, '#38bdf8')}
+          ${renderSplitCard(splits.duo, '#f59e0b')}
+          ${renderSplitCard(splits.stack, '#a855f7')}
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px">Frequent Teammates</div>
+            <div class="table-wrap" style="max-height:310px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Teammate</th>
+                    <th class="num">M</th>
+                    <th class="num">W–L</th>
+                    <th class="num">Win%</th>
+                    <th class="num">Your KD</th>
+                    <th class="num">Mate KD</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${frequentTeammates.map((tm) => `
+                    <tr>
+                      <td>
+                        <strong>${esc(tm.username)}</strong>
+                        ${tm.samePartyMatches > 0 ? `<span class="tag tag-def" style="font-size:9.5px;padding:1px 4px;margin-left:4px" title="In same party / recurring squadmate">SQUAD</span>` : ''}
+                      </td>
+                      <td class="num">${tm.matches}</td>
+                      <td class="num">${tm.wins}–${tm.losses}</td>
+                      <td class="num" style="color:${tm.winPct >= 55 ? 'var(--good)' : tm.winPct <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${tm.winPct.toFixed(0)}%</td>
+                      <td class="num">${tm.myKdWith.toFixed(2)}</td>
+                      <td class="num" style="color:var(--text-secondary)">${tm.peerKd.toFixed(2)}</td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="6" class="empty-state">Import replays or open stats.cc match scoreboards to track teammates.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px">Recurring Opponents (Nemesis Tracker)</div>
+            <div class="table-wrap" style="max-height:310px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Opponent</th>
+                    <th class="num">M</th>
+                    <th class="num">Your W–L</th>
+                    <th class="num">Win%</th>
+                    <th class="num">Your KD</th>
+                    <th class="num">Opp KD</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${recurringOpponents.map((op) => `
+                    <tr>
+                      <td>
+                        <strong>${esc(op.username)}</strong>
+                        ${op.winPct <= 35 && op.matches >= 2 ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px;margin-left:4px">NEMESIS</span>' : ''}
+                      </td>
+                      <td class="num">${op.matches}</td>
+                      <td class="num">${op.wins}–${op.losses}</td>
+                      <td class="num" style="color:${op.winPct >= 55 ? 'var(--good)' : op.winPct <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${op.winPct.toFixed(0)}%</td>
+                      <td class="num">${op.myKdWith.toFixed(2)}</td>
+                      <td class="num" style="color:var(--text-secondary)">${op.peerKd.toFixed(2)}</td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="6" class="empty-state">No repeat opponents encountered in 2+ matches yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -892,7 +1312,7 @@ function renderCombatDnaTab(p) {
             <tbody>
               ${p.operators.slice(0, 14).map((o) => `
                 <tr>
-                  <td><strong>${esc(o.operator)}</strong></td>
+                  <td><div class="op-cell">${renderOperatorIcon(o.operator, 20)}<strong>${esc(o.operator)}</strong></div></td>
                   <td><span class="tag ${o.side === 'attack' ? 'tag-atk' : 'tag-def'}">${esc(o.side)}</span></td>
                   <td class="num">${o.picks}</td>
                   <td class="num" style="color:${o.winPct >= 55 ? 'var(--good)' : o.winPct <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${o.winPct.toFixed(0)}%</td>

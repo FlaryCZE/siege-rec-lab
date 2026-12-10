@@ -13,9 +13,16 @@ import { createRequire } from 'node:module';
 import { parseCSV, normalizeRound, organizeDataset, mergeDatasets, removeMatchFromDataset, parseReplayDateTime } from '../js/parser.js';
 import { createDemoDataset } from '../js/sample-data.js';
 import { computeAnalytics } from '../js/analytics.js';
-import { computePlayerProfile, resolveProfileLabelsInDataset } from '../js/profiles.js';
+import {
+  computePlayerProfile,
+  resolveProfileLabelsInDataset,
+  computeRankedSessions,
+  computeSquadChemistry,
+  evaluateCheaterRadar,
+} from '../js/profiles.js';
 import { rpToRank, rankLabelToIconUrl } from '../js/storage.js';
-import { MAP_BLUEPRINTS, getMapBlueprintSpec, getMapFloorBands, pickBlueprintFloor } from '../js/map-blueprints.js';
+import { MAP_BLUEPRINTS, getMapBlueprintSpec, getMapFloorBands, pickBlueprintFloor, detectBombSite } from '../js/map-blueprints.js';
+import { OPERATOR_SLUGS, normalizeOperatorSlug, operatorIconUrl } from '../js/operators.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -60,7 +67,8 @@ assert.equal(remixS3.matchHistory[0].playedAs, 'TotallyNotRemix');
 
 const remixLabels = resolveProfileLabelsInDataset(demo, remixObj);
 assert.equal(remixLabels.size, 2, 'Expected 2 canonical labels (main + alt) resolved for multi-alias heatmap filtering');
-assert.equal(rpToRank(4520).label, 'Champion');
+assert.equal(rpToRank(4520).label, 'Champion V');
+assert.equal(rpToRank(4920).label, 'Champion I');
 assert.equal(rpToRank(3518).label, 'Emerald V');
 assert.equal(rpToRank(1050).label, 'Copper V');
 console.log(`✓ Multi-alias Profiles, Season separation & Ranked 2.0 RP verified: UncleRemix+TotallyNotRemix (${remixAll.matchesCount}M, ${remixAll.seasons.length} seasons, +${remixAll.totalNetRp} RP, ${remixAll.latestRank.label})`);
@@ -229,19 +237,37 @@ console.log('✓ CSV parser verified');
   console.log('✓ Siege DBNO kill attribution, bleedout credit, TK exclusion & self-death accuracy verified');
 }
 
-// 4d. Verify all 37 Siege Ranked 2.0 SVG badges & all 17 Ranked map WebP floor blueprints exist on disk
+// 4d. Verify all 42 Siege Ranked 3.0 (v7) WebP badges, 79 operator SVGs & all 17 Ranked map WebP blueprints exist on disk
 {
-  const rankLabels = ['Unranked', 'No Rank', 'Champion', 'Legend'];
-  for (const tier of ['Copper', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Emerald', 'Diamond']) {
+  const rankLabels = ['Unranked', 'No Rank', 'Legend'];
+  for (const tier of ['Copper', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Emerald', 'Diamond', 'Champion']) {
     for (const div of ['V', 'IV', 'III', 'II', 'I']) rankLabels.push(`${tier} ${div}`);
   }
   for (const lbl of rankLabels) {
     const rel = rankLabelToIconUrl(lbl).replace(/^\.\//, '');
-    assert.ok(fs.existsSync(path.join(appRoot, rel)), `Missing rank SVG for ${lbl}: ${rel}`);
+    assert.ok(fs.existsSync(path.join(appRoot, rel)), `Missing Ranked 3.0 WebP for ${lbl}: ${rel}`);
   }
-  assert.equal(rankLabelToIconUrl('Platinum II'), './assets/ranks/platinum-2.svg');
-  assert.equal(rankLabelToIconUrl('v7-emerald-iii'), './assets/ranks/emerald-3.svg');
-  assert.equal(rankLabelToIconUrl('Diamond V'), './assets/ranks/diamond-5.svg');
+  assert.equal(rankLabelToIconUrl('Platinum II'), './assets/ranks/platinum-2.webp');
+  assert.equal(rankLabelToIconUrl('v7-emerald-iii'), './assets/ranks/emerald-3.webp');
+  assert.equal(rankLabelToIconUrl('Diamond\u00a0III'), './assets/ranks/diamond-3.webp');
+  assert.equal(rankLabelToIconUrl('Champion V'), './assets/ranks/champion-5.webp');
+  assert.equal(rankLabelToIconUrl('Champion'), './assets/ranks/champion-1.webp');
+  assert.equal(rankLabelToIconUrl('Legend Division'), './assets/ranks/legend.webp');
+
+  assert.equal(OPERATOR_SLUGS.size, 79, 'Expected all 79 Y11S4 operator slugs');
+  for (const slug of OPERATOR_SLUGS) {
+    const rel = operatorIconUrl(slug).replace(/^\.\//, '');
+    assert.ok(fs.existsSync(path.join(appRoot, rel)), `Missing operator SVG for ${slug}: ${rel}`);
+  }
+  assert.equal(normalizeOperatorSlug('Jäger'), 'jager');
+  assert.equal(normalizeOperatorSlug('NØKK'), 'nokk');
+  assert.equal(normalizeOperatorSlug('CAPITÃO'), 'capitao');
+  assert.equal(normalizeOperatorSlug('Tubarão'), 'tubarao');
+  assert.equal(normalizeOperatorSlug('Skopós'), 'skopos');
+  assert.equal(normalizeOperatorSlug('Solid Snake'), 'solid-snake');
+  assert.equal(normalizeOperatorSlug('Noor'), 'noor');
+  assert.equal(normalizeOperatorSlug('Denari'), 'denari');
+  assert.equal(normalizeOperatorSlug('Rauora'), 'rauora');
 
   const mapSlugs = Object.keys(MAP_BLUEPRINTS);
   assert.equal(mapSlugs.length, 17, 'Expected all 17 Ranked maps in MAP_BLUEPRINTS');
@@ -262,7 +288,58 @@ console.log('✓ CSV parser verified');
   assert.equal(pickBlueprintFloor(lairSpec, lairBands, 'all', [35.0, 35.1, 31.0]).id, '2f');
   assert.equal(getMapBlueprintSpec('NighthavenLabsY10').slug, 'nighthavenlabs');
   assert.equal(getMapBlueprintSpec('Kafe Dostoyevsky').slug, 'kafe');
-  console.log(`✓ Rank SVG icons (${rankLabels.length} labels -> 37 SVGs) & 2D Map Blueprints (${mapSlugs.length} maps, ${webpCount} WebP floors) verified`);
+
+  // Bomb site auto-detection on Oregon 2F & Basement
+  const mockOregon2F = {
+    info: { map: 'Oregon' },
+    players: [{ player: 'P1', side: 'defense' }],
+    events: [],
+    positions: Array.from({ length: 10 }, (_, i) => ({ player: 'P1', t: i, x: -8.4, y: -35.8, z: 3.9 })),
+  };
+  const mockOregonB = {
+    info: { map: 'Oregon' },
+    players: [{ player: 'P1', side: 'defense' }],
+    events: [],
+    positions: Array.from({ length: 10 }, (_, i) => ({ player: 'P1', t: i, x: -3.1, y: -29.2, z: -2.6 })),
+  };
+  assert.equal(detectBombSite(mockOregon2F)?.name, 'Kids / Dorms');
+  assert.equal(detectBombSite(mockOregonB)?.name, 'Laundry / Supply');
+  assert.ok(Array.isArray(stats.bombSites), 'Expected bombSites array on computeAnalytics');
+
+  // Ranked Sessions & Streak tracker
+  const baseT = Date.parse('2026-12-10T18:00:00Z');
+  const mockGames = [
+    { id: 'g1', queue: 'solo', outcome: 'win', rpDelta: 30, rpAfter: 3230, kills: 7, deaths: 4, startedAt: new Date(baseT).toISOString() },
+    { id: 'g2', queue: 'solo', outcome: 'win', rpDelta: 28, rpAfter: 3258, kills: 9, deaths: 3, startedAt: new Date(baseT + 45 * 60_000).toISOString() },
+    { id: 'g3', queue: 'flex', outcome: 'loss', rpDelta: -22, rpAfter: 3236, kills: 4, deaths: 6, startedAt: new Date(baseT + 5 * 3600_000).toISOString() },
+    { id: 'g4', queue: 'flex', outcome: 'win', rpDelta: 25, rpAfter: 3261, kills: 8, deaths: 5, startedAt: new Date(baseT + 5.6 * 3600_000).toISOString() },
+  ];
+  const sess = computeRankedSessions(mockGames);
+  assert.equal(sess.sessions.length, 2, 'Expected 2 sessions split by >3h gap');
+  assert.equal(sess.streak.type, 'W');
+  assert.equal(sess.streak.count, 1);
+  assert.equal(sess.bestWinStreak, 2);
+  assert.equal(sess.sessions[1].netRp, 58);
+
+  // Squad Chemistry & Cheater Radar
+  const mockCcDetails = {
+    'cc-m1': {
+      id: 'cc-m1', map: 'Oregon', queue: 'flex', startedAt: new Date(baseT).toISOString(),
+      players: [
+        { profileId: '11111111-1111-1111-1111-111111111111', username: 'Flary.RJCT', team: 0, outcome: 'loss', kills: 8, deaths: 5, partyIndex: 1, rpDelta: -24 },
+        { profileId: '22222222-2222-2222-2222-222222222222', username: 'UncleRemix', team: 0, outcome: 'loss', kills: 6, deaths: 6, partyIndex: 1 },
+        { profileId: '33333333-3333-3333-3333-333333333333', username: 'SuspectEnemy', team: 1, outcome: 'win', kills: 15, deaths: 2, isCheatingBanned: true },
+      ],
+    },
+  };
+  const chem = computeSquadChemistry({ matches: [] }, { name: 'Flary.RJCT', aliases: [] }, mockCcDetails, mockGames);
+  assert.equal(chem.splits.duo.matches, 1, 'Expected 2-player partyIndex counted as Duo');
+  assert.equal(chem.frequentTeammates[0].username, 'UncleRemix');
+  const radar = evaluateCheaterRadar({ matches: [] }, { name: 'Flary.RJCT', aliases: [] }, mockGames, mockCcDetails, {});
+  assert.equal(radar.totalBannedPlayers, 1);
+  assert.equal(radar.refundExpectedMatches, 1);
+  assert.equal(radar.estimatedRpRefund, 24);
+  console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry & Cheater Radar verified`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

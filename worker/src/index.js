@@ -159,6 +159,7 @@ async function getStatsCcConfig(env) {
     roundEndReasons: {},
     endGameReasons: {},
     datacenters: {},
+    banReasons: {},
   };
   for (const src of [cfg?.seasons, cfg?.upcoming_seasons]) {
     for (const [slug, s] of Object.entries(src || {})) {
@@ -197,6 +198,9 @@ async function getStatsCcConfig(env) {
   }
   for (const [slug, dc] of Object.entries(cfg?.datacenters || {})) {
     if (dc?.display) compact.datacenters[slug] = dc.display;
+  }
+  for (const [slug, br] of Object.entries(cfg?.ban_reasons || {})) {
+    if (br?.display) compact.banReasons[slug] = br.display;
   }
   if (kv) {
     await kv.put('statscc:config:v5', JSON.stringify(compact), { expirationTtl: 3600 });
@@ -1053,7 +1057,277 @@ async function fetchLiveRanks(env, names, platform = 'uplay', opts = {}) {
   return { ranks: await fetchLiveRanksUbisoft(env, cleanNames, platform), warning: null };
 }
 
-// ---- Cloud Match Storage in Cloudflare KV ----
+// ---- Cloud Match Storage in Cloudflare KV (Transparent Gzip ~10x Capacity) ----
+const KV_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB Cloudflare KV free tier
+
+async function gzipString(str) {
+  const rawBytes = new TextEncoder().encode(str);
+  if (typeof CompressionStream === 'undefined') {
+    return { bytes: rawBytes, rawBytes: rawBytes.byteLength, gzBytes: rawBytes.byteLength, compressed: false };
+  }
+  const cs = new CompressionStream('gzip');
+  const writer = cs.writable.getWriter();
+  const writePromise = writer.write(rawBytes).then(() => writer.close());
+  const gzBuf = await new Response(cs.readable).arrayBuffer();
+  await writePromise;
+  const gz = new Uint8Array(gzBuf);
+  return { bytes: gz, rawBytes: rawBytes.byteLength, gzBytes: gz.byteLength, compressed: true };
+}
+
+function isGzipHeader(u8) {
+  return u8 && u8.byteLength >= 2 && u8[0] === 0x1f && u8[1] === 0x8b;
+}
+
+async function gunzipToString(bufOrStr) {
+  if (typeof bufOrStr === 'string') return bufOrStr;
+  const u8 = bufOrStr instanceof Uint8Array
+    ? bufOrStr
+    : ArrayBuffer.isView(bufOrStr)
+      ? new Uint8Array(bufOrStr.buffer, bufOrStr.byteOffset, bufOrStr.byteLength)
+      : new Uint8Array(bufOrStr);
+  if (isGzipHeader(u8) && typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('gzip');
+    const writer = ds.writable.getWriter();
+    const writePromise = writer.write(u8).then(() => writer.close());
+    const outBuf = await new Response(ds.readable).arrayBuffer();
+    await writePromise;
+    return new TextDecoder('utf-8').decode(outBuf);
+  }
+  return new TextDecoder('utf-8').decode(u8);
+}
+
+async function readKvMatchText(kv, kvKey) {
+  if (!kv) return null;
+  const raw = await kv.get(kvKey, 'arrayBuffer');
+  if (raw === null || raw === undefined) return null;
+  return gunzipToString(raw);
+}
+
+async function putKvMatchCompressed(kv, kvKey, payloadObj) {
+  const jsonStr = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj);
+  const { bytes, rawBytes, gzBytes, compressed } = await gzipString(jsonStr);
+  await kv.put(kvKey, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), {
+    metadata: { encoding: compressed ? 'gzip' : 'utf8', rawBytes, gzBytes },
+  });
+  return { rawBytes, gzBytes, compressed };
+}
+
+function computeStorageStats(index) {
+  const list = Array.isArray(index) ? index : [];
+  let compressedMatches = 0;
+  let uncompressedMatches = 0;
+  let totalRawBytes = 0;
+  let totalStoredBytes = 0;
+  let knownGzBytes = 0;
+  let knownGzCount = 0;
+  for (const item of list) {
+    const isGz = Boolean(item?.compressed);
+    if (isGz) compressedMatches++;
+    else uncompressedMatches++;
+    const raw = Number(item?.rawBytes || 0);
+    const stored = Number(item?.gzBytes || item?.rawBytes || 0);
+    totalRawBytes += raw;
+    totalStoredBytes += stored;
+    if (isGz && stored > 0) {
+      knownGzBytes += stored;
+      knownGzCount++;
+    }
+  }
+  const avgGzBytes = knownGzCount > 0 ? Math.round(knownGzBytes / knownGzCount) : 220_000;
+  const estimatedCapacityMatches = Math.max(100, Math.floor(KV_FREE_LIMIT_BYTES / Math.max(20_000, avgGzBytes)));
+  const compressionRatio = totalStoredBytes > 0 && totalRawBytes > 0
+    ? Number((totalRawBytes / totalStoredBytes).toFixed(2))
+    : null;
+  return {
+    totalMatches: list.length,
+    compressedMatches,
+    uncompressedMatches,
+    totalRawBytes,
+    totalStoredBytes,
+    avgGzBytes,
+    compressionRatio,
+    limitBytes: KV_FREE_LIMIT_BYTES,
+    estimatedCapacityMatches,
+  };
+}
+
+// ---- Cheater / Rollback Radar via stats.cc v2/profiles/batch + v2/bans/timeline ----
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function compactBanRecord(prof, config, nowIso) {
+  const rawBans = Array.isArray(prof?.bans) ? prof.bans : [];
+  const rawExt = Array.isArray(prof?.external_bans) ? prof.external_bans : [];
+  const bans = rawBans.map((b) => ({
+    reason: config?.banReasons?.[b.reason] || prettifySlug(b.reason || 'cheating'),
+    reasonSlug: b.reason || '',
+    createdAt: b.created_at || null,
+    expiredAt: b.expired_at || null,
+    active: !b.expired_at,
+  }));
+  const externalBans = rawExt.map((b) => ({
+    provider: b.provider || 'external',
+    reason: prettifySlug(b.reason || 'cheating'),
+    createdAt: b.created_at || null,
+    source: b.source || null,
+  }));
+  const activeUbisoftCheating = Boolean(prof?.is_cheating_banned) || bans.some((b) => b.active && /cheat|battleye/i.test(`${b.reasonSlug} ${b.reason}`));
+  const flaggedExternal = Boolean(prof?.is_cheating_flagged) || externalBans.length > 0;
+  return {
+    profileId: prof?.id || prof?.user_id || '',
+    username: prof?.username || '',
+    platform: prof?.platform || '',
+    level: Number(prof?.level ?? 0),
+    isCheatingBanned: activeUbisoftCheating,
+    isCheatingFlagged: flaggedExternal,
+    bans,
+    externalBans,
+    checkedAt: nowIso,
+  };
+}
+
+async function fetchStatsCcBanTimeline(env) {
+  const kv = env.SIEGE_KV;
+  const cacheKey = 'statscc:bans:timeline:day:v1';
+  if (kv) {
+    const cached = await kv.get(cacheKey, 'json');
+    if (cached && cached.fetchedAt) return cached;
+  }
+  if (!env.STATSCC_API_KEY) return null;
+  try {
+    const raw = await statsCcFetch(env, '/v2/bans/timeline?interval=day', { allowRetry: false });
+    const points = Array.isArray(raw?.points) ? raw.points : Array.isArray(raw) ? raw : [];
+    const sorted = [...points].sort((a, b) => Date.parse(b.timestamp || b.date || 0) - Date.parse(a.timestamp || a.date || 0));
+    const sumCounts = (slice) => {
+      let total = 0;
+      let cheating = 0;
+      for (const pt of slice) {
+        const counts = pt?.counts || pt?.reasons || {};
+        for (const [k, v] of Object.entries(counts)) {
+          const n = Number(v || 0);
+          total += n;
+          if (/cheat|battleye/i.test(k)) cheating += n;
+        }
+        if (typeof pt?.total === 'number' && !Object.keys(counts).length) total += pt.total;
+      }
+      return { total, cheating };
+    };
+    const last1d = sumCounts(sorted.slice(0, 1));
+    const last7d = sumCounts(sorted.slice(0, 7));
+    const last30d = sumCounts(sorted.slice(0, 30));
+    const summary = {
+      fetchedAt: new Date().toISOString(),
+      latestBucket: sorted[0]?.timestamp || sorted[0]?.date || null,
+      last1d,
+      last7d,
+      last30d,
+    };
+    if (kv) await kv.put(cacheKey, JSON.stringify(summary), { expirationTtl: 3600 });
+    return summary;
+  } catch {
+    return null;
+  }
+}
+
+async function checkStatsCcBans(env, profileIds, { force = false, includeTimeline = false } = {}) {
+  if (!env.STATSCC_API_KEY) {
+    const err = new Error('STATSCC_API_KEY is not configured on this Worker.');
+    err.status = 501;
+    err.code = 'missing_api_key';
+    throw err;
+  }
+  const kv = env.SIEGE_KV;
+  const cleanIds = Array.from(new Set(
+    (Array.isArray(profileIds) ? profileIds : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter((id) => UUID_RE.test(id))
+  )).slice(0, 50);
+
+  const nowIso = new Date().toISOString();
+  const results = {};
+  const toFetch = [];
+  let cachedCount = 0;
+
+  if (kv && !force) {
+    await Promise.all(cleanIds.map(async (pid) => {
+      const cached = await kv.get(`statscc:ban:v1:${pid}`, 'json');
+      if (cached && cached.profileId) {
+        results[pid] = cached;
+        cachedCount++;
+      } else {
+        toFetch.push(pid);
+      }
+    }));
+  } else {
+    toFetch.push(...cleanIds);
+  }
+
+  const config = toFetch.length ? await getStatsCcConfig(env).catch(() => ({})) : {};
+  let rateLimited = false;
+  let fetchedCount = 0;
+
+  for (let i = 0; i < toFetch.length && !rateLimited; i += 10) {
+    const chunk = toFetch.slice(i, i + 10);
+    if (i > 0) await sleep(300);
+    try {
+      const batch = await statsCcFetch(env, '/v2/profiles/batch', {
+        method: 'POST',
+        body: { profile_ids: chunk },
+        allowRetry: true,
+      });
+      const seenInBatch = new Set();
+      if (Array.isArray(batch)) {
+        for (const prof of batch) {
+          const rec = compactBanRecord(prof, config, nowIso);
+          const pid = rec.profileId.toLowerCase();
+          if (!pid) continue;
+          seenInBatch.add(pid);
+          results[pid] = rec;
+          fetchedCount++;
+          if (kv) await kv.put(`statscc:ban:v1:${pid}`, JSON.stringify(rec), { expirationTtl: 60 * 60 * 6 });
+        }
+      }
+      // Cache clean empty records for hidden/unknown IDs so we don't re-query them every click
+      for (const pid of chunk) {
+        if (!seenInBatch.has(pid)) {
+          const clean = {
+            profileId: pid,
+            username: '',
+            platform: '',
+            level: 0,
+            isCheatingBanned: false,
+            isCheatingFlagged: false,
+            bans: [],
+            externalBans: [],
+            checkedAt: nowIso,
+          };
+          results[pid] = clean;
+          if (kv) await kv.put(`statscc:ban:v1:${pid}`, JSON.stringify(clean), { expirationTtl: 60 * 60 * 6 });
+        }
+      }
+    } catch (err) {
+      if (err?.status === 429) {
+        rateLimited = true;
+        break;
+      }
+      throw err;
+    }
+  }
+
+  const timeline = includeTimeline ? await fetchStatsCcBanTimeline(env) : null;
+  const values = Object.values(results);
+  return {
+    checked: values.length,
+    cachedCount,
+    fetchedCount,
+    bannedCount: values.filter((r) => r.isCheatingBanned).length,
+    flaggedCount: values.filter((r) => !r.isCheatingBanned && r.isCheatingFlagged).length,
+    rateLimited,
+    results,
+    timeline,
+    checkedAt: nowIso,
+  };
+}
+
 async function getMatchIndex(kv) {
   if (!kv) return [];
   const list = await kv.get('matches:index', 'json');
@@ -1075,10 +1349,11 @@ export default {
     const kv = env.SIEGE_KV;
 
     try {
-      // Health check
+      // Health check (includes Gzip KV storage capacity stats)
       if (req.method === 'GET' && (path === '/' || path === '/api/health')) {
         const index = await getMatchIndex(kv);
         const provider = getRankProvider(env);
+        const storage = computeStorageStats(index);
         return jsonResp({
           ok: true,
           service: 'siege-rec-lab-api',
@@ -1087,8 +1362,11 @@ export default {
           hasRankApi: Boolean(provider),
           hasUbisoftAuth: Boolean(provider),
           hasMatchScoreboard: Boolean(env.STATSCC_API_KEY),
+          hasBanRadar: Boolean(env.STATSCC_API_KEY),
+          gzipEnabled: typeof CompressionStream !== 'undefined',
           writeProtected: Boolean(env.SYNC_SECRET),
           matchCount: index.length,
+          storage,
         }, 200, env, req);
       }
 
@@ -1103,6 +1381,7 @@ export default {
         return jsonResp({
           ok: true,
           matchesIndex: index,
+          storage: computeStorageStats(index),
           trackedProfiles: meta?.trackedProfiles || null,
           rpStore: meta?.rpStore || null,
           liveRanks: cachedRanks || {},
@@ -1122,19 +1401,23 @@ export default {
             note: 'Fetch individual matches via GET /api/matches/:key',
           }, 200, env, req);
         }
-        const payloads = await Promise.all(index.map((item) => kv.get(`match:${item.key}`, 'json')));
+        const texts = await Promise.all(index.map((item) => readKvMatchText(kv, `match:${item.key}`)));
         const rounds = [];
-        for (const p of payloads) {
-          if (p && Array.isArray(p.rounds)) rounds.push(...p.rounds);
+        for (const txt of texts) {
+          if (!txt) continue;
+          try {
+            const p = JSON.parse(txt);
+            if (p && Array.isArray(p.rounds)) rounds.push(...p.rounds);
+          } catch {}
         }
         return jsonResp({ ok: true, matchCount: index.length, rounds }, 200, env, req);
       }
 
-      // GET /api/matches/:key — returns one match zero-copy from KV (no JSON parse/stringify RAM spike)
+      // GET /api/matches/:key — reads legacy UTF-8 or gzip-compressed match seamlessly
       if (req.method === 'GET' && path.startsWith('/api/matches/')) {
         if (!kv) return jsonResp({ ok: false, error: 'SIEGE_KV binding missing' }, 500, env, req);
         const key = decodeURIComponent(path.slice('/api/matches/'.length));
-        const raw = await kv.get(`match:${key}`, 'text');
+        const raw = await readKvMatchText(kv, `match:${key}`);
         if (!raw) return jsonResp({ ok: false, error: 'Match not found' }, 404, env, req);
         const bodyStr = raw.startsWith('{') && !raw.startsWith('{"ok":') ? `{"ok":true,${raw.slice(1)}` : raw;
         return new Response(bodyStr, {
@@ -1146,7 +1429,7 @@ export default {
         });
       }
 
-      // PUT /api/matches/:key — save/upsert one match (rounds array + summary)
+      // PUT /api/matches/:key — save/upsert one match (gzip-compressed in KV for ~10x capacity)
       if (req.method === 'PUT' && path.startsWith('/api/matches/')) {
         if (!kv) return jsonResp({ ok: false, error: 'SIEGE_KV binding missing' }, 500, env, req);
         if (!requireWriteAuth(req, env)) return jsonResp({ ok: false, error: 'Invalid Sync Secret' }, 401, env, req);
@@ -1155,7 +1438,11 @@ export default {
         if (!body || !Array.isArray(body.rounds) || body.rounds.length === 0) {
           return jsonResp({ ok: false, error: 'Expected { rounds: [...] }' }, 400, env, req);
         }
-        await kv.put(`match:${key}`, JSON.stringify({ key, summary: body.summary || {}, rounds: body.rounds }));
+        const { rawBytes, gzBytes, compressed } = await putKvMatchCompressed(kv, `match:${key}`, {
+          key,
+          summary: body.summary || {},
+          rounds: body.rounds,
+        });
         const index = await getMatchIndex(kv);
         const entry = {
           key,
@@ -1163,12 +1450,57 @@ export default {
           season: body.summary?.season || body.rounds[0]?.info?.season || '',
           timestamp: body.summary?.timestamp || 0,
           roundCount: body.rounds.length,
+          rawBytes,
+          gzBytes,
+          compressed,
           savedAt: new Date().toISOString(),
         };
         const nextIndex = [entry, ...index.filter((x) => x.key !== key)]
           .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         await saveMatchIndex(kv, nextIndex);
-        return jsonResp({ ok: true, key, matchCount: nextIndex.length }, 200, env, req);
+        return jsonResp({
+          ok: true,
+          key,
+          matchCount: nextIndex.length,
+          rawBytes,
+          gzBytes,
+          compressed,
+          compressionRatio: gzBytes > 0 ? Number((rawBytes / gzBytes).toFixed(2)) : 1,
+        }, 200, env, req);
+      }
+
+      // POST /api/admin/compress — in-place gzip migration for legacy uncompressed matches in KV
+      if (req.method === 'POST' && path === '/api/admin/compress') {
+        if (!kv) return jsonResp({ ok: false, error: 'SIEGE_KV binding missing' }, 500, env, req);
+        if (!requireWriteAuth(req, env)) return jsonResp({ ok: false, error: 'Invalid Sync Secret' }, 401, env, req);
+        const force = url.searchParams.get('force') === '1';
+        const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit') || 12)));
+        const index = await getMatchIndex(kv);
+        const targets = index.filter((item) => force || !item.compressed || !item.gzBytes);
+        const batch = targets.slice(0, limit);
+        let compressedNow = 0;
+        let savedBytes = 0;
+        const updatedMap = new Map();
+
+        for (const item of batch) {
+          const text = await readKvMatchText(kv, `match:${item.key}`);
+          if (!text) continue;
+          const { rawBytes, gzBytes, compressed } = await putKvMatchCompressed(kv, `match:${item.key}`, text);
+          updatedMap.set(item.key, { ...item, rawBytes, gzBytes, compressed });
+          compressedNow++;
+          savedBytes += Math.max(0, rawBytes - gzBytes);
+        }
+
+        const nextIndex = index.map((item) => updatedMap.get(item.key) || item);
+        if (compressedNow > 0) await saveMatchIndex(kv, nextIndex);
+        const storage = computeStorageStats(nextIndex);
+        return jsonResp({
+          ok: true,
+          compressedNow,
+          remainingUncompressed: Math.max(0, targets.length - batch.length),
+          savedBytes,
+          storage,
+        }, 200, env, req);
       }
 
       // DELETE /api/matches/:key — remove one match
@@ -1224,6 +1556,38 @@ export default {
           await kv.put('ubi:ranks:latest', JSON.stringify(prev));
         }
         return jsonResp({ ok: true, provider: getRankProvider(env), ranks, warning }, 200, env, req);
+      }
+
+      // POST /api/statscc/bans/check — Cheater / Rollback Radar batch ban status check
+      if (req.method === 'POST' && path === '/api/statscc/bans/check') {
+        try {
+          const body = await req.json();
+          const data = await checkStatsCcBans(env, body?.profileIds || [], {
+            force: Boolean(body?.force),
+            includeTimeline: Boolean(body?.includeTimeline),
+          });
+          return jsonResp({ ok: true, ...data }, 200, env, req);
+        } catch (err) {
+          if (err?.code === 'missing_api_key') {
+            return jsonResp({ ok: false, code: 'missing_api_key', error: err.message }, 501, env, req);
+          }
+          if (err?.status === 403) {
+            return jsonResp({ ok: false, code: 'missing_scope', error: 'stats.cc API key lacks profiles/bans scope (403).' }, 403, env, req);
+          }
+          if (err?.status === 429) {
+            return jsonResp({ ok: false, code: 'rate_limited', error: 'stats.cc rate limit reached — wait a few seconds and retry.' }, 429, env, req);
+          }
+          return jsonResp({ ok: false, code: 'upstream_error', error: err?.message || String(err) }, err?.status || 502, env, req);
+        }
+      }
+
+      // GET /api/statscc/bans/timeline — Global Ubisoft Siege ban wave summary (uses bans scope)
+      if (req.method === 'GET' && path === '/api/statscc/bans/timeline') {
+        if (!env.STATSCC_API_KEY) {
+          return jsonResp({ ok: false, code: 'missing_api_key', error: 'STATSCC_API_KEY is not configured.' }, 501, env, req);
+        }
+        const timeline = await fetchStatsCcBanTimeline(env);
+        return jsonResp({ ok: true, timeline }, 200, env, req);
       }
 
       // GET /api/statscc/matches/:matchId — full 10-player match scoreboard from stats.cc (KV-cached 30d)

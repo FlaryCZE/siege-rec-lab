@@ -4,3 +4,5 @@ node_modules/
 identity.json
 .wrangler/
 .dev.vars
+.auto-sync.env
+.auto-sync-state.json

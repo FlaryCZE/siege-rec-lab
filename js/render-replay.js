@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=12';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=13';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -13,15 +13,27 @@ import {
   pickBlueprintFloor,
   getBlueprintImage,
   drawCalibratedBlueprint,
-} from './map-blueprints.js?v=12';
+  detectBombSite,
+} from './map-blueprints.js?v=13';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=13';
 
 let animHandle = null;
+let activeKeyHandler = null;
+let activeRecorder = null;
 
 export function stopReplayLoop() {
   if (animHandle) {
     cancelAnimationFrame(animHandle);
     animHandle = null;
   }
+  if (activeKeyHandler) {
+    window.removeEventListener('keydown', activeKeyHandler);
+    activeKeyHandler = null;
+  }
+  if (activeRecorder && activeRecorder.state !== 'inactive') {
+    try { activeRecorder.stop(); } catch {}
+  }
+  activeRecorder = null;
 }
 
 function esc(s) {
@@ -55,6 +67,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
   const mapRounds = playableRounds.filter((r) => r.info.map === round.info.map);
   const baseCal = mapSpec ? computeAutoFitCalibration(mapSpec, mapRounds) : null;
   let alignOv = mapSpec ? loadMapAlignmentOverride(round.info.map) : { scaleMul: 1, dx: 0, dy: 0, rotStep: 0 };
+  const detectedSite = detectBombSite(round, mapRounds);
 
   // Precompute camera positions & break timestamps
   const camInfo = new Map();
@@ -100,6 +113,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
   const showMap = state.replay.showMap !== false;
   const mapOpacity = Number.isFinite(state.replay.mapOpacity) ? state.replay.mapOpacity : 0.78;
   const showAlign = Boolean(state.replay.showAlign);
+  const supportsRec = typeof MediaRecorder !== 'undefined';
 
   container.innerHTML = `
     <div class="grid-sidebar-right">
@@ -108,20 +122,26 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h2 class="panel-title">2D Tactical Replay</h2>
             <select id="rp-round-sel">
-              ${rounds.map((r) => `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(String(r.info.map || '').replace(/Y\d+$/i, ''))} R${r.roundNum}</option>`).join('')}
+              ${rounds.map((r) => {
+                const s = detectBombSite(r, playableRounds.filter((x) => x.info.map === r.info.map));
+                return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(String(r.info.map || '').replace(/Y\d+$/i, ''))} R${r.roundNum}${s ? ` · ${esc(s.short)}` : ''}</option>`;
+              }).join('')}
             </select>
           </div>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-trails" ${state.replay.showTrails ? 'checked' : ''} /> Trails</label>
-            <label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-cones" ${state.replay.showCones ? 'checked' : ''} /> FOV Cones</label>
+            <label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-cones" ${state.replay.showCones ? 'checked' : ''} /> FOV</label>
             ${mapSpec ? `<label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-show-map" ${showMap ? 'checked' : ''} /> Map</label>` : ''}
+            <button class="btn btn-sm btn-ghost" id="rp-export-png" style="padding:3px 8px;font-size:11px" title="Download PNG snapshot">PNG</button>
+            ${supportsRec ? `<button class="btn btn-sm btn-ghost" id="rp-export-clip" style="padding:3px 8px;font-size:11px" title="Record live replay as WebM video clip">Rec Clip</button>` : ''}
+            <button class="btn btn-sm btn-ghost" id="rp-keys-btn" style="padding:3px 7px;font-size:11px" title="Keyboard shortcuts (?)">?</button>
           </div>
         </div>
 
         <div class="replay-map-bar">
           <div class="segmented" id="rp-floor-pills" role="group" aria-label="Select map floor">
-            ${floorBands.map((f) => `
-              <button data-floor="${esc(f.id)}" class="${state.replay.floor === f.id ? 'active-def' : ''}" title="${esc(f.label)}">${esc(f.short || f.label)}</button>
+            ${floorBands.map((f, idx) => `
+              <button data-floor="${esc(f.id)}" class="${state.replay.floor === f.id ? 'active-def' : ''}" title="${esc(f.label)} (Key ${idx})">${esc(f.short || f.label)}</button>
             `).join('')}
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -133,10 +153,23 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
             ` : ''}
             <div class="segmented" role="group" aria-label="Zoom controls">
               <button id="rp-zoom-out" title="Zoom out">−</button>
-              <button id="rp-zoom-fit" title="Reset zoom and pan">Fit</button>
+              <button id="rp-zoom-fit" title="Reset zoom and pan (Key F)">Fit</button>
               <button id="rp-zoom-in" title="Zoom in">+</button>
             </div>
             ${mapSpec ? `<button class="btn btn-sm btn-ghost ${showAlign ? 'active' : ''}" id="rp-align-toggle" style="padding:3px 8px;font-size:11px" title="Fine-tune map alignment">Align</button>` : ''}
+          </div>
+        </div>
+
+        <div class="replay-keys-popover" id="rp-keys-popover" style="display:none">
+          <div class="replay-keys-grid mono">
+            <span><kbd>Space</kbd> Play / Pause</span>
+            <span><kbd>←</kbd> <kbd>→</kbd> Seek ±5s</span>
+            <span><kbd>,</kbd> <kbd>.</kbd> Step ±1s</span>
+            <span><kbd>0</kbd>–<kbd>5</kbd> Floor Layer</span>
+            <span><kbd>J</kbd> / <kbd>K</kbd> Prev / Next Round</span>
+            <span><kbd>Z</kbd> / <kbd>X</kbd> Speed − / +</span>
+            <span><kbd>F</kbd> Fit View</span>
+            <span><kbd>?</kbd> Toggle Help</span>
           </div>
         </div>
 
@@ -169,6 +202,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
             <div class="canvas-overlay-top">
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                 <div class="hud-chip mono" id="rp-clock-chip">ACTION · 00:00</div>
+                ${detectedSite ? `<div class="hud-chip mono" id="rp-site-chip" style="font-size:11px;color:#fcd34d;border-color:rgba(245,158,11,0.35)" title="Auto-detected bomb site (${esc(detectedSite.source)})">SITE · ${esc(detectedSite.label.toUpperCase())}</div>` : ''}
                 <div class="hud-chip" id="rp-defuser-chip" style="display:none"></div>
               </div>
               <div class="hud-chip mono" id="rp-map-chip" style="font-size:11px;color:var(--text-secondary)">
@@ -507,12 +541,14 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       const dispName = getDisplayName(p.player);
 
       const opKnown = p.operator && !/^unknown$/i.test(p.operator);
+      const opBadgeHtml = opKnown ? renderOperatorIcon(p.operator, 18, 'op-icon-roster') : '';
 
       rosterHtml.push(`
         <div class="roster-item ${isDead ? 'dead' : ''}">
           <div class="roster-top">
             <div style="display:flex;align-items:center;gap:6px;min-width:0">
               <span class="team-dot" style="background:${color}"></span>
+              ${opBadgeHtml}
               <strong style="overflow:hidden;text-overflow:ellipsis">${esc(dispName)}</strong>
               ${opKnown ? `<span style="color:var(--text-muted)">${esc(p.operator)}</span>` : ''}
             </div>
@@ -571,7 +607,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
         if (state.replay.showCones && pos.yaw !== null) {
           const rad = (-pos.yaw * Math.PI) / 180;
           const halfFov = post.ads ? 0.22 : 0.45;
-          const coneLen = post.ads ? 44 : 28;
+          const coneLen = post.ads ? 46 : 30;
           ctx.fillStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.28)' : 'rgba(47, 160, 234, 0.28)';
           ctx.beginPath();
           ctx.moveTo(sx, sy);
@@ -580,29 +616,48 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
           ctx.fill();
         }
 
-        // Player disc + HP ring
-        ctx.fillStyle = color;
-        ctx.strokeStyle = '#090c10';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.arc(sx, sy, 7.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        // Player disc with crisp Operator SVG icon inside team-colored ring
+        const opImg = opKnown ? getOperatorCanvasImage(p.operator, () => requestAnimationFrame(drawFrame)) : null;
+        if (opImg) {
+          ctx.fillStyle = '#0e131b';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 10.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sx, sy, 9.2, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(opImg, sx - 9, sy - 9, 18, 18);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = color;
+          ctx.strokeStyle = '#090c10';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 8.0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         // HP arc around player
+        const hpRadius = opImg ? 13.0 : 10.8;
         ctx.strokeStyle = hp.state === 'dbno' ? '#e6a817' : '#ffffff';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.1;
         ctx.beginPath();
-        ctx.arc(sx, sy, 10.4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hpVal / hpMax));
+        ctx.arc(sx, sy, hpRadius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hpVal / hpMax));
         ctx.stroke();
 
         // High-contrast label pill (readable over detailed blueprints)
-        const lbl = opKnown ? `${p.operator} · ${dispName}` : dispName;
+        const lbl = opKnown ? (opImg ? dispName : `${p.operator} · ${dispName}`) : dispName;
         ctx.font = '600 10.5px Inter, sans-serif';
         const tw = ctx.measureText(lbl).width;
-        const lx = sx + 13;
+        const lx = sx + (opImg ? 16 : 13);
         const ly = sy - 7;
-        ctx.fillStyle = 'rgba(10, 13, 18, 0.78)';
+        ctx.fillStyle = 'rgba(10, 13, 18, 0.8)';
         ctx.beginPath();
         ctx.roundRect(lx - 4, ly, tw + 8, 15, 4);
         ctx.fill();
@@ -650,6 +705,9 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
         state.replay.t = round.duration;
         state.replay.playing = false;
         playBtn.textContent = 'Play';
+        if (activeRecorder && activeRecorder.state === 'recording') {
+          try { activeRecorder.stop(); } catch {}
+        }
       }
       drawFrame();
     }
@@ -766,28 +824,32 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     drawFrame();
   });
 
-  playBtn.addEventListener('click', () => {
+  const togglePlay = () => {
     if (state.replay.t >= round.duration - 0.1) state.replay.t = actionStart;
     state.replay.playing = !state.replay.playing;
     playBtn.textContent = state.replay.playing ? 'Pause' : 'Play';
     if (state.replay.playing) {
       lastFrameTs = null;
       animHandle = requestAnimationFrame(tick);
-    } else {
-      stopReplayLoop();
+    } else if (animHandle) {
+      cancelAnimationFrame(animHandle);
+      animHandle = null;
     }
-  });
+  };
+  playBtn.addEventListener('click', togglePlay);
 
   container.querySelector('#rp-jump-action').addEventListener('click', () => {
     state.replay.t = actionStart;
     drawFrame();
   });
 
+  const SPEEDS = [0.5, 1, 2, 4];
+  const setSpeed = (sp) => {
+    state.replay.speed = sp;
+    container.querySelectorAll('#rp-speeds button').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === sp));
+  };
   container.querySelectorAll('#rp-speeds button').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.replay.speed = Number(btn.dataset.speed);
-      container.querySelectorAll('#rp-speeds button').forEach((b) => b.classList.toggle('active', b === btn));
-    });
+    btn.addEventListener('click', () => setSpeed(Number(btn.dataset.speed)));
   });
 
   scrub.addEventListener('input', (e) => {
@@ -801,6 +863,185 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       drawFrame();
     });
   });
+
+  // 1-Click PNG Snapshot with crisp HUD footer watermark
+  container.querySelector('#rp-export-png')?.addEventListener('click', () => {
+    drawFrame();
+    const out = document.createElement('canvas');
+    out.width = canvas.width;
+    out.height = canvas.height;
+    const octx = out.getContext('2d');
+    octx.drawImage(canvas, 0, 0);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    octx.save();
+    octx.scale(dpr, dpr);
+    const wCss = canvas.width / dpr;
+    const hCss = canvas.height / dpr;
+    const hudText = `${mapSpec ? mapSpec.name : round.info.map} · R${round.roundNum}${detectedSite ? ` · ${detectedSite.label}` : ''} · ${clockChip.textContent} · Siege Rec Lab`;
+    octx.font = '600 11px JetBrains Mono, monospace';
+    const tw = octx.measureText(hudText).width;
+    octx.fillStyle = 'rgba(10, 14, 20, 0.84)';
+    octx.beginPath();
+    octx.roundRect(12, hCss - 30, tw + 18, 22, 5);
+    octx.fill();
+    octx.fillStyle = '#e2e8f0';
+    octx.fillText(hudText, 21, hCss - 15);
+    octx.restore();
+
+    const cleanMap = String(mapSpec?.slug || round.info.map || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = `siege-rec-lab-${cleanMap}-R${round.roundNum}-${Math.round(state.replay.t)}s.png`;
+    a.click();
+  });
+
+  // 1-Click WebM Clip Export via canvas.captureStream + MediaRecorder
+  const clipBtn = container.querySelector('#rp-export-clip');
+  let recChunks = [];
+  const stopClipRec = () => {
+    if (activeRecorder && activeRecorder.state !== 'inactive') {
+      try { activeRecorder.stop(); } catch {}
+    }
+    if (clipBtn) {
+      clipBtn.textContent = 'Rec Clip';
+      clipBtn.classList.remove('btn-rec-active');
+    }
+  };
+  clipBtn?.addEventListener('click', () => {
+    if (activeRecorder && activeRecorder.state === 'recording') {
+      stopClipRec();
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recChunks = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recChunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        if (recChunks.length) {
+          const blob = new Blob(recChunks, { type: mimeType || 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const cleanMap = String(mapSpec?.slug || round.info.map || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '');
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `siege-rec-lab-${cleanMap}-R${round.roundNum}.webm`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+        }
+        recChunks = [];
+        activeRecorder = null;
+        if (clipBtn) {
+          clipBtn.textContent = 'Rec Clip';
+          clipBtn.classList.remove('btn-rec-active');
+        }
+      };
+      activeRecorder = recorder;
+      recorder.start(250);
+      clipBtn.textContent = '● Stop Rec';
+      clipBtn.classList.add('btn-rec-active');
+      if (!state.replay.playing) togglePlay();
+    } catch {
+      clipBtn.textContent = 'Rec Unsupported';
+      setTimeout(() => { clipBtn.textContent = 'Rec Clip'; }, 2500);
+    }
+  });
+
+  // Keyboard shortcuts popover toggle + global hotkeys while on Replay tab
+  const keysBtn = container.querySelector('#rp-keys-btn');
+  const keysPopover = container.querySelector('#rp-keys-popover');
+  const toggleKeysHelp = () => {
+    if (!keysPopover) return;
+    const open = keysPopover.style.display === 'none';
+    keysPopover.style.display = open ? 'block' : 'none';
+    keysBtn?.classList.toggle('active', open);
+  };
+  keysBtn?.addEventListener('click', toggleKeysHelp);
+
+  const selectRoundByDelta = (delta) => {
+    const idx = rounds.findIndex((r) => r.id === round.id);
+    if (idx < 0) return;
+    const nextIdx = (idx + delta + rounds.length) % rounds.length;
+    if (nextIdx === idx) return;
+    state.replay.roundId = rounds[nextIdx].id;
+    state.replay.t = null;
+    state.replay.playing = false;
+    state.replay.zoom = 1;
+    state.replay.panX = 0;
+    state.replay.panY = 0;
+    renderReplayView(container, { rounds, state, getDisplayName });
+  };
+
+  activeKeyHandler = (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    if (!container.isConnected) {
+      stopReplayLoop();
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      state.replay.t = Math.max(0, state.replay.t - 5);
+      drawFrame();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      state.replay.t = Math.min(round.duration, state.replay.t + 5);
+      drawFrame();
+    } else if (e.key === ',') {
+      e.preventDefault();
+      state.replay.t = Math.max(0, state.replay.t - 1);
+      drawFrame();
+    } else if (e.key === '.') {
+      e.preventDefault();
+      state.replay.t = Math.min(round.duration, state.replay.t + 1);
+      drawFrame();
+    } else if (e.key >= '0' && e.key <= '5') {
+      const idx = Number(e.key);
+      if (idx < floorBands.length) {
+        e.preventDefault();
+        state.replay.floor = floorBands[idx].id;
+        container.querySelectorAll('#rp-floor-pills button').forEach((b) =>
+          b.classList.toggle('active-def', b.dataset.floor === state.replay.floor)
+        );
+        drawFrame();
+      }
+    } else if (e.key === 'j' || e.key === 'J') {
+      e.preventDefault();
+      selectRoundByDelta(-1);
+    } else if (e.key === 'k' || e.key === 'K') {
+      e.preventDefault();
+      selectRoundByDelta(1);
+    } else if (e.key === 'z' || e.key === 'Z') {
+      e.preventDefault();
+      const idx = SPEEDS.indexOf(state.replay.speed);
+      setSpeed(SPEEDS[Math.max(0, idx - 1)]);
+    } else if (e.key === 'x' || e.key === 'X') {
+      e.preventDefault();
+      const idx = SPEEDS.indexOf(state.replay.speed);
+      setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, (idx < 0 ? 1 : idx) + 1)]);
+    } else if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      state.replay.zoom = 1;
+      state.replay.panX = 0;
+      state.replay.panY = 0;
+      drawFrame();
+    } else if (e.key === '?') {
+      e.preventDefault();
+      toggleKeysHelp();
+    }
+  };
+  window.addEventListener('keydown', activeKeyHandler);
 
   requestAnimationFrame(drawFrame);
   if (state.replay.playing) animHandle = requestAnimationFrame(tick);

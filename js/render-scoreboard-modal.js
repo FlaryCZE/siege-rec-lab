@@ -1,8 +1,9 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=12';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=12';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=13';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=13';
+import { renderOperatorIcon } from './operators.js?v=13';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -245,12 +246,18 @@ function renderScoreboardContent(match, {
                 const hsPct = pl.kills > 0 ? (pl.headshots / pl.kills) * 100 : 0;
                 const srvPct = pl.rounds > 0 ? (pl.survivals / pl.rounds) * 100 : 0;
                 const badge = resolveRankBadge(pl.rpAfter, pl.rankLabel);
-                const topOps = (pl.operators || []).slice(0, 3).map((o) => o.name).join(', ');
+                const topOpList = (pl.operators || []).slice(0, 3);
+                const topOpsHtml = topOpList.length
+                  ? `<div class="op-strip">${topOpList.map((o) => `<span class="op-icon-wrap" title="${esc(o.name)} (${o.count})">${renderOperatorIcon(o.name, 20) || `<span style="font-size:11px">${esc(o.name)}</span>`}</span>`).join('')}</div>`
+                  : '<span style="color:var(--text-muted)">—</span>';
                 const partyCol = pl.partyIndex ? PARTY_COLORS[(pl.partyIndex - 1) % PARTY_COLORS.length] : null;
                 const multiTotal = (pl.multikills?.k3 || 0) + (pl.multikills?.k4 || 0) + (pl.multikills?.k5 || 0);
                 const multiTitle = multiTotal > 0
                   ? `${pl.multikills.k5 ? `${pl.multikills.k5}×Ace ` : ''}${pl.multikills.k4 ? `${pl.multikills.k4}×4K ` : ''}${pl.multikills.k3 ? `${pl.multikills.k3}×3K` : ''}`.trim()
                   : '';
+                const cachedBan = pl.profileId ? state?.banCache?.byProfileId?.[String(pl.profileId).toLowerCase()] : null;
+                const isBanned = Boolean(pl.isCheatingBanned || cachedBan?.isCheatingBanned);
+                const isFlagged = Boolean(!isBanned && (pl.isCheatingFlagged || cachedBan?.isCheatingFlagged));
 
                 return `
                   <tr class="${isActivePl || isTrackedPl ? 'highlight-row' : ''}">
@@ -261,12 +268,12 @@ function renderScoreboardContent(match, {
                         ${pl.hidden
                           ? `<span style="color:var(--text-secondary)">${esc(pl.username)}</span><span class="tag tag-neutral" style="font-size:9.5px;padding:1px 4px">PRIV</span>`
                           : `<strong class="link-inline" data-sb-open-prof="${esc(pl.username)}" title="View ${esc(pl.username)} profile">${esc(pl.username)}</strong>`}
-                        ${pl.isCheatingBanned ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px" title="Banned for cheating">BAN</span>' : ''}
-                        ${!pl.isCheatingBanned && pl.isCheatingFlagged ? '<span class="tag tag-warn" style="font-size:9.5px;padding:1px 4px" title="Flagged on stats.cc">FLAG</span>' : ''}
+                        ${isBanned ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px" title="Ubisoft cheating ban active">BANNED</span>' : ''}
+                        ${isFlagged ? '<span class="tag tag-warn" style="font-size:9.5px;padding:1px 4px" title="Flagged by third-party anti-cheat">FLAGGED</span>' : ''}
                       </div>
                     </td>
-                    <td style="color:var(--text-secondary);font-size:12px;max-width:140px;overflow:hidden;text-overflow:ellipsis" title="${esc((pl.operators || []).map((o) => `${o.name} (${o.count})`).join(', '))}">
-                      ${topOps ? esc(topOps) : '<span style="color:var(--text-muted)">—</span>'}
+                    <td style="color:var(--text-secondary);font-size:12px" title="${esc((pl.operators || []).map((o) => `${o.name} (${o.count})`).join(', '))}">
+                      ${topOpsHtml}
                     </td>
                     <td>
                       ${badge
@@ -322,10 +329,11 @@ function renderScoreboardContent(match, {
             const isFocus = focusPlayer && rp.profileId === focusPlayer.profileId;
             const side = normSide(rp.side);
             const isDc = rp.outcome === 'abandon' && !rp.operator;
+            const opIco = rp.operator ? renderOperatorIcon(rp.operator, 15) : '';
             return `
               <div class="sb-rnd-row ${isFocus ? 'focus' : ''}">
                 <span style="font-weight:${isFocus ? '600' : '500'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rp.username)}</span>
-                <span class="tag ${side === 'attack' ? 'tag-atk' : side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="font-size:10px;padding:1px 5px">${esc(rp.operator || (isDc ? 'DC' : '—'))}</span>
+                <span class="tag ${side === 'attack' ? 'tag-atk' : side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="font-size:10px;padding:1px 6px 1px 4px;display:inline-flex;align-items:center;gap:4px">${opIco}${esc(rp.operator || (isDc ? 'DC' : '—'))}</span>
                 <span class="mono" style="text-align:right;font-size:11.5px;color:${rp.kills > 0 ? 'var(--text-primary)' : 'var(--text-muted)'}">
                   ${isDc ? 'DC' : `${rp.kills}K${rp.deaths ? `/${rp.deaths}D` : ''}${rp.assists ? `/${rp.assists}A` : ''}`}
                   ${rp.openingKills ? ' <span style="color:var(--good)" title="Opening Kill">FK</span>' : ''}

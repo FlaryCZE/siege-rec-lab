@@ -466,3 +466,231 @@ export function drawCalibratedBlueprint(ctx, img, {
   ctx.restore();
   return true;
 }
+
+// ---- Ranked Bomb Site Catalog & Automatic Telemetry Site Detector ----
+// Each site specifies its floor id and normalized 1600x900 blueprint (u, v) center.
+export const MAP_BOMB_SITES = {
+  oregon: [
+    { name: 'Kids / Dorms', short: 'Kids / Dorms', floor: '2f', u: 0.52, v: 0.55 },
+    { name: 'Laundry / Supply', short: 'Laundry', floor: 'b', u: 0.55, v: 0.49 },
+    { name: 'Kitchen / Dining', short: 'Kitchen / Dining', floor: '1f', u: 0.52, v: 0.50 },
+    { name: 'Meeting / Kitchen', short: 'Meeting', floor: '1f', u: 0.34, v: 0.57 },
+  ],
+  bank: [
+    { name: 'CCTV / Lockers', short: 'Basement', floor: 'b', u: 0.54, v: 0.52 },
+    { name: 'CEO / Executive', short: 'CEO', floor: '2f', u: 0.60, v: 0.46 },
+    { name: 'Open Area / Kitchen', short: 'Open Area', floor: '1f', u: 0.64, v: 0.44 },
+    { name: 'Tellers / Archives', short: 'Tellers', floor: '1f', u: 0.56, v: 0.65 },
+  ],
+  chalet: [
+    { name: 'Wine / Snowmobile', short: 'Basement', floor: 'b', u: 0.52, v: 0.52 },
+    { name: 'Master / Office', short: '2F Master', floor: '2f', u: 0.52, v: 0.48 },
+    { name: 'Kitchen / Dining', short: 'Kitchen', floor: '1f', u: 0.58, v: 0.28 },
+    { name: 'Bar / Gaming', short: 'Bar / Gaming', floor: '1f', u: 0.46, v: 0.72 },
+  ],
+  villa: [
+    { name: 'Aviator / Games', short: 'Aviator', floor: '2f', u: 0.70, v: 0.28 },
+    { name: 'Trophy / Statuary', short: 'Trophy', floor: '2f', u: 0.63, v: 0.48 },
+    { name: 'Kitchen / Dining', short: 'Kitchen', floor: '1f', u: 0.69, v: 0.30 },
+    { name: 'Living / Library', short: 'Living', floor: '1f', u: 0.63, v: 0.52 },
+  ],
+  lair: [
+    { name: 'Lab / Support', short: 'Basement', floor: 'b', u: 0.58, v: 0.50 },
+    { name: 'Master Office / R6 Room', short: '2F Master', floor: '2f', u: 0.58, v: 0.48 },
+    { name: 'Bunks / Briefing', short: 'Bunks', floor: '1f', u: 0.55, v: 0.48 },
+    { name: 'Armory / Weapon Maint.', short: 'Armory', floor: '1f', u: 0.66, v: 0.54 },
+  ],
+  nighthavenlabs: [
+    { name: 'Tank / Assembly', short: 'Basement', floor: 'b', u: 0.56, v: 0.50 },
+    { name: 'Command / IT', short: '2F Command', floor: '2f', u: 0.56, v: 0.46 },
+    { name: 'Kitchen / Cafeteria', short: 'Kitchen', floor: '1f', u: 0.54, v: 0.50 },
+    { name: 'Storage / Control', short: 'Storage', floor: '1f', u: 0.64, v: 0.42 },
+  ],
+  kanal: [
+    { name: 'Kayaks / Supply', short: 'Kayaks', floor: 'b1', u: 0.62, v: 0.50 },
+    { name: 'Server / Radar', short: '2F Server', floor: '2f', u: 0.62, v: 0.50 },
+    { name: 'Maps / Security', short: 'Maps', floor: '1f', u: 0.56, v: 0.52 },
+    { name: 'Coast Guard / Lounge', short: 'Coast Guard', floor: '1f', u: 0.69, v: 0.51 },
+  ],
+  outback: [
+    { name: 'Laundry / Games', short: 'Laundry', floor: '2f', u: 0.42, v: 0.32 },
+    { name: 'Party / Office', short: 'Party / Office', floor: '2f', u: 0.59, v: 0.58 },
+    { name: 'Compressor / Gear', short: 'Compressor', floor: '1f', u: 0.42, v: 0.35 },
+    { name: 'Nature / Bushranger', short: 'Bushranger', floor: '1f', u: 0.58, v: 0.58 },
+  ],
+  consulate: [
+    { name: 'Garage / Cafeteria', short: 'Garage', floor: 'b', u: 0.50, v: 0.52 },
+    { name: 'Consul Office / Meeting', short: '2F Consul', floor: '2f', u: 0.52, v: 0.48 },
+    { name: 'Piano / Consul Front', short: 'Piano', floor: '1f', u: 0.58, v: 0.45 },
+    { name: 'Tellers / Servers', short: 'Tellers', floor: '1f', u: 0.42, v: 0.55 },
+  ],
+  clubhouse: [
+    { name: 'Church / Arsenal', short: 'Church', floor: 'b', u: 0.50, v: 0.50 },
+    { name: 'Bar / Stock', short: 'Bar', floor: '1f', u: 0.50, v: 0.50 },
+    { name: 'CCTV / Cash', short: 'CCTV', floor: '2f', u: 0.66, v: 0.46 },
+    { name: 'Gym / Bedroom', short: 'Gym / Bed', floor: '2f', u: 0.38, v: 0.48 },
+  ],
+  kafe: [
+    { name: 'Cocktail / Bar', short: '3F Bar', floor: '3f', u: 0.64, v: 0.55 },
+    { name: 'Kitchen Service / Cooking', short: '1F Kitchen', floor: '1f', u: 0.64, v: 0.55 },
+    { name: 'Reading / Fireplace', short: 'Reading', floor: '2f', u: 0.61, v: 0.58 },
+    { name: 'Mining / Fireplace', short: 'Mining', floor: '2f', u: 0.67, v: 0.53 },
+  ],
+  border: [
+    { name: 'Armory / Archives', short: '2F Armory', floor: '2f', u: 0.50, v: 0.48 },
+    { name: 'Workshop / Ventilation', short: 'Workshop', floor: '1f', u: 0.48, v: 0.42 },
+    { name: 'Customs / Supply', short: 'Customs', floor: '1f', u: 0.56, v: 0.58 },
+    { name: 'Bathroom / Tellers', short: 'Tellers', floor: '1f', u: 0.40, v: 0.56 },
+  ],
+  coastline: [
+    { name: 'Hookah / Billiards', short: 'Hookah', floor: '2f', u: 0.55, v: 0.34 },
+    { name: 'Penthouse / Theater', short: 'Penthouse', floor: '2f', u: 0.38, v: 0.56 },
+    { name: 'Kitchen / Service', short: 'Kitchen', floor: '1f', u: 0.55, v: 0.36 },
+    { name: 'Blue Bar / Sunrise', short: 'Blue Bar', floor: '1f', u: 0.38, v: 0.58 },
+  ],
+  skyscraper: [
+    { name: 'Tea / Karaoke', short: 'Tea / Karaoke', floor: '2f', u: 0.52, v: 0.36 },
+    { name: 'Exhibition / Office', short: 'Office', floor: '2f', u: 0.66, v: 0.58 },
+    { name: 'BBQ / Kitchen', short: 'Kitchen', floor: '1f', u: 0.52, v: 0.36 },
+    { name: 'Bedroom / Bathroom', short: 'Bedroom', floor: '1f', u: 0.66, v: 0.58 },
+  ],
+  emeraldplains: [
+    { name: 'CEO / Admin', short: 'CEO', floor: '2f', u: 0.40, v: 0.44 },
+    { name: 'Gallery / Meeting', short: 'Meeting', floor: '2f', u: 0.62, v: 0.50 },
+    { name: 'Kitchen / Dining', short: 'Kitchen', floor: '1f', u: 0.40, v: 0.44 },
+    { name: 'Bar / Lounge', short: 'Bar', floor: '1f', u: 0.62, v: 0.50 },
+  ],
+  themepark: [
+    { name: 'Initiation / Office', short: 'Office', floor: '2f', u: 0.44, v: 0.44 },
+    { name: 'Bunk / Day Care', short: 'Bunk', floor: '2f', u: 0.58, v: 0.50 },
+    { name: 'Armory / Throne', short: 'Throne', floor: '1f', u: 0.44, v: 0.48 },
+    { name: 'Lab / Storage', short: 'Lab', floor: '1f', u: 0.58, v: 0.48 },
+  ],
+  fortress: [
+    { name: 'Dormitory / Briefing', short: 'Dormitory', floor: '2f', u: 0.58, v: 0.50 },
+    { name: 'Commander / Bedroom', short: 'Commander', floor: '2f', u: 0.63, v: 0.58 },
+    { name: 'Hammam / Shisha', short: 'Hammam', floor: '1f', u: 0.58, v: 0.50 },
+    { name: 'Kitchen / Cafeteria', short: 'Kitchen', floor: '1f', u: 0.63, v: 0.58 },
+  ],
+};
+
+export function worldToBlueprintUV(x, y, cal) {
+  if (!cal || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const [ax, ay, bx, by] = cal.matrix || [1, 0, 0, -1];
+  const bpX = cal.scale1600 * (ax * x + ay * y) + cal.ox1600;
+  const bpY = cal.scale1600 * (bx * x + by * y) + cal.oy1600;
+  return { u: bpX / 1600, v: bpY / 900 };
+}
+
+function medianNum(arr) {
+  if (!arr.length) return NaN;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+export function detectBombSite(round, mapRounds = null) {
+  if (!round || round.isStatsCcFill) return null;
+  const spec = getMapBlueprintSpec(round.info?.map);
+  if (!spec) return null;
+  const sites = MAP_BOMB_SITES[spec.slug];
+  if (!sites?.length) return null;
+  const positions = round.positions || [];
+  if (!positions.length) return null;
+
+  let anchorX = NaN;
+  let anchorY = NaN;
+  let anchorZ = NaN;
+  let source = 'spawn';
+
+  // Priority 1: Plant coordinate (if defuser was planted, planter stands right inside a bomb site)
+  const plantEvt = (round.events || []).find((e) =>
+    e.type === 'plant_complete' || e.type === 'defuser_planted' || e.type === 'plant_start'
+  );
+  if (plantEvt && plantEvt.player && Number.isFinite(plantEvt.t)) {
+    const pTrack = round.posByPlayer?.get?.(plantEvt.player)
+      || positions.filter((p) => p.player === plantEvt.player);
+    if (pTrack && pTrack.length) {
+      let best = null;
+      let bestDt = Infinity;
+      for (const pt of pTrack) {
+        const dt = Math.abs(pt.t - plantEvt.t);
+        if (dt < bestDt) { bestDt = dt; best = pt; }
+      }
+      if (best && bestDt <= 12) {
+        anchorX = best.x;
+        anchorY = best.y;
+        anchorZ = best.z;
+        source = 'plant';
+      }
+    }
+  }
+
+  // Priority 2: Defender spawn / early prep cluster (defenders spawn inside bomb site at t = 0)
+  if (!Number.isFinite(anchorZ)) {
+    const defenders = new Set(
+      (round.players || [])
+        .filter((p) => String(p.side || '').toLowerCase().startsWith('def'))
+        .map((p) => p.player)
+    );
+    let defPts = positions.filter((p) => defenders.has(p.player) && p.t <= 15 && Number.isFinite(p.z));
+    if (defPts.length < 5) {
+      defPts = positions.filter((p) => defenders.has(p.player) && p.t <= 38 && Number.isFinite(p.z));
+    }
+    if (!defPts.length) return null;
+    anchorX = medianNum(defPts.map((p) => p.x));
+    anchorY = medianNum(defPts.map((p) => p.y));
+    anchorZ = medianNum(defPts.map((p) => p.z));
+  }
+
+  // Match Z against calibrated floor bands (or infer floor if uncalibrated)
+  const hasExactZ = spec.floors.every((f) => Number.isFinite(f.zMin) && Number.isFinite(f.zMax));
+  let matchedFloor = null;
+  if (hasExactZ) {
+    matchedFloor = spec.floors.find((f) => anchorZ >= f.zMin && anchorZ < f.zMax) || null;
+  } else {
+    // Uncalibrated map: classify Z relative to playable floor Z range in the round
+    const allZs = positions.map((p) => p.z).filter(Number.isFinite).sort((a, b) => a - b);
+    const playable = spec.floors.filter((f) => f.id !== 'roof');
+    if (allZs.length >= 10 && playable.length) {
+      const zLo = allZs[Math.floor(allZs.length * 0.05)];
+      const zHi = allZs[Math.floor(allZs.length * 0.90)];
+      const span = Math.max(3, zHi - zLo);
+      const frac = Math.max(0, Math.min(0.999, (anchorZ - zLo) / span));
+      matchedFloor = playable[Math.min(playable.length - 1, Math.floor(frac * playable.length))];
+    }
+  }
+
+  let candidates = matchedFloor ? sites.filter((s) => s.floor === matchedFloor.id) : [];
+  if (!candidates.length) candidates = sites;
+
+  let chosen = candidates[0];
+  let confidence = candidates.length === 1 && hasExactZ ? 'high' : 'medium';
+
+  if (candidates.length > 1) {
+    const cal = spec.cal || computeAutoFitCalibration(spec, mapRounds || [round]);
+    const uv = worldToBlueprintUV(anchorX, anchorY, cal);
+    if (uv) {
+      let bestDist = Infinity;
+      for (const c of candidates) {
+        const d = Math.hypot(uv.u - c.u, uv.v - c.v);
+        if (d < bestDist) {
+          bestDist = d;
+          chosen = c;
+        }
+      }
+      if (spec.calibrated && bestDist < 0.16) confidence = 'high';
+    }
+  }
+
+  const floorObj = spec.floors.find((f) => f.id === chosen.floor) || matchedFloor;
+  return {
+    name: chosen.name,
+    short: chosen.short || chosen.name,
+    floorId: chosen.floor,
+    floorLabel: floorObj?.short || chosen.floor.toUpperCase(),
+    label: `${floorObj?.short || chosen.floor.toUpperCase()} · ${chosen.name}`,
+    confidence,
+    source,
+  };
+}
+

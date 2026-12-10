@@ -1,6 +1,8 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
+import { detectBombSite } from './map-blueprints.js?v=13';
+
 export function getPhaseBounds(round) {
   let prepStart = 0;
   let actionStart = null;
@@ -265,6 +267,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
   const killPoints = [];
   const plantTimings = [];
   const plantCoords = [];
+  const bombSiteMap = new Map(); // map::site -> { map, site, floor, rounds, atkWins, defWins, plants }
   const cameraMap = new Map(); // camKey -> stats
   const droneWatchStats = { totalSec: 0, checks: 0, bySide: { attack: 0, defense: 0 } };
   const gadgetUsage = new Map();
@@ -970,6 +973,27 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       effectCounts.set(k, (effectCounts.get(k) || 0) + 1);
     }
 
+    const bombSite = detectBombSite(r, rounds);
+    if (bombSite) {
+      const bKey = `${r.info.map}::${bombSite.floorLabel}::${bombSite.name}`;
+      const bs = bombSiteMap.get(bKey) || {
+        map: r.info.map,
+        site: bombSite.name,
+        short: bombSite.short,
+        floor: bombSite.floorLabel,
+        label: bombSite.label,
+        rounds: 0,
+        atkWins: 0,
+        defWins: 0,
+        plants: 0,
+      };
+      bs.rounds++;
+      if (winnerSide === 'attack') bs.atkWins++;
+      else if (winnerSide === 'defense') bs.defWins++;
+      if (plantedEv) bs.plants++;
+      bombSiteMap.set(bKey, bs);
+    }
+
     roundSummaries.push({
       id: r.id,
       matchKey: r.matchKey,
@@ -980,6 +1004,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       winnerTeam,
       winnerSide,
       winCondition,
+      bombSite,
       prepDuration: Math.max(0, actionStart - prepStart),
       actionDuration: Math.max(0, endStart - actionStart),
       totalDuration: r.duration,
@@ -1082,6 +1107,15 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     }
   }
 
+  const bombSites = Array.from(bombSiteMap.values())
+    .map((bs) => ({
+      ...bs,
+      atkWinPct: bs.rounds ? (bs.atkWins / bs.rounds) * 100 : 0,
+      defWinPct: bs.rounds ? (bs.defWins / bs.rounds) * 100 : 0,
+      plantPct: bs.rounds ? (bs.plants / bs.rounds) * 100 : 0,
+    }))
+    .sort((a, b) => b.rounds - a.rounds || b.defWinPct - a.defWinPct);
+
   return {
     kpis: {
       roundsCount: rounds.length,
@@ -1112,6 +1146,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     bans,
     plantTimings,
     siteClusters,
+    bombSites,
     cameras,
     droneWatchStats,
     gadgets: Array.from(gadgetUsage.values()).sort((a, b) => b.count - a.count),

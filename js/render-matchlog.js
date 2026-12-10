@@ -1,9 +1,11 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=12';
-import { resolvePlayerInMatch } from './profiles.js?v=12';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=12';
+import { computeAnalytics } from './analytics.js?v=13';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=13';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=13';
+import { renderOperatorIcon } from './operators.js?v=13';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=13';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -353,10 +355,18 @@ export function renderMatchLogView(container, args) {
   }
 
   const ccOnlyPreviewById = new Map(seasonCcOnly.map((c) => [c.statsCcMatchId, c]));
+  const radarAffected = evaluateCheaterRadar(
+    dataset,
+    activePerspObj || { name: '', aliases: [] },
+    [],
+    getAllCachedStatsCcMatches(),
+    state.banCache?.byProfileId || {},
+  ).affectedMatchKeys;
 
   const renderCcOnlyCard = (item) => {
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH';
+    const hasCheater = radarAffected.has(item.statsCcMatchId);
     return `
       <div class="match-card cc-only-card ${resClass}">
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
@@ -371,6 +381,7 @@ export function renderMatchLogView(container, args) {
               <span class="tag ${item.queue === 'solo' ? 'tag-def' : 'tag-atk'}">${item.queue === 'solo' ? 'SOLO/DUO' : 'FLEX'}</span>
               ${item.seasonKey ? `<span class="tag tag-neutral">${esc(item.seasonKey)}</span>` : ''}
               <span class="tag tag-cc-only">NO REPLAY</span>
+              ${hasCheater ? '<span class="tag tag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">CHEATER</span>' : ''}
             </div>
             <div class="match-meta-row mono">
               <span>${esc(item.dateLabel)}</span>
@@ -417,6 +428,10 @@ export function renderMatchLogView(container, args) {
     const hasCcVerify = Boolean(item.perspStats && item.perspMeta && typeof item.perspMeta.ccKills === 'number');
     const exactMatchCc = hasCcVerify && item.perspStats.kills === item.perspMeta.ccKills && item.perspStats.deaths === item.perspMeta.ccDeaths;
     const perspRankBadge = item.perspMeta ? resolveRankBadge(item.perspMeta.rpAfter, item.perspMeta.rankLabel) : null;
+    const hasCheater = radarAffected.has(m.key) || (item.statsCcMatchId && radarAffected.has(item.statsCcMatchId));
+    const topOpsIcons = item.perspStats?.topOps?.length
+      ? `<div class="op-strip" style="margin-top:3px">${item.perspStats.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('')}</div>`
+      : '';
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
@@ -440,6 +455,7 @@ export function renderMatchLogView(container, args) {
                 : m.missingRoundNums?.length > 0
                   ? `<span class="tag tag-warn" title="Missing round(s) ${m.missingRoundNums.join(', ')} (disconnect)">Missing R${m.missingRoundNums.join(',')}</span>`
                   : ''}
+              ${hasCheater ? '<span class="tag tag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">CHEATER</span>' : ''}
             </div>
             <div class="match-meta-row mono">
               <span>${esc(m.dateLabel)}</span>
@@ -452,7 +468,7 @@ export function renderMatchLogView(container, args) {
             <div class="round-pips" title="Round winners (Amber = ATK, Cyan = DEF · Dashed = filled via stats.cc)">
               ${item.an.roundSummaries.map((rs) => {
                 const myWon = item.perspTeam !== null ? rs.winnerTeam === item.perspTeam : rs.winnerSide === 'attack';
-                return `<span class="pip ${rs.winnerSide === 'attack' ? 'pip-atk' : 'pip-def'} ${item.perspTeam !== null ? (myWon ? 'pip-mine' : 'pip-opp') : ''} ${rs.isStatsCcFill ? 'pip-cc' : ''}" title="R${rs.roundNum}: ${rs.winnerSide.toUpperCase()} (${rs.winCondition})${rs.isStatsCcFill ? ' · Filled via stats.cc' : ''}"></span>`;
+                return `<span class="pip ${rs.winnerSide === 'attack' ? 'pip-atk' : 'pip-def'} ${item.perspTeam !== null ? (myWon ? 'pip-mine' : 'pip-opp') : ''} ${rs.isStatsCcFill ? 'pip-cc' : ''}" title="R${rs.roundNum}: ${rs.winnerSide.toUpperCase()}${rs.bombSite ? ` · ${rs.bombSite.short}` : ''} (${rs.winCondition})${rs.isStatsCcFill ? ' · Filled via stats.cc' : ''}"></span>`;
               }).join('')}
             </div>
           </div>
@@ -474,7 +490,7 @@ export function renderMatchLogView(container, args) {
               <div class="mono match-player-sub">
                 ${item.perspStats.hsPct.toFixed(0)}% HS · ${item.perspStats.kostPct.toFixed(0)}% KOST · ${item.perspStats.openingKills}/${item.perspStats.openingDeaths} FK/FD
               </div>
-              <div class="match-player-ops">${esc(item.perspStats.topOps.join(' · '))}</div>
+              ${topOpsIcons}
             ` : `
               <div class="mono" style="font-size:12px;color:var(--text-muted)">${item.an.kpis.hsPct.toFixed(0)}% Match HS%</div>
               <div style="font-size:12px;color:var(--text-muted)">${activePerspObj ? `${esc(activePerspObj.name)} not in lobby` : `${m.identities.size || 10} players`}</div>
@@ -677,7 +693,9 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
             <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(shown)}</strong>
           </div>
         </td>
-        <td style="color:var(--text-secondary)">${esc(p.topOps.join(', '))}</td>
+        <td style="color:var(--text-secondary)">
+          <div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('') || '—'}</div>
+        </td>
         <td class="num"><strong>${p.kills}</strong></td>
         <td class="num">${p.deaths}</td>
         <td class="num">${p.kd.toFixed(2)}</td>
@@ -711,12 +729,12 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
             <div class="round-chip-meta">${esc(rs.winCondition)}</div>
           </button>
         ` : `
-          <button class="round-chip" style="min-width:96px;padding:6px 8px" data-open-round="${esc(rs.id)}">
+          <button class="round-chip" style="min-width:96px;padding:6px 8px" data-open-round="${esc(rs.id)}" title="${rs.bombSite ? esc(rs.bombSite.label) : ''}">
             <div class="round-chip-top">
               <span>R${rs.roundNum}</span>
               <span class="tag ${rs.winnerSide === 'attack' ? 'tag-atk' : 'tag-def'}">${rs.winnerSide === 'attack' ? 'ATK' : 'DEF'}</span>
             </div>
-            <div class="round-chip-meta">${esc(rs.winCondition)}</div>
+            <div class="round-chip-meta">${rs.bombSite ? esc(rs.bombSite.short) : esc(rs.winCondition)}</div>
           </button>
         `).join('')}
       </div>

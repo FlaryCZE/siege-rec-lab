@@ -1,31 +1,31 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=5';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=5';
-import { createDemoDataset } from './sample-data.js?v=5';
-import { computeAnalytics } from './analytics.js?v=5';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=6';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=6';
+import { createDemoDataset } from './sample-data.js?v=6';
+import { computeAnalytics } from './analytics.js?v=6';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
   loadRpStore, saveRpStore, mergeRpStores, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=5';
+} from './storage.js?v=6';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
   syncLiveRanks, downloadBackupJSON, parseBackupJSON,
-} from './cloud.js?v=5';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=5';
-import { renderMatchLogView } from './render-matchlog.js?v=5';
-import { renderProfilesView } from './render-profiles.js?v=5';
-import { renderOverview } from './render-overview.js?v=5';
-import { renderHeatmapView } from './render-heatmap.js?v=5';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=5';
-import { renderWeaponsView } from './render-weapons.js?v=5';
-import { renderPacingView } from './render-pacing.js?v=5';
-import { renderIntelView } from './render-intel.js?v=5';
+} from './cloud.js?v=6';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=6';
+import { renderMatchLogView } from './render-matchlog.js?v=6';
+import { renderProfilesView } from './render-profiles.js?v=6';
+import { renderOverview } from './render-overview.js?v=6';
+import { renderHeatmapView } from './render-heatmap.js?v=6';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=6';
+import { renderWeaponsView } from './render-weapons.js?v=6';
+import { renderPacingView } from './render-pacing.js?v=6';
+import { renderIntelView } from './render-intel.js?v=6';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 

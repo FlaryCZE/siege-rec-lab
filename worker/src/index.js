@@ -1,12 +1,18 @@
 // Siege Rec Lab — Cloudflare Worker API
 // Provides:
 //   1) Website Cloud Match Log & Profile persistence (backed by Cloudflare KV: SIEGE_KV)
-//   2) Live Ubisoft Connect Ranked 2.0 Rank & RP proxy + automatic RP delta snapshots
+//   2) Live Rainbow Six Siege Ranked 2.0 / 3.0 Rank & RP lookups + RP delta snapshots
+//      Supported Rank providers (auto-selected in priority order):
+//        - STATSCC_API_KEY  (Recommended: official stats.cc v2 API — https://developers.stats.cc)
+//        - ARENYZE_API_KEY  (Fallback: Arenyze R6 API — https://docs.arenyze.com)
+//        - UBI_EMAIL + UBI_PASSWORD (Direct Ubisoft Connect fallback)
 //
-// Required Secrets (set via `wrangler secret put`):
-//   SYNC_SECRET  — passphrase required to save/delete matches on the website (read is public)
-//   UBI_EMAIL    — Ubisoft account email (use a dedicated/alt account without 2FA for API auth)
-//   UBI_PASSWORD — Ubisoft account password
+// Secrets (set via `npx wrangler secret put`):
+//   SYNC_SECRET      — passphrase required to save/delete matches on the website (read is public)
+//   STATSCC_API_KEY  — secret key from https://developers.stats.cc (Kind: Secret, Expires: Never)
+
+const STATSCC_BASE = 'https://api.stats.cc/siege';
+const ARENYZE_BASE = 'https://public-api.arenyze.com/r6/api';
 
 const UBI_BASE_APPID = '4391c956-8943-48eb-8859-07b0778f47b9';
 const UBI_ADV_APPID = 'e3d5ea9e-50bd-43b7-88bf-39794f4e3d40';
@@ -37,12 +43,313 @@ function jsonResp(data, status, env, req) {
 
 function requireWriteAuth(req, env) {
   const expected = (env.SYNC_SECRET || '').trim();
-  if (!expected) return true; // open if user intentionally left SYNC_SECRET unset
+  if (!expected) return true;
   const provided = (req.headers.get('X-Sync-Secret') || '').trim();
   return provided === expected;
 }
 
-// ---- Ubisoft Connect Ranked 2.0 Authentication & Rank Fetching ----
+function getRankProvider(env) {
+  if (env.STATSCC_API_KEY) return 'stats.cc';
+  if (env.ARENYZE_API_KEY) return 'arenyze';
+  if (env.UBI_EMAIL && env.UBI_PASSWORD) return 'ubisoft';
+  return null;
+}
+
+async function recordRpSnapshot(kv, pid, { seasonId, rp, wins, losses, abandons, nowIso }) {
+  let snapshots = [];
+  let lastDelta = null;
+  if (!kv || !pid) return { snapshots, lastDelta };
+  const snapKey = `ubi:rp_snaps:${pid}`;
+  const prev = await kv.get(snapKey, 'json');
+  if (Array.isArray(prev)) snapshots = prev;
+  const last = snapshots[snapshots.length - 1];
+  const matchesPlayed = (wins || 0) + (losses || 0) + (abandons || 0);
+  if (!last || String(last.seasonId) !== String(seasonId) || last.rp !== rp || last.matchesPlayed !== matchesPlayed) {
+    const delta = last && String(last.seasonId) === String(seasonId) ? rp - last.rp : null;
+    snapshots.push({ t: nowIso, seasonId, rp, delta, wins, losses, matchesPlayed });
+    if (snapshots.length > 100) snapshots = snapshots.slice(-100);
+    await kv.put(snapKey, JSON.stringify(snapshots));
+  }
+  const lastWithDelta = [...snapshots].reverse().find((s) => s.delta !== null && s.delta !== 0);
+  lastDelta = lastWithDelta ? lastWithDelta.delta : null;
+  return { snapshots: snapshots.slice(-25), lastDelta };
+}
+
+// ---- Provider 1: Official stats.cc Siege v2 API ----
+async function statsCcFetch(env, path) {
+  const resp = await fetch(`${STATSCC_BASE}${path}`, {
+    headers: {
+      'Accept': 'application/json',
+      'x-api-key': env.STATSCC_API_KEY,
+      'x-locale': 'en',
+      'User-Agent': 'siege-rec-lab-worker/1.0',
+    },
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    const err = new Error(`stats.cc API ${resp.status}: ${text.slice(0, 220)}`);
+    err.status = resp.status;
+    throw err;
+  }
+  return JSON.parse(text);
+}
+
+async function getStatsCcConfig(env) {
+  const kv = env.SIEGE_KV;
+  if (kv) {
+    const cached = await kv.get('statscc:config:v2', 'json');
+    if (cached && cached.seasons && cached.ranks) return cached;
+  }
+  const cfg = await statsCcFetch(env, '/v2/config');
+  // Store only compact lookup maps (seasons, ranks, constants) to keep KV tiny and fast
+  const compact = {
+    currentSeason: cfg?.constants?.current_season || null,
+    seasons: {},
+    ranks: {},
+  };
+  for (const [slug, s] of Object.entries(cfg?.seasons || {})) {
+    compact.seasons[slug] = {
+      year: s.year,
+      season: s.season,
+      display: s.display,
+      started_at: s.started_at,
+      ended_at: s.ended_at || null,
+    };
+  }
+  for (const [slug, r] of Object.entries(cfg?.ranks || {})) {
+    compact.ranks[slug] = {
+      display: r.display,
+      tier: r.tier,
+      min_points: r.min_points ?? null,
+    };
+  }
+  if (kv) {
+    await kv.put('statscc:config:v2', JSON.stringify(compact), { expirationTtl: 21600 });
+  }
+  return compact;
+}
+
+function mapPlatformToStatsCc(platform) {
+  const p = String(platform || 'pc').toLowerCase();
+  if (p === 'uplay' || p === 'ubi' || p === 'pc') return 'pc';
+  if (p === 'psn' || p === 'playstation') return 'playstation';
+  if (p === 'xbl' || p === 'xbox') return 'xbox';
+  return 'pc';
+}
+
+function pickLatestSeasonSlug(records, config) {
+  const keys = Object.keys(records || {});
+  if (!keys.length) return config?.currentSeason || null;
+  if (config?.currentSeason && records[config.currentSeason]) return config.currentSeason;
+  // Sort by year*10 + season descending using config metadata
+  return keys.sort((a, b) => {
+    const sa = config?.seasons?.[a];
+    const sb = config?.seasons?.[b];
+    const ka = sa ? (sa.year || 0) * 10 + (sa.season || 0) : 0;
+    const kb = sb ? (sb.year || 0) * 10 + (sb.season || 0) : 0;
+    return kb - ka;
+  })[0];
+}
+
+function formatRankSlug(slug, config) {
+  if (!slug) return null;
+  const fromCfg = config?.ranks?.[slug]?.display;
+  if (fromCfg) return fromCfg;
+  // Fallback humanizer: "v7-emerald-iii" -> "Emerald III"
+  const clean = String(slug).replace(/^v\d+-/i, '');
+  return clean.split('-').map((part) => (/^[ivx]+$/i.test(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1))).join(' ');
+}
+
+async function fetchLiveRanksStatsCc(env, names, platform = 'pc') {
+  const plat = mapPlatformToStatsCc(platform);
+  const config = await getStatsCcConfig(env).catch(() => ({ currentSeason: null, seasons: {}, ranks: {} }));
+  const nowIso = new Date().toISOString();
+  const results = [];
+
+  for (const rawName of names) {
+    let profile;
+    try {
+      profile = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(plat)}/${encodeURIComponent(rawName)}?increment_views=false`);
+    } catch (err) {
+      if (err.status === 404) continue; // skip unknown profile cleanly
+      throw err;
+    }
+
+    const pid = profile.id || profile.user_id;
+    const flexRecords = profile.ranked_season_records || {};
+    const soloRecords = profile.ranked_solo_season_records || {};
+    const seasonSlug = pickLatestSeasonSlug(flexRecords, config) || pickLatestSeasonSlug(soloRecords, config);
+    const flexRec = seasonSlug ? flexRecords[seasonSlug] : null;
+    const soloRec = seasonSlug ? soloRecords[seasonSlug] : null;
+
+    // Prefer whichever ranked queue has active points (Flex default, or Solo/Duo if higher/only played)
+    const primaryRec = (flexRec && (flexRec.rank_points > 0 || !soloRec)) ? flexRec : (soloRec || flexRec || {});
+    const seasonMeta = seasonSlug ? config?.seasons?.[seasonSlug] : null;
+    const seasonCode = seasonMeta && seasonMeta.year && seasonMeta.season ? `Y${seasonMeta.year}S${seasonMeta.season}` : (seasonSlug || '');
+
+    // Aggregate Ranked mode stats (wins/losses/kills/deaths) for this season
+    const modeMap = (seasonSlug && profile.season_mode_records?.[seasonSlug]) || {};
+    let wins = 0, losses = 0, abandons = 0, kills = 0, deaths = 0;
+    for (const [modeSlug, rec] of Object.entries(modeMap)) {
+      if (!rec || /unranked/i.test(modeSlug) || !/ranked/i.test(modeSlug)) continue;
+      wins += Number(rec.wins ?? 0);
+      losses += Number(rec.losses ?? 0);
+      abandons += Number(rec.abandons ?? 0);
+      kills += Number(rec.kills ?? 0);
+      deaths += Number(rec.deaths ?? 0);
+    }
+
+    const rp = Number(primaryRec.rank_points ?? 0);
+    const maxRp = Number(primaryRec.max_rank_points ?? 0);
+    const topPos = Number(primaryRec.rank_position ?? profile.leaderboard_position ?? 0);
+
+    // Record KV snapshot + also try fetching recent ranked matches from stats.cc for exact session RP deltas!
+    const snapRes = await recordRpSnapshot(env.SIEGE_KV, pid, {
+      seasonId: seasonCode || seasonSlug || 'current',
+      rp,
+      wins,
+      losses,
+      abandons,
+      nowIso,
+    });
+
+    let lastDelta = snapRes.lastDelta;
+    let snapshots = snapRes.snapshots;
+
+    // Optional: fetch recent ranked match RP sessions if key has `matches` scope
+    try {
+      const matches = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/matches?playlist=ranked&limit=8`);
+      if (Array.isArray(matches) && matches.length > 0) {
+        const sessionSnaps = [];
+        const seenSessions = new Set();
+        for (const m of matches) {
+          const sess = m.ranked_session || m.ranked_solo_session;
+          if (!sess || sess.rank_points === null || sess.rank_points === undefined) continue;
+          const sid = `${sess.created_at || m.started_at}::${sess.rank_points}`;
+          if (seenSessions.has(sid)) continue;
+          seenSessions.add(sid);
+          sessionSnaps.push({
+            t: sess.created_at || m.ended_at || m.started_at || nowIso,
+            seasonId: seasonCode || seasonSlug,
+            rp: Number(sess.rank_points),
+            delta: sess.rank_points_delta !== null && sess.rank_points_delta !== undefined ? Number(sess.rank_points_delta) : null,
+            wins: Number(sess.wins ?? 0),
+            losses: Number(sess.losses ?? 0),
+          });
+        }
+        if (sessionSnaps.length > 0) {
+          sessionSnaps.reverse(); // chronological oldest -> newest
+          snapshots = sessionSnaps.slice(-15);
+          const latestWithDelta = [...sessionSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0);
+          if (latestWithDelta) lastDelta = latestWithDelta.delta;
+        }
+      }
+    } catch {
+      // Key may only have `profiles` scope without `matches` — KV snapshots still work cleanly!
+    }
+
+    results.push({
+      source: 'stats.cc',
+      profileId: pid,
+      name: profile.username || rawName,
+      platform: plat,
+      level: Number(profile.level ?? 0),
+      seasonId: seasonCode || seasonSlug || '',
+      seasonName: seasonMeta?.display || seasonCode || '',
+      rankLabel: formatRankSlug(primaryRec.rank, config),
+      maxRankLabel: formatRankSlug(primaryRec.max_rank, config),
+      rankPoints: rp,
+      maxRankPoints: maxRp,
+      topRankPosition: topPos,
+      soloRankPoints: soloRec && soloRec !== primaryRec ? Number(soloRec.rank_points ?? 0) : null,
+      soloRankLabel: soloRec && soloRec !== primaryRec ? formatRankSlug(soloRec.rank, config) : null,
+      wins,
+      losses,
+      abandons,
+      kills,
+      deaths,
+      lastDelta,
+      snapshots,
+      fetchedAt: nowIso,
+    });
+  }
+
+  return results;
+}
+
+// ---- Provider 2: Arenyze R6 Public API ----
+async function fetchLiveRanksArenyze(env, names, platform = 'uplay') {
+  const platType = platform === 'pc' || platform === 'ubi' ? 'uplay' : platform;
+  const fam = platType === 'uplay' ? 'pc' : platType;
+  const nowIso = new Date().toISOString();
+  const results = [];
+
+  for (const rawName of names) {
+    const url = `${ARENYZE_BASE}/v2/profile?nameOnPlatform=${encodeURIComponent(rawName)}&platformType=${encodeURIComponent(platType)}&platform_families=${encodeURIComponent(fam)}`;
+    const resp = await fetch(url, {
+      headers: {
+        'Accept': 'application/json',
+        'api-key': env.ARENYZE_API_KEY,
+        'User-Agent': 'siege-rec-lab-worker/1.0',
+      },
+    });
+    const text = await resp.text();
+    if (resp.status === 404) continue;
+    if (!resp.ok) throw new Error(`Arenyze API ${resp.status}: ${text.slice(0, 220)}`);
+    const data = JSON.parse(text);
+
+    const famObj = (data?.stats?.platform_families_full_profiles || [])[0];
+    const boards = famObj?.board_ids_full_profiles || [];
+    const rankedBoard = boards.find((b) => b.board_id === 'ranked') || boards.find((b) => b.board_id === 'pvp_ranked');
+    const fp = rankedBoard?.full_profiles?.[0] || {};
+    const prof = fp.profile || {};
+    const stats = fp.season_statistics || {};
+    const outcomes = stats.match_outcomes || {};
+
+    const pid = prof.id || data?.player?.profileId || rawName.toLowerCase();
+    const rp = Number(prof.rank_points ?? 0);
+    const maxRp = Number(prof.max_rank_points ?? 0);
+    const wins = Number(outcomes.wins ?? 0);
+    const losses = Number(outcomes.losses ?? 0);
+    const abandons = Number(outcomes.abandons ?? 0);
+    const kills = Number(stats.kills ?? 0);
+    const deaths = Number(stats.deaths ?? 0);
+    const seasonId = Number(prof.season_id ?? 0);
+    const topPos = Number(prof.top_rank_position ?? 0);
+
+    const { snapshots, lastDelta } = await recordRpSnapshot(env.SIEGE_KV, pid, {
+      seasonId,
+      rp,
+      wins,
+      losses,
+      abandons,
+      nowIso,
+    });
+
+    results.push({
+      source: 'arenyze',
+      profileId: pid,
+      name: data?.player?.nameOnPlatform || rawName,
+      platform: platType,
+      level: Number(data?.account?.level ?? 0),
+      seasonId,
+      rankPoints: rp,
+      maxRankPoints: maxRp,
+      topRankPosition: topPos,
+      wins,
+      losses,
+      abandons,
+      kills,
+      deaths,
+      lastDelta,
+      snapshots,
+      fetchedAt: nowIso,
+    });
+  }
+  return results;
+}
+
+// ---- Provider 3: Direct Ubisoft Connect Fallback ----
 async function ubiLogin(env, advanced = false) {
   const kv = env.SIEGE_KV;
   const cacheKey = advanced ? 'ubi:auth:adv' : 'ubi:auth:base';
@@ -55,7 +362,7 @@ async function ubiLogin(env, advanced = false) {
   }
 
   if (!env.UBI_EMAIL || !env.UBI_PASSWORD) {
-    throw new Error('Ubisoft credentials (UBI_EMAIL / UBI_PASSWORD) are not configured on the Worker.');
+    throw new Error('No Rank API configured. Set STATSCC_API_KEY (recommended) or ARENYZE_API_KEY via wrangler secret put.');
   }
 
   let authHeader;
@@ -86,7 +393,7 @@ async function ubiLogin(env, advanced = false) {
   }
   const data = JSON.parse(text);
   if (data.twoFactorAuthenticationTicket && !data.ticket) {
-    throw new Error('Ubisoft account has 2FA enabled; use a dedicated Ubisoft account without 2FA for Worker API lookups.');
+    throw new Error('Ubisoft account has 2FA enabled; use STATSCC_API_KEY instead.');
   }
 
   const session = {
@@ -119,12 +426,10 @@ async function ubiGet(env, url, advanced = false) {
   return JSON.parse(text);
 }
 
-async function fetchLiveRanks(env, names, platform = 'uplay') {
-  const cleanNames = names.map((s) => s.trim()).filter(Boolean).slice(0, 15);
-  if (!cleanNames.length) return [];
-
-  const platformGroup = platform === 'uplay' ? 'pc' : 'console';
-  const lookupUrl = `https://public-ubiservices.ubi.com/v3/profiles?namesOnPlatform=${encodeURIComponent(cleanNames.join(','))}&platformType=${encodeURIComponent(platform)}`;
+async function fetchLiveRanksUbisoft(env, names, platform = 'uplay') {
+  const platformGroup = platform === 'uplay' || platform === 'pc' ? 'pc' : 'console';
+  const ubiPlatform = platform === 'pc' ? 'uplay' : platform;
+  const lookupUrl = `https://public-ubiservices.ubi.com/v3/profiles?namesOnPlatform=${encodeURIComponent(names.join(','))}&platformType=${encodeURIComponent(ubiPlatform)}`;
   const lookup = await ubiGet(env, lookupUrl, false);
   const profiles = Array.isArray(lookup?.profiles) ? lookup.profiles : [];
   if (!profiles.length) return [];
@@ -142,7 +447,6 @@ async function fetchLiveRanks(env, names, platform = 'uplay') {
     if (pid) fullById.set(pid, fp);
   }
 
-  const kv = env.SIEGE_KV;
   const nowIso = new Date().toISOString();
   const results = [];
 
@@ -163,29 +467,20 @@ async function fetchLiveRanks(env, names, platform = 'uplay') {
     const seasonId = Number(prof.season_id ?? 0);
     const topPos = Number(prof.top_rank_position ?? 0);
 
-    // Track RP snapshot history in KV so RP delta (+38 / -19) is recorded automatically after matches!
-    let snapshots = [];
-    let lastDelta = null;
-    if (kv && pid) {
-      const snapKey = `ubi:rp_snaps:${pid}`;
-      const prev = await kv.get(snapKey, 'json');
-      if (Array.isArray(prev)) snapshots = prev;
-      const last = snapshots[snapshots.length - 1];
-      const matchesPlayed = wins + losses + abandons;
-      if (!last || last.seasonId !== seasonId || last.rp !== rp || last.matchesPlayed !== matchesPlayed) {
-        const delta = last && last.seasonId === seasonId ? rp - last.rp : null;
-        snapshots.push({ t: nowIso, seasonId, rp, delta, wins, losses, matchesPlayed });
-        if (snapshots.length > 100) snapshots = snapshots.slice(-100);
-        await kv.put(snapKey, JSON.stringify(snapshots));
-      }
-      const lastWithDelta = [...snapshots].reverse().find((s) => s.delta !== null && s.delta !== 0);
-      lastDelta = lastWithDelta ? lastWithDelta.delta : null;
-    }
+    const { snapshots, lastDelta } = await recordRpSnapshot(env.SIEGE_KV, pid, {
+      seasonId,
+      rp,
+      wins,
+      losses,
+      abandons,
+      nowIso,
+    });
 
     results.push({
+      source: 'ubisoft',
       profileId: pid,
       name: p.nameOnPlatform || '',
-      platform,
+      platform: ubiPlatform,
       seasonId,
       rankId: Number(prof.rank ?? 0),
       rankPoints: rp,
@@ -198,12 +493,25 @@ async function fetchLiveRanks(env, names, platform = 'uplay') {
       kills,
       deaths,
       lastDelta,
-      snapshots: snapshots.slice(-25),
+      snapshots,
       fetchedAt: nowIso,
     });
   }
 
   return results;
+}
+
+async function fetchLiveRanks(env, names, platform = 'uplay') {
+  const cleanNames = names.map((s) => s.trim()).filter(Boolean).slice(0, 15);
+  if (!cleanNames.length) return [];
+
+  if (env.STATSCC_API_KEY) {
+    return fetchLiveRanksStatsCc(env, cleanNames, platform);
+  }
+  if (env.ARENYZE_API_KEY) {
+    return fetchLiveRanksArenyze(env, cleanNames, platform);
+  }
+  return fetchLiveRanksUbisoft(env, cleanNames, platform);
 }
 
 // ---- Cloud Match Storage in Cloudflare KV ----
@@ -231,11 +539,14 @@ export default {
       // Health check
       if (req.method === 'GET' && (path === '/' || path === '/api/health')) {
         const index = await getMatchIndex(kv);
+        const provider = getRankProvider(env);
         return jsonResp({
           ok: true,
           service: 'siege-rec-lab-api',
           hasStorage: Boolean(kv),
-          hasUbisoftAuth: Boolean(env.UBI_EMAIL && env.UBI_PASSWORD),
+          rankProvider: provider,
+          hasRankApi: Boolean(provider),
+          hasUbisoftAuth: Boolean(provider),
           writeProtected: Boolean(env.SYNC_SECRET),
           matchCount: index.length,
         }, 200, env, req);
@@ -355,7 +666,7 @@ export default {
           }
           await kv.put('ubi:ranks:latest', JSON.stringify(prev));
         }
-        return jsonResp({ ok: true, ranks }, 200, env, req);
+        return jsonResp({ ok: true, provider: getRankProvider(env), ranks }, 200, env, req);
       }
 
       return jsonResp({ ok: false, error: 'Not found' }, 404, env, req);

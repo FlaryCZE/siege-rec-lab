@@ -226,3 +226,100 @@ const mergedRp = mergeRpStores(
 assert.equal(mergedRp.matchRp['a::1'], 20);
 assert.equal(mergedRp.matchRp['a::2'], 30);
 console.log('✓ Backup JSON round-trip, hydration & profile/RP merge helpers verified');
+
+// 7. Verify stats.cc v2 API provider (config cache, profile lookup, ranked stats & match RP session deltas)
+const statsCcKv = createMockKV();
+const statsCcEnv = {
+  SIEGE_KV: statsCcKv,
+  SYNC_SECRET: 'test-secret-123',
+  STATSCC_API_KEY: 'scc_test_key_123',
+  ALLOWED_ORIGIN: '*',
+};
+
+let configCalls = 0;
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url);
+  assert.equal(init.headers?.['x-api-key'], 'scc_test_key_123', 'Expected x-api-key header for stats.cc');
+  if (u.endsWith('/v2/config')) {
+    configCalls++;
+    return new Response(JSON.stringify({
+      constants: { current_season: 'split-fire' },
+      seasons: {
+        'split-fire': { year: 11, season: 3, display: 'Split Fire', started_at: '2026-09-01T00:00:00Z', ended_at: null },
+      },
+      ranks: {
+        'v7-emerald-iii': { display: 'Emerald III', tier: 'emerald', min_points: 3700 },
+        'v7-diamond-v': { display: 'Diamond V', tier: 'diamond', min_points: 4000 },
+        'v7-platinum-i': { display: 'Platinum I', tier: 'platinum', min_points: 3400 },
+      },
+    }), { status: 200 });
+  }
+  if (u.includes('/v2/profiles/pc/Flary.RJCT')) {
+    return new Response(JSON.stringify({
+      id: 'uuid-flary',
+      user_id: 'uuid-flary',
+      username: 'Flary.RJCT',
+      platform: 'pc',
+      level: 284,
+      leaderboard_position: null,
+      ranked_season_records: {
+        'split-fire': { season: 'split-fire', rank: 'v7-emerald-iii', max_rank: 'v7-diamond-v', rank_points: 3755, max_rank_points: 4042, rank_position: null },
+      },
+      ranked_solo_season_records: {
+        'split-fire': { season: 'split-fire', rank: 'v7-platinum-i', max_rank: 'v7-platinum-i', rank_points: 3420, max_rank_points: 3420, rank_position: null },
+      },
+      season_mode_records: {
+        'split-fire': {
+          'ranked-bomb': { wins: 31, losses: 19, abandons: 0, kills: 290, deaths: 210 },
+          'unranked-bomb': { wins: 5, losses: 5, abandons: 0, kills: 40, deaths: 40 },
+        },
+      },
+    }), { status: 200 });
+  }
+  if (u.includes('/v2/profiles/uuid-flary/matches')) {
+    return new Response(JSON.stringify([
+      {
+        id: 'match-latest',
+        started_at: '2026-12-10T14:00:00Z',
+        ranked_session: { created_at: '2026-12-10T14:00:00Z', rank_points: 3755, rank_points_delta: 41, wins: 1, losses: 0 },
+      },
+      {
+        id: 'match-prev',
+        started_at: '2026-12-10T13:00:00Z',
+        ranked_session: { created_at: '2026-12-10T13:00:00Z', rank_points: 3714, rank_points_delta: -22, wins: 0, losses: 1 },
+      },
+    ]), { status: 200 });
+  }
+  throw new Error(`Unexpected stats.cc fetch: ${u}`);
+};
+
+try {
+  const hReq = new Request('https://worker.example.com/api/health');
+  const hData = await (await worker.fetch(hReq, statsCcEnv)).json();
+  assert.equal(hData.rankProvider, 'stats.cc');
+  assert.equal(hData.hasRankApi, true);
+
+  const rReq = new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay');
+  const rData = await (await worker.fetch(rReq, statsCcEnv)).json();
+  assert.equal(rData.ok, true);
+  assert.equal(rData.provider, 'stats.cc');
+  assert.equal(rData.ranks.length, 1);
+  const f = rData.ranks[0];
+  assert.equal(f.source, 'stats.cc');
+  assert.equal(f.rankLabel, 'Emerald III');
+  assert.equal(f.maxRankLabel, 'Diamond V');
+  assert.equal(f.rankPoints, 3755);
+  assert.equal(f.seasonId, 'Y11S3');
+  assert.equal(f.wins, 31);
+  assert.equal(f.losses, 19);
+  assert.equal(f.lastDelta, 41, 'Expected +41 RP delta from stats.cc ranked_session');
+  assert.equal(f.soloRankPoints, 3420);
+  assert.equal(configCalls, 1);
+
+  // Second call reuses KV cached stats.cc config
+  await worker.fetch(new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay'), statsCcEnv);
+  assert.equal(configCalls, 1, 'Expected stats.cc config cached in KV');
+  console.log('✓ stats.cc v2 API provider, KV config cache & per-match RP session deltas verified');
+} finally {
+  globalThis.fetch = origFetch;
+}

@@ -25,10 +25,11 @@ Copy the returned `id` into `worker/wrangler.toml` (`id = "..."`), then set your
 # Passphrase required to upload/delete matches from the web app (viewing is public)
 npx wrangler secret put SYNC_SECRET
 
-# Optional: Ubisoft Connect credentials for Live Rank & RP lookups
-# (Use a dedicated Ubisoft account without 2FA enabled)
-npx wrangler secret put UBI_EMAIL
-npx wrangler secret put UBI_PASSWORD
+# Live Ranked 2.0 / 3.0 Rank & RP (Recommended: stats.cc Secret API key from https://developers.stats.cc)
+npx wrangler secret put STATSCC_API_KEY
+
+# Optional alternative: Arenyze R6 API key from https://r6.arenyze.com
+# npx wrangler secret put ARENYZE_API_KEY
 
 # 3. Deploy!
 npx wrangler deploy

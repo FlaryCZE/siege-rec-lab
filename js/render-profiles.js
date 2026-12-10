@@ -1,8 +1,8 @@
 // render-profiles.js — Multi-alias Player Profiles (Flary.RJCT, UncleRemix + TotallyNotRemix),
 // Season-by-Season Breakdown, Manual Ranked 2.0 RP & Rank Progression, ATK/DEF Splits, and Combat DNA.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=5';
-import { allProfileHandles, rpToRank } from './storage.js?v=5';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=6';
+import { allProfileHandles, rpToRank } from './storage.js?v=6';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -29,6 +29,31 @@ function formatShortTime(iso) {
   }
 }
 
+function rankColorForLabel(label) {
+  const s = String(label || '').toLowerCase();
+  if (s.includes('champion') || s.includes('legend')) return '#e24b75';
+  if (s.includes('diamond')) return '#7f8ff4';
+  if (s.includes('emerald')) return '#2ec27e';
+  if (s.includes('platinum')) return '#45c5d4';
+  if (s.includes('gold')) return '#e6b83a';
+  if (s.includes('silver')) return '#aeb8c4';
+  if (s.includes('bronze')) return '#c4864b';
+  if (s.includes('copper')) return '#b86842';
+  return '#8a98a9';
+}
+
+function resolveRankBadge(rp, explicitLabel) {
+  if (explicitLabel) {
+    return {
+      label: explicitLabel,
+      rp: Number.isFinite(rp) ? Math.round(rp) : 0,
+      color: rankColorForLabel(explicitLabel),
+    };
+  }
+  if (!rp || rp <= 0) return null;
+  return rpToRank(rp);
+}
+
 function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
   const entries = getProfileLiveRanks(profileObj, liveRanks);
   const handles = allProfileHandles(profileObj);
@@ -38,8 +63,8 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
       <div class="panel live-rank-panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">Live Ubisoft Connect Ranked 2.0</h2>
-            <div class="panel-sub">Automatic live Rank, RP, Peak Rank, and post-match RP delta snapshots for ${esc(handles.join(' & '))}</div>
+            <h2 class="panel-title">Live Ranked Stats &amp; RP</h2>
+            <div class="panel-sub">Automatic live Rank, RP, Peak Rank, and RP delta snapshots for ${esc(handles.join(' & '))}</div>
           </div>
           <button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Cloud &amp; Live Rank</button>
         </div>
@@ -51,8 +76,8 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
     <div class="panel live-rank-panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Live Ubisoft Connect Ranked 2.0</h2>
-          <div class="panel-sub">Pulled directly via your Cloudflare Worker proxy · Auto-tracks RP gain/loss snapshots</div>
+          <h2 class="panel-title">Live Ranked Stats &amp; RP</h2>
+          <div class="panel-sub">Pulled via your Cloudflare Worker (stats.cc / Arenyze) · Auto-tracks RP gain/loss sessions</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center">
           <button class="btn btn-sm btn-primary" id="prof-sync-rank" ${syncing ? 'disabled' : ''}>
@@ -65,14 +90,14 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
         ${entries.length === 0 ? `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <span style="font-size:13px;color:var(--text-secondary)">
-              Connected to Cloud API — click <strong>Refresh Live Rank</strong> to fetch current Ranked 2.0 RP for <strong>${esc(handles.join(', '))}</strong>.
+              Connected to Cloud API — click <strong>Refresh Live Rank</strong> to fetch current Ranked RP for <strong>${esc(handles.join(', '))}</strong>.
             </span>
           </div>
         ` : `
           <div class="live-rank-grid">
             ${entries.map(({ handle, data }) => {
-              const cur = rpToRank(data.rankPoints);
-              const peak = rpToRank(data.maxRankPoints);
+              const cur = resolveRankBadge(data.rankPoints, data.rankLabel);
+              const peak = resolveRankBadge(data.maxRankPoints, data.maxRankLabel);
               const kd = data.deaths > 0 ? (data.kills / data.deaths) : data.kills;
               const totalM = (data.wins || 0) + (data.losses || 0);
               const winPct = totalM > 0 ? (data.wins / totalM) * 100 : 0;
@@ -80,6 +105,12 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
               const deltaStr = delta !== null && delta !== undefined ? `${delta > 0 ? '+' : ''}${delta} RP` : '—';
               const deltaCol = delta > 0 ? 'var(--good)' : delta < 0 ? 'var(--bad)' : 'var(--text-muted)';
               const snaps = Array.isArray(data.snapshots) ? [...data.snapshots].reverse().slice(0, 6) : [];
+              const metaParts = [
+                data.seasonId ? String(data.seasonId) : '',
+                data.level ? `Lvl ${data.level}` : '',
+                data.source ? data.source : '',
+                `Updated ${formatShortTime(data.fetchedAt)}`,
+              ].filter(Boolean);
               return `
                 <div class="live-rank-card">
                   <div class="live-rank-top">
@@ -88,14 +119,15 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
                         <strong style="font-size:14px">${esc(data.name || handle)}</strong>
                         ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
                         ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
+                        ${data.soloRankPoints ? `<span class="tag tag-def">Solo ${esc(data.soloRankLabel || '')} (${data.soloRankPoints} RP)</span>` : ''}
                       </div>
                       <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">
-                        Updated ${esc(formatShortTime(data.fetchedAt))}
+                        ${esc(metaParts.join(' · '))}
                       </div>
                     </div>
                     ${cur ? `
                       <span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color};font-size:12.5px;padding:4px 10px">
-                        ${esc(cur.label)} · ${data.rankPoints} RP
+                        ${esc(cur.label)}${data.rankPoints ? ` · ${data.rankPoints} RP` : ''}
                       </span>
                     ` : '<span class="tag tag-neutral">Unranked</span>'}
                   </div>
@@ -103,7 +135,7 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
                   <div class="live-rank-metrics">
                     <div class="mini-stat">
                       <span>Peak Rank</span>
-                      <strong class="mono" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${esc(peak.label)} (${data.maxRankPoints})` : '—'}</strong>
+                      <strong class="mono" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${esc(peak.label)}${data.maxRankPoints ? ` (${data.maxRankPoints})` : ''}` : '—'}</strong>
                     </div>
                     <div class="mini-stat">
                       <span>Last RP Δ</span>
@@ -121,7 +153,7 @@ function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
 
                   ${snaps.length > 0 ? `
                     <div class="rp-snap-strip">
-                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">RP Snapshots:</span>
+                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">RP History:</span>
                       ${snaps.map((sn) => {
                         const dTxt = sn.delta !== null && sn.delta !== undefined
                           ? `<span style="color:${sn.delta > 0 ? 'var(--good)' : sn.delta < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${sn.delta > 0 ? '+' : ''}${sn.delta}</span>`
@@ -201,7 +233,7 @@ export function renderProfilesView(container, {
           ${trackedSummaries.map(({ profObj, stats, live }) => {
             const active = profObj.name.toLowerCase() === activeProfileObj.name.toLowerCase();
             const topLive = live.reduce((best, cur) => (!best || (cur.data.rankPoints || 0) > (best.data.rankPoints || 0)) ? cur : best, null);
-            const liveBadge = topLive ? rpToRank(topLive.data.rankPoints) : null;
+            const liveBadge = topLive ? resolveRankBadge(topLive.data.rankPoints, topLive.data.rankLabel) : null;
             return `
               <div class="tracked-card ${active ? 'active' : ''}" data-select-prof="${esc(profObj.name)}">
                 <div class="tracked-card-top">
@@ -379,7 +411,7 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
   const totalLean = p.posture.leanLeft + p.posture.leanCenter + p.posture.leanRight;
   const totalStance = p.posture.stand + p.posture.crouch + p.posture.prone;
   const bestLive = activeLiveRanks.reduce((b, cur) => (!b || (cur.data.rankPoints || 0) > (b.data.rankPoints || 0)) ? cur : b, null);
-  const heroRank = bestLive ? rpToRank(bestLive.data.rankPoints) : p.latestRank;
+  const heroRank = bestLive ? resolveRankBadge(bestLive.data.rankPoints, bestLive.data.rankLabel) : p.latestRank;
 
   return `
     <div class="panel">

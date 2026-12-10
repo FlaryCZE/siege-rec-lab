@@ -349,11 +349,13 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  text-decoration: none;
   transition: color 140ms ease;
 }
 
 .tab-btn:hover {
   color: var(--text-primary);
+  text-decoration: none;
 }
 
 .tab-btn.active {
@@ -1464,11 +1466,13 @@ input[type="range"] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  text-decoration: none;
   transition: color 140ms ease;
 }
 
 .subtab-btn:hover, .subtab-btn.active {
   color: var(--text-primary);
+  text-decoration: none;
 }
 
 .subtab-btn.active::after {

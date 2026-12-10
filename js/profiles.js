@@ -1,8 +1,8 @@
 // profiles.js — Multi-alias Player Profile analytics engine (e.g., Flary.RJCT, UncleRemix + TotallyNotRemix)
 // Computes per-season breakdowns, ATK/DEF splits, signature weapons/operators, maps, trends, and Ranked 2.0 RP.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=13';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=13';
+import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=14';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=14';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {

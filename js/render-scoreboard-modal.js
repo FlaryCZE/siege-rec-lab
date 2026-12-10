@@ -1,9 +1,9 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=13';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=13';
-import { renderOperatorIcon } from './operators.js?v=13';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=14';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=14';
+import { renderOperatorIcon } from './operators.js?v=14';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -439,6 +439,7 @@ export async function openStatsCcMatchModal({
   onOpenProfile,
   onOpenCloud,
   onUploadReplay,
+  onRequestClose,
 }) {
   const backdrop = document.getElementById('statscc-match-modal');
   const titleEl = document.getElementById('sb-modal-title');
@@ -486,7 +487,10 @@ export async function openStatsCcMatchModal({
         <button class="btn btn-sm btn-ghost" id="sb-copy-id" title="Copy stats.cc match UUID">Copy ID</button>
         <button class="btn btn-sm btn-ghost" id="btn-close-sb-modal">Close</button>
       `;
-      actionsEl.querySelector('#btn-close-sb-modal')?.addEventListener('click', closeStatsCcMatchModal);
+      actionsEl.querySelector('#btn-close-sb-modal')?.addEventListener('click', () => {
+        if (onRequestClose) onRequestClose();
+        else closeStatsCcMatchModal();
+      });
       actionsEl.querySelector('#sb-inspect-rec')?.addEventListener('click', () => {
         closeStatsCcMatchModal();
         onInspectMatch?.(recKey);

@@ -339,7 +339,43 @@ console.log('✓ CSV parser verified');
   assert.equal(radar.totalBannedPlayers, 1);
   assert.equal(radar.refundExpectedMatches, 1);
   assert.equal(radar.estimatedRpRefund, 24);
-  console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry & Cheater Radar verified`);
+
+  // Hash Sublink Router tests
+  const { parseHashRoute, buildHashFromState, buildPageTitle, profileSubtabHref } = await import('../js/router.js');
+  const rDefault = parseHashRoute('');
+  assert.equal(rDefault.tab, 'matchlog');
+  assert.equal(rDefault.isEmptyHash, true);
+
+  const rProf = parseHashRoute('#/profiles/Flary.RJCT/ranked?season=Y11S4');
+  assert.equal(rProf.tab, 'profiles');
+  assert.equal(rProf.profile, 'Flary.RJCT');
+  assert.equal(rProf.profileSubTab, 'ranked');
+  assert.equal(rProf.season, 'Y11S4');
+
+  const rAlias = parseHashRoute('#/radar');
+  assert.equal(rAlias.tab, 'profiles');
+  assert.equal(rAlias.profileSubTab, 'squad');
+
+  const rReplay = parseHashRoute('#/replay?match=Match-2026&round=Match-2026-R05&side=attack');
+  assert.equal(rReplay.tab, 'replay');
+  assert.equal(rReplay.match, 'Match-2026');
+  assert.equal(rReplay.round, 'Match-2026-R05');
+  assert.equal(rReplay.side, 'attack');
+
+  const rModal = parseHashRoute('#/matchlog?sb=3c4b3c00-f754-4288-96de-89d32d8766b5');
+  assert.equal(rModal.tab, 'matchlog');
+  assert.equal(rModal.scoreboardId, '3c4b3c00-f754-4288-96de-89d32d8766b5');
+
+  const built = buildHashFromState(
+    { activeTab: 'profiles', activeProfile: 'Flary.RJCT', profileSubTab: 'squad', seasonFilter: 'Y11S4' },
+    { type: 'scoreboard', matchId: 'uuid-123' },
+  );
+  assert.equal(built, '#/profiles/Flary.RJCT/squad?season=Y11S4&sb=uuid-123');
+  assert.equal(profileSubtabHref('Flary.RJCT', 'overview'), '#/profiles/Flary.RJCT');
+  assert.equal(profileSubtabHref('Flary.RJCT', 'ranked'), '#/profiles/Flary.RJCT/ranked');
+  assert.ok(buildPageTitle({ activeTab: 'profiles', activeProfile: 'Flary.RJCT', profileSubTab: 'squad' }).includes('Squad & Radar'));
+
+  console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry, Cheater Radar & Hash Router verified`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

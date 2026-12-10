@@ -8,10 +8,11 @@ import {
   computeRankedSessions,
   computeSquadChemistry,
   evaluateCheaterRadar,
-} from './profiles.js?v=13';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=13';
-import { renderOperatorIcon } from './operators.js?v=13';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=13';
+} from './profiles.js?v=14';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=14';
+import { renderOperatorIcon } from './operators.js?v=14';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=14';
+import { profileSubtabHref } from './router.js?v=14';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -114,6 +115,7 @@ export function renderProfilesView(container, args) {
     dataset,
     state,
     onSelectProfile,
+    onSelectSubTab,
     onAddTracked,
     onRemoveTracked,
     onAddAlias,
@@ -264,16 +266,16 @@ export function renderProfilesView(container, args) {
       <!-- Clean Sub-Tab Switcher inside Profile -->
       <div class="subtab-bar">
         <div class="subtabs">
-          <button class="subtab-btn ${subTab === 'overview' ? 'active' : ''}" data-prof-subtab="overview">Overview &amp; Splits</button>
-          <button class="subtab-btn ${subTab === 'ranked' ? 'active' : ''}" data-prof-subtab="ranked">
+          <a class="subtab-btn ${subTab === 'overview' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'overview', seasonFilter))}" data-prof-subtab="overview">Overview &amp; Splits</a>
+          <a class="subtab-btn ${subTab === 'ranked' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'ranked', seasonFilter))}" data-prof-subtab="ranked">
             Ranked &amp; RP Log
             ${allCcGames.length > 0 ? `<span class="subtab-count mono">${allCcGames.length}</span>` : ''}
-          </button>
-          <button class="subtab-btn ${subTab === 'squad' ? 'active' : ''}" data-prof-subtab="squad">
+          </a>
+          <a class="subtab-btn ${subTab === 'squad' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'squad', seasonFilter))}" data-prof-subtab="squad">
             Squad &amp; Radar
             ${radarInfo.flaggedMatchCount > 0 ? `<span class="subtab-count subtab-count-bad mono">${radarInfo.flaggedMatchCount}</span>` : ''}
-          </button>
-          <button class="subtab-btn ${subTab === 'dna' ? 'active' : ''}" data-prof-subtab="dna">Combat DNA</button>
+          </a>
+          <a class="subtab-btn ${subTab === 'dna' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'dna', seasonFilter))}" data-prof-subtab="dna">Combat DNA</a>
         </div>
         ${activeLiveRanks.length > 0 ? `
           <span style="font-size:11px;color:var(--text-muted)">
@@ -319,9 +321,16 @@ export function renderProfilesView(container, args) {
   });
 
   container.querySelectorAll('[data-prof-subtab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.profileSubTab = btn.dataset.profSubtab;
-      renderProfilesView(container, args);
+    btn.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      const nextSub = btn.dataset.profSubtab;
+      if (onSelectSubTab) {
+        onSelectSubTab(nextSub);
+      } else {
+        state.profileSubTab = nextSub;
+        renderProfilesView(container, args);
+      }
     });
   });
 

@@ -9,13 +9,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=13" />
-  <script src="./wasm/wasm_exec.js?v=13"></script>
+  <link rel="stylesheet" href="./styles.css?v=14" />
+  <script src="./wasm/wasm_exec.js?v=14"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
+      <a class="brand" href="#/matchlog" id="brand-home" style="text-decoration:none;color:inherit">
         <div class="brand-mark" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#ec9a29" stroke-width="1.8" />
@@ -30,7 +30,7 @@
             <span class="wasm-badge" id="wasm-badge">LOADING WASM…</span>
           </div>
         </div>
-      </div>
+      </a>
 
       <div class="topbar-controls">
         <select id="filter-season" aria-label="Filter by season"></select>
@@ -46,17 +46,17 @@
   <nav class="nav-bar" aria-label="Analytics sections">
     <div class="nav-inner">
       <div class="tabs">
-        <button class="tab-btn active" data-tab="matchlog">Match Log</button>
-        <button class="tab-btn" data-tab="profiles">Profiles</button>
+        <a class="tab-btn active" href="#/matchlog" data-tab="matchlog">Match Log</a>
+        <a class="tab-btn" href="#/profiles" data-tab="profiles">Profiles</a>
         <span class="nav-sep" aria-hidden="true"></span>
-        <button class="tab-btn" data-tab="overview">Overview</button>
-        <button class="tab-btn" data-tab="heatmap">Heatmaps</button>
-        <button class="tab-btn" data-tab="replay">2D Replay</button>
-        <button class="tab-btn" data-tab="weapons">Weapons</button>
-        <button class="tab-btn" data-tab="pacing">Pacing</button>
-        <button class="tab-btn" data-tab="intel">Intel</button>
+        <a class="tab-btn" href="#/overview" data-tab="overview">Overview</a>
+        <a class="tab-btn" href="#/heatmap" data-tab="heatmap">Heatmaps</a>
+        <a class="tab-btn" href="#/replay" data-tab="replay">2D Replay</a>
+        <a class="tab-btn" href="#/weapons" data-tab="weapons">Weapons</a>
+        <a class="tab-btn" href="#/pacing" data-tab="pacing">Pacing</a>
+        <a class="tab-btn" href="#/intel" data-tab="intel">Intel</a>
         <span class="nav-sep" aria-hidden="true"></span>
-        <button class="tab-btn" data-tab="info">Info</button>
+        <a class="tab-btn" href="#/info" data-tab="info">Info</a>
       </div>
       <div class="dataset-pill" id="dataset-pill"></div>
     </div>
@@ -282,6 +282,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=13"></script>
+  <script type="module" src="./js/app.js?v=14"></script>
 </body>
 </html>

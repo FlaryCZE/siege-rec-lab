@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=13';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=14';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -14,8 +14,8 @@ import {
   getBlueprintImage,
   drawCalibratedBlueprint,
   detectBombSite,
-} from './map-blueprints.js?v=13';
-import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=13';
+} from './map-blueprints.js?v=14';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=14';
 
 let animHandle = null;
 let activeKeyHandler = null;
@@ -40,7 +40,7 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-export function renderReplayView(container, { rounds, state, getDisplayName }) {
+export function renderReplayView(container, { rounds, state, getDisplayName, onRoundChange }) {
   stopReplayLoop();
   const playableRounds = (rounds || []).filter((r) => !r.isStatsCcFill);
   if (!playableRounds.length) {
@@ -723,7 +723,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     state.replay.zoom = 1;
     state.replay.panX = 0;
     state.replay.panY = 0;
-    renderReplayView(container, { rounds, state, getDisplayName });
+    onRoundChange?.(state.replay.roundId);
+    renderReplayView(container, { rounds, state, getDisplayName, onRoundChange });
   });
 
   container.querySelectorAll('#rp-floor-pills button').forEach((btn) => {
@@ -975,7 +976,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     state.replay.zoom = 1;
     state.replay.panX = 0;
     state.replay.panY = 0;
-    renderReplayView(container, { rounds, state, getDisplayName });
+    onRoundChange?.(state.replay.roundId);
+    renderReplayView(container, { rounds, state, getDisplayName, onRoundChange });
   };
 
   activeKeyHandler = (e) => {

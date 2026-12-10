@@ -37,7 +37,7 @@ const DEF_OPS = [
 ];
 
 const DEMO_NAMES = [
-  'Kestrel.R6', 'Vektor', 'Nyx_Siege', 'Brimstone', 'Taro',
+  'Flary.RJCT', 'Vektor', 'Nyx_Siege', 'Brimstone', 'Taro',
   'MirasGhost', 'Zedric', 'PulseCheck', 'Sable', 'Orchid',
 ];
 

@@ -5,6 +5,10 @@ function esc(s) {
 }
 
 export function renderPacingView(container, { analytics, getDisplayName, onOpenReplay }) {
+  if (!analytics.roundSummaries.length) {
+    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder to analyze time-to-plant, action pacing, and bombsite clusters.</div></div>`;
+    return;
+  }
   const { kpis, plantTimings, roundSummaries, siteClusters } = analytics;
   const fmtSec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}s`);
   const maxActionDur = Math.max(180, ...roundSummaries.map((r) => r.actionDuration));

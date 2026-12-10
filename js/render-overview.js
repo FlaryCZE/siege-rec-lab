@@ -4,7 +4,33 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-export function renderOverview(container, { analytics, rounds, state, getDisplayName, isRecordedBy, onOpenReplay }) {
+export function renderOverview(container, {
+  analytics,
+  rounds,
+  state,
+  getDisplayName,
+  getRawName,
+  isRecordedBy,
+  isTracked,
+  onToggleTrack,
+  onOpenProfile,
+  onOpenReplay,
+  onPickFolder,
+}) {
+  if (!rounds.length) {
+    container.innerHTML = `
+      <div class="panel">
+        <div class="empty-state" style="padding:44px 20px">
+          <div style="font-size:15px;color:var(--text-primary);font-weight:600;margin-bottom:6px">No matches imported yet</div>
+          <div style="margin-bottom:14px">Import your <code>MatchReplay</code> folder or drag match folders onto this window to populate the scoreboard.</div>
+          <button class="btn btn-primary btn-sm" id="ov-empty-import">Select MatchReplay / Match Folder</button>
+        </div>
+      </div>
+    `;
+    container.querySelector('#ov-empty-import').addEventListener('click', onPickFolder);
+    return;
+  }
+
   const { kpis, scoreboard, roundSummaries, operators, bans } = analytics;
   const sortKey = state.scoreboardSort?.key || 'kostPct';
   const sortDir = state.scoreboardSort?.dir || 'desc';
@@ -19,7 +45,6 @@ export function renderOverview(container, { analytics, rounds, state, getDisplay
   const fmtSec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}s`);
   const fmtPct = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}%`);
 
-  // Aggregate warnings & confidence from loaded rounds
   const allWarnings = [];
   const confMap = new Map();
   const seasons = new Set();
@@ -100,7 +125,7 @@ export function renderOverview(container, { analytics, rounds, state, getDisplay
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Player Telemetry Scoreboard</h2>
-          <div class="panel-sub">KOST = Kill, Objective (plant/disable), Survived, or Traded (&le;5s) · Click column headers to sort</div>
+          <div class="panel-sub">Click any player name to open their Profile · ★ Pin to Tracked Profiles · Click headers to sort</div>
         </div>
       </div>
       <div class="table-wrap">
@@ -125,13 +150,16 @@ export function renderOverview(container, { analytics, rounds, state, getDisplay
           </thead>
           <tbody>
             ${sortedBoard.map((p) => {
-              const isFocus = state.playerFilter === p.player || isRecordedBy(p.player);
+              const rawName = getRawName ? getRawName(p.player) : p.player;
+              const tracked = isTracked && isTracked(rawName);
+              const isFocus = state.playerFilter === p.player || isRecordedBy(p.player) || tracked;
               return `
-                <tr class="${isFocus ? 'highlight-row' : ''}" data-focus-player="${esc(p.player)}" style="cursor:pointer">
+                <tr class="${isFocus ? 'highlight-row' : ''}">
                   <td>
                     <div class="player-cell">
+                      <button class="star-btn ${tracked ? 'on' : ''}" data-track-name="${esc(rawName)}" title="${tracked ? 'Remove from tracked profiles' : 'Pin to tracked profiles'}">${tracked ? '★' : '☆'}</button>
                       <span class="team-dot t${p.team}"></span>
-                      <strong>${esc(getDisplayName(p.player))}</strong>
+                      <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(getDisplayName(p.player))}</strong>
                       ${isRecordedBy(p.player) ? '<span class="you-pill">YOU</span>' : ''}
                     </div>
                   </td>
@@ -237,7 +265,8 @@ export function renderOverview(container, { analytics, rounds, state, getDisplay
     </div>
   `;
 
-  // Wire sorting & round-click events
+  // Wire sorting, round-click, profile, and track events
+  const argsObj = { analytics, rounds, state, getDisplayName, getRawName, isRecordedBy, isTracked, onToggleTrack, onOpenProfile, onOpenReplay, onPickFolder };
   container.querySelectorAll('th.sortable').forEach((th) => {
     th.addEventListener('click', () => {
       const key = th.dataset.sort;
@@ -246,11 +275,17 @@ export function renderOverview(container, { analytics, rounds, state, getDisplay
       } else {
         state.scoreboardSort = { key, dir: 'desc' };
       }
-      renderOverview(container, { analytics, rounds, state, getDisplayName, isRecordedBy, onOpenReplay });
+      renderOverview(container, argsObj);
     });
   });
 
   container.querySelectorAll('[data-open-round]').forEach((btn) => {
     btn.addEventListener('click', () => onOpenReplay(btn.dataset.openRound));
+  });
+  container.querySelectorAll('[data-open-prof]').forEach((el) => {
+    el.addEventListener('click', () => onOpenProfile && onOpenProfile(el.dataset.openProf));
+  });
+  container.querySelectorAll('[data-track-name]').forEach((btn) => {
+    btn.addEventListener('click', () => onToggleTrack && onToggleTrack(btn.dataset.trackName));
   });
 }

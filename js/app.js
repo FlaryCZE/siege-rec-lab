@@ -1,9 +1,13 @@
-// app.js — Main state controller, global filters, privacy anonymizer, drag-and-drop ingestion, and tab routing.
+// app.js — Main state controller: Match Log, Player Profiles (Flary.RJCT pre-pinned),
+// bulk multi-folder import with additive merging & progress bar, IndexedDB persistence, and tab routing.
 
-import { collectDroppedFiles, ingestFiles } from './parser.js';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js';
 import { RecExportWasmBridge } from './wasm-bridge.js';
 import { createDemoDataset } from './sample-data.js';
 import { computeAnalytics } from './analytics.js';
+import { loadTrackedProfiles, saveTrackedProfiles, loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB } from './storage.js';
+import { renderMatchLogView } from './render-matchlog.js';
+import { renderProfilesView } from './render-profiles.js';
 import { renderOverview } from './render-overview.js';
 import { renderHeatmapView } from './render-heatmap.js';
 import { renderReplayView, stopReplayLoop } from './render-replay.js';
@@ -13,14 +17,26 @@ import { renderIntelView } from './render-intel.js';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
+const emptyDataset = () => ({ matches: [], rounds: [], hasIdentity: false });
+
 const state = {
-  dataset: null,
-  isDemo: true,
-  activeTab: 'overview',
+  dataset: emptyDataset(),
+  isDemo: false,
+  activeTab: 'matchlog',
   matchFilter: 'all',
   sideFilter: 'all',
   playerFilter: 'all',
-  anonymize: false, // false = show identity.json names when available; true = force P1..P10
+  anonymize: false,
+  trackedProfiles: loadTrackedProfiles(), // Pre-seeded with ['Flary.RJCT']
+  activeProfile: null,
+  matchLog: {
+    search: '',
+    map: 'all',
+    result: 'all',
+    sort: 'newest',
+    perspective: '',
+    expandedKey: null,
+  },
   scoreboardSort: { key: 'kostPct', dir: 'desc' },
   heatmap: {
     map: null,
@@ -43,7 +59,11 @@ const state = {
     showCones: true,
   },
   healthRoundId: null,
+  importCancelRequested: false,
 };
+
+state.activeProfile = state.trackedProfiles[0] || 'Flary.RJCT';
+state.matchLog.perspective = state.trackedProfiles[0] || 'Flary.RJCT';
 
 function getActiveMatchObj() {
   if (!state.dataset) return null;
@@ -57,13 +77,11 @@ function getFilteredRounds() {
   return state.dataset.rounds.filter((r) => r.matchKey === state.matchFilter);
 }
 
-function getDisplayName(playerLabel) {
-  if (!playerLabel) return 'Unknown';
-  if (state.anonymize) return playerLabel;
-  // Look up name in active match or across matches
+function getRawName(playerLabel) {
+  if (!playerLabel) return '';
   const m = getActiveMatchObj();
   if (m && m.identities.has(playerLabel)) return m.identities.get(playerLabel);
-  if (state.matchFilter === 'all' && state.dataset) {
+  if (state.dataset) {
     for (const match of state.dataset.matches) {
       if (match.identities.has(playerLabel)) return match.identities.get(playerLabel);
     }
@@ -71,15 +89,50 @@ function getDisplayName(playerLabel) {
   return playerLabel;
 }
 
+function getDisplayName(playerLabel) {
+  if (!playerLabel) return 'Unknown';
+  if (state.anonymize) return playerLabel;
+  return getRawName(playerLabel) || playerLabel;
+}
+
 function isRecordedBy(playerLabel) {
+  if (!state.dataset) return false;
   const m = getActiveMatchObj();
-  return Boolean(m && m.recordedBy && m.recordedBy === playerLabel);
+  if (m && m.recordedBy && m.recordedBy === playerLabel) return true;
+  if (state.matchFilter === 'all') {
+    return state.dataset.matches.some((mx) => mx.recordedBy === playerLabel);
+  }
+  return false;
+}
+
+function isTracked(name) {
+  if (!name) return false;
+  const q = String(name).trim().toLowerCase();
+  return state.trackedProfiles.some((t) => t.toLowerCase() === q);
+}
+
+function toggleTrackPlayer(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return;
+  if (isTracked(clean)) {
+    state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.filter((t) => t.toLowerCase() !== clean.toLowerCase()));
+  } else {
+    state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, clean]);
+  }
+  renderActiveView();
+}
+
+function openProfile(name) {
+  state.activeProfile = name;
+  state.activeTab = 'profiles';
+  renderActiveView();
 }
 
 function syncSelectors() {
   const matchSel = document.getElementById('filter-match');
   const playerSel = document.getElementById('filter-player');
   const privacyBtn = document.getElementById('btn-privacy');
+  const clearBtn = document.getElementById('btn-clear-matches');
   const datasetPill = document.getElementById('dataset-pill');
   const banner = document.getElementById('status-banner');
 
@@ -87,20 +140,20 @@ function syncSelectors() {
   matchSel.innerHTML = `<option value="all">All Matches (${matches.length})</option>` +
     matches.map((m) => {
       const score = m.finalScore ? `${m.finalScore.team0}-${m.finalScore.team1}` : `${m.rounds.length}R`;
-      return `<option value="${m.key}" ${state.matchFilter === m.key ? 'selected' : ''}>${m.key} · ${m.map} (${score})</option>`;
+      const mapClean = String(m.map || 'Map').replace(/Y\d+$/, '');
+      return `<option value="${m.key}" ${state.matchFilter === m.key ? 'selected' : ''}>${mapClean} (${score}) · ${m.dateLabel || m.key}</option>`;
     }).join('');
   if (state.matchFilter !== 'all' && !matches.some((m) => m.key === state.matchFilter)) {
     state.matchFilter = 'all';
   }
   matchSel.value = state.matchFilter;
 
-  // Players in filtered rounds
   const rounds = getFilteredRounds();
   const playerSet = new Set();
   for (const r of rounds) for (const p of r.players) if (p.player) playerSet.add(p.player);
   const players = Array.from(playerSet).sort((a, b) => {
-    const na = parseInt(a.replace(/\D/g, ''), 10) || 99;
-    const nb = parseInt(b.replace(/\D/g, ''), 10) || 99;
+    const na = parseInt(a.replace(/\D/g, ''), 10) || 999;
+    const nb = parseInt(b.replace(/\D/g, ''), 10) || 999;
     return na - nb || a.localeCompare(b);
   });
 
@@ -112,15 +165,17 @@ function syncSelectors() {
   privacyBtn.classList.toggle('active', state.anonymize);
   privacyBtn.textContent = state.anonymize ? 'Privacy: P1–P10' : (state.dataset?.hasIdentity ? 'Names: Visible' : 'Privacy: P1–P10');
 
-  datasetPill.innerHTML = state.isDemo
-    ? `<span class="tag tag-warn">DEMO DATA</span><span>${matches.length} matches · ${state.dataset.rounds.length} rounds</span>`
-    : `<span class="tag tag-good">LOCAL REPLAYS</span><span>${matches.length} matches · ${state.dataset.rounds.length} rounds</span>`;
+  clearBtn.style.display = matches.length > 0 ? 'inline-flex' : 'none';
 
-  if (state.isDemo) {
-    banner.style.display = 'flex';
+  if (matches.length === 0) {
+    datasetPill.innerHTML = `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
+  } else if (state.isDemo) {
+    datasetPill.innerHTML = `<span class="tag tag-warn">SAMPLE DEMO</span><span>${matches.length}M · ${state.dataset.rounds.length}R</span>`;
   } else {
-    banner.style.display = 'none';
+    datasetPill.innerHTML = `<span class="tag tag-good">LOCAL LOG</span><span>${matches.length}M · ${state.dataset.rounds.length}R</span>`;
   }
+
+  banner.style.display = state.isDemo && matches.length > 0 ? 'flex' : 'none';
 }
 
 function renderActiveView() {
@@ -147,11 +202,95 @@ function renderActiveView() {
     renderActiveView();
   };
 
+  const inspectMatch = (matchKey) => {
+    state.matchFilter = matchKey;
+    state.playerFilter = 'all';
+    state.activeTab = 'overview';
+    syncSelectors();
+    renderActiveView();
+  };
+
+  const openMatchHeatmap = (matchKey) => {
+    state.matchFilter = matchKey;
+    state.heatmap.map = null;
+    state.activeTab = 'heatmap';
+    syncSelectors();
+    renderActiveView();
+  };
+
+  const openPlayerHeatmap = (playerLabel) => {
+    state.matchFilter = 'all';
+    state.playerFilter = playerLabel || 'all';
+    state.heatmap.layer = 'deaths';
+    state.activeTab = 'heatmap';
+    syncSelectors();
+    renderActiveView();
+  };
+
+  const pickFolder = () => document.getElementById('input-export-folder')?.click();
+  const pickRecFiles = () => document.getElementById('input-rec-files')?.click();
+
   const container = document.getElementById(`view-${state.activeTab}`);
   if (!container) return;
 
-  if (state.activeTab === 'overview') {
-    renderOverview(container, { analytics, rounds, state, getDisplayName, isRecordedBy, onOpenReplay: openReplay });
+  if (state.activeTab === 'matchlog') {
+    renderMatchLogView(container, {
+      dataset: state.dataset,
+      state,
+      getDisplayName,
+      isTracked,
+      onToggleTrack: toggleTrackPlayer,
+      onOpenProfile: openProfile,
+      onInspectMatch: inspectMatch,
+      onOpenReplay: openReplay,
+      onOpenHeatmap: openMatchHeatmap,
+      onDeleteMatch: async (matchKey) => {
+        const next = removeMatchFromDataset(state.dataset, matchKey);
+        await setDataset(next, state.isDemo && next.matches.length > 0, !state.isDemo);
+      },
+      onOpenImport: openModal,
+      onPickFolder: pickFolder,
+      onPickRecFiles: pickRecFiles,
+      onClearAll: clearAllMatches,
+    });
+  } else if (state.activeTab === 'profiles') {
+    renderProfilesView(container, {
+      dataset: state.dataset,
+      state,
+      onSelectProfile: (name) => {
+        state.activeProfile = name;
+        renderActiveView();
+      },
+      onAddTracked: (name) => {
+        state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, name]);
+        state.activeProfile = name;
+        renderActiveView();
+      },
+      onRemoveTracked: (name) => {
+        state.trackedProfiles = saveTrackedProfiles(state.trackedProfiles.filter((t) => t.toLowerCase() !== name.toLowerCase()));
+        if (state.activeProfile?.toLowerCase() === name.toLowerCase()) {
+          state.activeProfile = state.trackedProfiles[0] || '';
+        }
+        renderActiveView();
+      },
+      onInspectMatch: inspectMatch,
+      onOpenPlayerHeatmap: openPlayerHeatmap,
+      onPickFolder: pickFolder,
+    });
+  } else if (state.activeTab === 'overview') {
+    renderOverview(container, {
+      analytics,
+      rounds,
+      state,
+      getDisplayName,
+      getRawName,
+      isRecordedBy,
+      isTracked,
+      onToggleTrack: toggleTrackPlayer,
+      onOpenProfile: openProfile,
+      onOpenReplay: openReplay,
+      onPickFolder: pickFolder,
+    });
   } else if (state.activeTab === 'heatmap') {
     renderHeatmapView(container, { analytics, rounds, state, getDisplayName });
   } else if (state.activeTab === 'replay') {
@@ -165,7 +304,7 @@ function renderActiveView() {
   }
 }
 
-function loadDataset(dataset, isDemo = false) {
+async function setDataset(dataset, isDemo = false, persist = true) {
   state.dataset = dataset;
   state.isDemo = isDemo;
   state.matchFilter = 'all';
@@ -176,10 +315,19 @@ function loadDataset(dataset, isDemo = false) {
   state.replay.t = null;
   state.replay.playing = false;
   state.healthRoundId = dataset.rounds[0]?.id || null;
-  // Show real names automatically when identity.json / .rec names are present; anonymous otherwise
-  state.anonymize = !dataset.hasIdentity;
+  state.anonymize = dataset.matches.length > 0 ? !dataset.hasIdentity : false;
   syncSelectors();
   renderActiveView();
+
+  if (persist && !isDemo) {
+    saveRoundsToDB(dataset.rounds);
+  }
+}
+
+async function clearAllMatches() {
+  await clearRoundsFromDB();
+  state.matchLog.expandedKey = null;
+  await setDataset(emptyDataset(), false, false);
 }
 
 function appendImportLog(msg) {
@@ -192,36 +340,73 @@ function appendImportLog(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
+function updateProgressUI(visible, current = 0, total = 0, label = '') {
+  const wrap = document.getElementById('import-progress');
+  const bar = document.getElementById('import-progress-bar');
+  const txt = document.getElementById('import-progress-text');
+  if (!wrap) return;
+  wrap.classList.toggle('visible', visible);
+  const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+  bar.style.width = `${pct}%`;
+  txt.textContent = label || (total > 0 ? `Processing ${current} / ${total} (${pct}%)` : 'Preparing…');
+}
+
 async function handleIncomingFiles(files) {
   const logEl = document.getElementById('import-log');
   if (logEl) {
     logEl.innerHTML = '';
     logEl.classList.add('visible');
   }
+  state.importCancelRequested = false;
   openModal();
+  updateProgressUI(true, 0, files.length, `Scanning ${files.length} file(s)…`);
   appendImportLog(`Scanning ${files.length} file(s) locally (zero upload)...`);
+
   const includeRecNames = Boolean(document.getElementById('chk-rec-names')?.checked);
+  const appendMode = Boolean(document.getElementById('chk-append')?.checked) && !state.isDemo && state.dataset.rounds.length > 0;
 
   try {
-    const dataset = await ingestFiles(files, {
+    const incoming = await ingestFiles(files, {
       wasmBridge,
       includeRecNames,
       onLog: appendImportLog,
+      onProgress: ({ current, total, file }) => {
+        const shortFile = String(file || '').split('/').pop();
+        updateProgressUI(true, current, total, `Decoding ${current}/${total} — ${shortFile}`);
+      },
+      shouldCancel: () => state.importCancelRequested,
     });
-    if (dataset.rounds.length === 0) {
-      appendImportLog('No valid recexport CSV/JSON/XLSX or .rec replay rounds were found.');
+
+    if (incoming.rounds.length === 0) {
+      updateProgressUI(false);
+      appendImportLog('No valid .rec replay files or recexport CSV/JSON/XLSX folders were found.');
       return;
     }
-    appendImportLog(`Done! Imported ${dataset.matches.length} match(es), ${dataset.rounds.length} round(s).`);
-    loadDataset(dataset, false);
-    setTimeout(() => closeModal(), 650);
+
+    let finalDataset = incoming;
+    if (appendMode) {
+      const merged = mergeDatasets(state.dataset, incoming);
+      finalDataset = merged.dataset;
+      appendImportLog(`Merged! Added ${merged.addedRounds} new round(s)${merged.skippedDupes ? `, skipped ${merged.skippedDupes} duplicate(s)` : ''}. Total: ${finalDataset.matches.length} match(es), ${finalDataset.rounds.length} round(s).`);
+    } else {
+      appendImportLog(`Done! Imported ${finalDataset.matches.length} match(es), ${finalDataset.rounds.length} round(s).`);
+    }
+
+    updateProgressUI(true, 1, 1, `Imported ${finalDataset.matches.length} match(es) · ${finalDataset.rounds.length} round(s)`);
+    await setDataset(finalDataset, false, true);
+    setTimeout(() => {
+      updateProgressUI(false);
+      closeModal();
+    }, 700);
   } catch (err) {
+    updateProgressUI(false);
     appendImportLog(`Error: ${err.message || err}`);
   }
 }
 
 function exportScoreboardCSV() {
   const rounds = getFilteredRounds();
+  if (!rounds.length) return;
   const analytics = computeAnalytics(rounds, {
     sideFilter: state.sideFilter,
     playerFilter: state.playerFilter,
@@ -252,7 +437,7 @@ function closeModal() {
   document.getElementById('import-modal').classList.remove('open');
 }
 
-function initUI() {
+async function initUI() {
   // Navigation tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -296,14 +481,23 @@ function initUI() {
   });
 
   document.getElementById('btn-export-csv').addEventListener('click', exportScoreboardCSV);
+  document.getElementById('btn-clear-matches').addEventListener('click', clearAllMatches);
+  document.getElementById('btn-banner-clear').addEventListener('click', clearAllMatches);
+  document.getElementById('btn-modal-clear').addEventListener('click', async () => {
+    await clearAllMatches();
+    closeModal();
+  });
+
   document.getElementById('btn-open-import').addEventListener('click', openModal);
-  document.getElementById('btn-banner-import').addEventListener('click', openModal);
   document.getElementById('btn-close-modal').addEventListener('click', closeModal);
+  document.getElementById('btn-cancel-import').addEventListener('click', () => {
+    state.importCancelRequested = true;
+  });
   document.getElementById('import-modal').addEventListener('click', (e) => {
     if (e.target.id === 'import-modal') closeModal();
   });
-  document.getElementById('btn-load-demo').addEventListener('click', () => {
-    loadDataset(createDemoDataset(), true);
+  document.getElementById('btn-load-demo').addEventListener('click', async () => {
+    await setDataset(createDemoDataset(), true, false);
     closeModal();
   });
 
@@ -334,7 +528,7 @@ function initUI() {
     if (files.length) handleIncomingFiles(files);
   });
 
-  // Full-window drag and drop
+  // Full-window drag and drop (supports dragging multiple Match folders at once!)
   let dragDepth = 0;
   const overlay = document.getElementById('global-drag-overlay');
   window.addEventListener('dragenter', (e) => {
@@ -365,8 +559,13 @@ function initUI() {
     }
   });
 
-  // Load initial demo dataset immediately
-  loadDataset(createDemoDataset(), true);
+  // Restore any user-imported matches from local IndexedDB; start cleanly empty if none exist (no preloaded demo!)
+  const savedRounds = await loadRoundsFromDB();
+  if (savedRounds.length > 0) {
+    await setDataset(organizeDataset(savedRounds), false, false);
+  } else {
+    await setDataset(emptyDataset(), false, false);
+  }
 
   // Initialize Go WASM .rec decoder in background
   const badge = document.getElementById('wasm-badge');
@@ -374,10 +573,10 @@ function initUI() {
     if (ok) {
       badge.classList.add('ready');
       badge.textContent = 'WASM .rec READY';
-      badge.title = `${wasmBridge.version} loaded — drop raw .rec files directly`;
+      badge.title = `${wasmBridge.version} loaded — drop raw MatchReplay folders or .rec files directly`;
     } else {
       badge.textContent = 'CSV / XLSX MODE';
-      badge.title = `WASM unavailable (${wasmBridge.error}). Serve over HTTP to enable direct .rec decoding; CSV/JSON/XLSX works offline.`;
+      badge.title = `WASM unavailable (${wasmBridge.error}).`;
     }
   });
 }

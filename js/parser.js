@@ -524,8 +524,35 @@ const KNOWN_TABLES = new Set([
   'pings', 'impacts', 'inventory', 'reloads', 'equipped',
 ]);
 
-// Group uploaded/dropped File objects into matches & rounds (supports CSV/JSON folders, XLSX, and .rec via WASM)
-export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true, onLog = () => {} } = {}) {
+const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+export function parseReplayDateTime(rawDate, fallbackName = '') {
+  const candidates = [String(rawDate || ''), String(fallbackName || '')];
+  for (const s of candidates) {
+    // Matches Ubisoft "2026-12-08-20-15-33", "Match-2026-12-08_20-15-33-4242", or "2026-12-08 20:15:33"
+    const m = s.match(/(\d{4})-(\d{2})-(\d{2})[_T -](\d{2})[:-](\d{2})(?:[:-](\d{2}))?/);
+    if (m) {
+      const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+      if (!Number.isNaN(dt.getTime())) {
+        const dateLabel = dt.toLocaleString(undefined, {
+          month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
+        return { timestamp: dt.getTime(), dateLabel };
+      }
+    }
+  }
+  return { timestamp: 0, dateLabel: '' };
+}
+
+// Group uploaded/dropped File objects into matches & rounds (supports whole MatchReplay/ folders,
+// multiple Match-... folders, CSV/JSON recexport folders, XLSX, and raw .rec via WASM).
+export async function ingestFiles(fileList, {
+  wasmBridge,
+  includeRecNames = true,
+  onLog = () => {},
+  onProgress = () => {},
+  shouldCancel = () => false,
+} = {}) {
   const files = Array.from(fileList || []);
   const recFiles = [];
   const folderGroups = new Map(); // folderPath -> { json, identity, tables, xlsx }
@@ -546,13 +573,10 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
         folderGroups.set(dir, { dir, roundJson: null, identity: null, tables: {}, xlsx: null });
       }
       const g = folderGroups.get(dir);
-      if (base === 'round.json') {
-        g.roundJson = f;
-      } else if (base === 'identity.json') {
-        g.identity = f;
-      } else if (base.endsWith('.xlsx')) {
-        g.xlsx = f;
-      } else if (base.endsWith('.csv')) {
+      if (base === 'round.json') g.roundJson = f;
+      else if (base === 'identity.json') g.identity = f;
+      else if (base.endsWith('.xlsx')) g.xlsx = f;
+      else if (base.endsWith('.csv')) {
         const key = base.slice(0, -4);
         if (KNOWN_TABLES.has(key)) g.tables[key] = f;
       }
@@ -560,12 +584,20 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
   }
 
   const rounds = [];
+  const totalWork = folderGroups.size + recFiles.length;
+  let doneWork = 0;
 
   // 1. Parse recexport CSV/JSON/XLSX folders
   for (const [dir, g] of folderGroups.entries()) {
+    if (shouldCancel()) {
+      onLog('Import canceled by user.');
+      break;
+    }
     const parts = dir.split('/').filter(Boolean);
-    let roundKey = parts[parts.length - 1] || 'round-01';
+    const roundKey = parts[parts.length - 1] || 'round-01';
     let matchKey = parts.length >= 2 ? parts[parts.length - 2] : 'match-01';
+
+    onProgress({ current: doneWork, total: totalWork, file: dir, matchName: matchKey });
 
     let roundInfo = null;
     if (g.roundJson) {
@@ -584,6 +616,8 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
         onLog(`Warning: could not parse ${dir}/identity.json (${err.message})`);
       }
     }
+
+    if (identity?.match_id) matchKey = `match-${identity.match_id.slice(0, 12)}`;
 
     const tables = {};
     const csvKeys = Object.keys(g.tables);
@@ -604,13 +638,17 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
 
     if (Object.keys(tables).length > 0 || roundInfo) {
       const rnd = normalizeRound({ matchKey, roundKey, roundInfo, identity, tables });
+      rnd.sourceHint = dir;
       rounds.push(rnd);
-      onLog(`Loaded ${rnd.matchKey}/${rnd.roundKey} — ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events, ${rnd.positions.length} pos)`);
+      onLog(`Loaded ${rnd.matchKey}/${rnd.roundKey} — ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events)`);
     }
+    doneWork++;
+    onProgress({ current: doneWork, total: totalWork, file: dir, matchName: matchKey });
+    await yieldFrame();
   }
 
-  // 2. Parse raw .rec files directly via Go WASM engine
-  if (recFiles.length > 0) {
+  // 2. Parse raw .rec files directly via Go WASM engine (supports entire MatchReplay/ folder trees!)
+  if (recFiles.length > 0 && !shouldCancel()) {
     if (!wasmBridge || !wasmBridge.isReady()) {
       onLog(`Found ${recFiles.length} .rec file(s). Loading in-browser Go WASM recexport decoder...`);
       if (wasmBridge) await wasmBridge.init();
@@ -618,60 +656,83 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
     if (!wasmBridge || !wasmBridge.isReady()) {
       onLog(`Error: WASM .rec decoder unavailable. Run recexport first and drop the exported CSV/JSON folder.`);
     } else {
-      // Group .rec files by match name / match ID, sorted by round
       const recRoundRe = /^(Match-.+)-R(\d{1,3})\.rec$/i;
       const uuidRoundRe = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-(\d{1,3})\.rec$/i;
 
       const prepared = [];
       for (const item of recFiles) {
-        const buf = new Uint8Array(await item.file.arrayBuffer());
         const base = item.file.name;
-        let matchGroup = item.dir || 'rec-match';
+        const folderBase = item.dir.split('/').filter(Boolean).pop() || '';
+        let matchGroup = folderBase && /^match-/i.test(folderBase) ? folderBase : (item.dir || 'rec-match');
         let roundOrder = 1;
+        let prettyMatchKey = matchGroup;
+
         const m1 = base.match(recRoundRe);
         const m2 = base.match(uuidRoundRe);
         if (m1) {
-          matchGroup = `${item.dir}/${m1[1].toLowerCase()}`;
+          matchGroup = m1[1].toLowerCase();
+          prettyMatchKey = m1[1];
           roundOrder = Number(m1[2]);
         } else if (m2) {
-          matchGroup = `${item.dir}/${m2[1].toLowerCase()}`;
+          matchGroup = m2[1].toLowerCase();
+          prettyMatchKey = `Match-${m2[1].slice(0, 8)}`;
           roundOrder = Number(m2[2]) + 1;
-        } else {
-          const peek = wasmBridge.peek(buf);
-          if (peek.ok && peek.matchId) {
-            matchGroup = `id-${peek.matchId}`;
-            roundOrder = peek.round || 1;
-          }
         }
-        prepared.push({ ...item, buf, matchGroup, roundOrder });
+        prepared.push({ ...item, matchGroup, prettyMatchKey, roundOrder, needsPeek: !m1 && !m2 });
       }
 
+      // Sort by match folder/stem then round order so labeler assigns P1..P10 consistently per match
       prepared.sort((a, b) => a.matchGroup.localeCompare(b.matchGroup) || a.roundOrder - b.roundOrder);
       wasmBridge.resetMatch('*');
 
-      const matchAliases = new Map();
-      let matchCounter = 1;
+      const distinctMatches = new Set(prepared.map((p) => p.matchGroup)).size;
+      onLog(`Detected ${recFiles.length} .rec file(s) across ${distinctMatches} match folder(s). Decoding locally...`);
+
       for (const item of prepared) {
-        if (!matchAliases.has(item.matchGroup)) {
-          matchAliases.set(item.matchGroup, `match-${String(matchCounter++).padStart(2, '0')}`);
+        if (shouldCancel()) {
+          onLog('Import canceled by user (keeping rounds decoded so far).');
+          break;
         }
-        const matchKey = matchAliases.get(item.matchGroup);
-        onLog(`Decoding ${item.file.name} via WASM (100% local)...`);
-        const res = wasmBridge.decode(item.buf, item.matchGroup, 10, includeRecNames);
+        onProgress({ current: doneWork, total: totalWork, file: item.file.name, matchName: item.prettyMatchKey });
+        await yieldFrame();
+
+        const buf = new Uint8Array(await item.file.arrayBuffer());
+        let groupKey = item.matchGroup;
+        let prettyKey = item.prettyMatchKey;
+        let roundOrd = item.roundOrder;
+
+        if (item.needsPeek) {
+          const peek = wasmBridge.peek(buf);
+          if (peek.ok && peek.matchId) {
+            groupKey = `id-${peek.matchId}`;
+            prettyKey = `Match-${peek.matchId.slice(0, 10)}`;
+            roundOrd = peek.round || 1;
+          }
+        }
+
+        const res = wasmBridge.decode(buf, groupKey, 10, includeRecNames);
+        doneWork++;
         if (!res.ok) {
           onLog(`SKIPPED ${item.file.name}: ${res.error}`);
+          onProgress({ current: doneWork, total: totalWork, file: item.file.name, matchName: prettyKey });
           continue;
         }
-        const rn = (res.roundInfo && res.roundInfo.round) || item.roundOrder;
+
+        const rn = (res.roundInfo && res.roundInfo.round) || roundOrd;
+        // Prefer deterministic key combining match stem or matchId so re-importing deduplicates cleanly
+        const stableMatchKey = prettyKey || (res.matchId ? `Match-${res.matchId.slice(0, 12)}` : 'Match-01');
         const rnd = normalizeRound({
-          matchKey,
+          matchKey: stableMatchKey,
           roundKey: `round-${String(rn).padStart(2, '0')}`,
           roundInfo: res.roundInfo,
           identity: res.identity || null,
           tables: res.tables || {},
         });
+        rnd.matchId = res.matchId || res.identity?.match_id || stableMatchKey;
+        rnd.sourceHint = item.rel || item.file.name;
         rounds.push(rnd);
-        onLog(`Decoded ${item.file.name} → ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events, ${rnd.positions.length} pos)`);
+        onLog(`✓ ${item.file.name} → ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events)`);
+        onProgress({ current: doneWork, total: totalWork, file: item.file.name, matchName: stableMatchKey });
       }
     }
   }
@@ -679,12 +740,45 @@ export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true
   return organizeDataset(rounds);
 }
 
+export function mergeDatasets(existingDataset, incomingDataset) {
+  const existingRounds = existingDataset?.rounds || [];
+  const incomingRounds = incomingDataset?.rounds || [];
+  const byDedupKey = new Map();
+  let addedRounds = 0;
+  let skippedDupes = 0;
+
+  const dedupKeyOf = (r) => {
+    const mid = r.matchId || r.identity?.match_id || r.matchKey;
+    return `${String(mid).toLowerCase()}::R${r.roundNum}::${r.info.map}`;
+  };
+
+  for (const r of existingRounds) {
+    byDedupKey.set(dedupKeyOf(r), r);
+  }
+  for (const r of incomingRounds) {
+    const k = dedupKeyOf(r);
+    if (byDedupKey.has(k)) {
+      skippedDupes++;
+    } else {
+      byDedupKey.set(k, r);
+      addedRounds++;
+    }
+  }
+
+  const merged = organizeDataset(Array.from(byDedupKey.values()));
+  return { dataset: merged, addedRounds, skippedDupes };
+}
+
+export function removeMatchFromDataset(dataset, matchKey) {
+  const remaining = (dataset?.rounds || []).filter((r) => r.matchKey !== matchKey);
+  return organizeDataset(remaining);
+}
+
 function unifyIdentitiesAcrossMatches(rounds) {
   const matchKeys = new Set(rounds.map((r) => r.matchKey));
   if (matchKeys.size < 2) return;
   if (!rounds.some((r) => r.identity && Array.isArray(r.identity.players) && r.identity.players.length)) return;
 
-  // Assign canonical P1..PN labels per real account/profile/name, putting recorded_by first.
   const globalIdToLabel = new Map();
   let nextIdx = 1;
   const getCanonical = (uid) => {
@@ -696,7 +790,7 @@ function unifyIdentitiesAcrossMatches(rounds) {
     return lb;
   };
 
-  // Pass 1: reserve P1 for recorded_by if present
+  // Reserve P1 for recorded_by if present
   for (const r of rounds) {
     const rec = r.identity?.recorded_by;
     if (!rec) continue;
@@ -704,8 +798,7 @@ function unifyIdentitiesAcrossMatches(rounds) {
     if (recUid) getCanonical(`acc:${recUid}`);
   }
 
-  // Pass 2: build per-match oldLabel -> canonicalLabel map
-  const matchRemap = new Map(); // matchKey -> Map(oldP -> newP)
+  const matchRemap = new Map();
   for (const r of rounds) {
     if (!matchRemap.has(r.matchKey)) matchRemap.set(r.matchKey, new Map());
     const rm = matchRemap.get(r.matchKey);
@@ -726,7 +819,6 @@ function unifyIdentitiesAcrossMatches(rounds) {
     }
   }
 
-  // Pass 3: remap all player references in each round
   for (const r of rounds) {
     const rm = matchRemap.get(r.matchKey);
     if (!rm || rm.size === 0) continue;
@@ -766,7 +858,7 @@ function unifyIdentitiesAcrossMatches(rounds) {
   }
 }
 
-// Organize rounds into structured Matches map + sorted list
+// Organize rounds into structured Matches map + sorted list (newest first by timestamp)
 export function organizeDataset(rounds) {
   unifyIdentitiesAcrossMatches(rounds);
   const matchMap = new Map();
@@ -774,6 +866,7 @@ export function organizeDataset(rounds) {
     if (!matchMap.has(r.matchKey)) {
       matchMap.set(r.matchKey, {
         key: r.matchKey,
+        matchId: r.matchId || r.identity?.match_id || r.matchKey,
         map: r.info.map || 'UnknownMap',
         season: r.info.season || '',
         mode: r.info.mode || 'Bomb',
@@ -783,6 +876,8 @@ export function organizeDataset(rounds) {
         recordedBy: '',
         teamNames: ['', ''],
         datetime: '',
+        timestamp: 0,
+        dateLabel: '',
         bans: [],
       });
     }
@@ -804,16 +899,29 @@ export function organizeDataset(rounds) {
         if (ip.player && ip.name) m.identities.set(ip.player, ip.name);
       }
     }
+    if (!m.timestamp) {
+      const parsed = parseReplayDateTime(m.datetime, r.sourceHint || r.matchKey);
+      if (parsed.timestamp) {
+        m.timestamp = parsed.timestamp;
+        m.dateLabel = parsed.dateLabel;
+      }
+    }
   }
 
   const matches = Array.from(matchMap.values()).map((m) => {
     m.rounds.sort((a, b) => a.roundNum - b.roundNum || a.roundKey.localeCompare(b.roundKey));
     const last = m.rounds[m.rounds.length - 1];
     m.finalScore = (last && last.info.score_after) || computeScoreFromWinners(m.rounds);
+    if (!m.dateLabel) {
+      const parsed = parseReplayDateTime(m.datetime, m.key);
+      m.timestamp = parsed.timestamp;
+      m.dateLabel = parsed.dateLabel || m.datetime || m.key;
+    }
     return m;
   });
 
-  matches.sort((a, b) => a.key.localeCompare(b.key));
+  // Newest matches first in Match Log
+  matches.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0) || b.key.localeCompare(a.key));
   return {
     matches,
     rounds: matches.flatMap((m) => m.rounds),
@@ -830,3 +938,4 @@ function computeScoreFromWinners(rounds) {
   }
   return { team0: t0, team1: t1 };
 }
+

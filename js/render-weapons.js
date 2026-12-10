@@ -7,6 +7,10 @@ function esc(s) {
 }
 
 export function renderWeaponsView(container, { analytics, rounds, state, getDisplayName }) {
+  if (!rounds.length) {
+    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder to inspect weapon headshot rates, engagement distances, and health timelines.</div></div>`;
+    return;
+  }
   const { weapons, rangeBrackets, combatPosture } = analytics;
   const maxWeaponKills = Math.max(1, ...weapons.map((w) => w.kills));
 

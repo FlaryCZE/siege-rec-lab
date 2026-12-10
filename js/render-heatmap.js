@@ -18,6 +18,10 @@ function saveBlueprintMeta(mapName, meta) {
 }
 
 export function renderHeatmapView(container, { analytics, rounds, state, getDisplayName }) {
+  if (!rounds.length) {
+    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder or match folders to generate spatial heatmaps.</div></div>`;
+    return;
+  }
   const { floorBands } = analytics;
   const mapsPresent = Array.from(new Set(rounds.map((r) => r.info.map))).filter(Boolean);
   const activeMap = state.heatmap.map && mapsPresent.includes(state.heatmap.map)

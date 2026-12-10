@@ -5,6 +5,10 @@ function esc(s) {
 }
 
 export function renderIntelView(container, { analytics, rounds, getDisplayName }) {
+  if (!rounds.length) {
+    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder to inspect camera watch analytics, gadgets, breaches, and pings.</div></div>`;
+    return;
+  }
   const { cameras, droneWatchStats, gadgets, destruction, effects, pings, reinforcements } = analytics;
   const maxCamSec = Math.max(1, ...cameras.map((c) => c.watchSecTotal));
   const maxHits = Math.max(1, ...destruction.map((d) => d.hits));

@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=8" />
-  <script src="./wasm/wasm_exec.js?v=8"></script>
+  <link rel="stylesheet" href="./styles.css?v=9" />
+  <script src="./wasm/wasm_exec.js?v=9"></script>
 </head>
 <body>
   <header class="topbar">
@@ -26,7 +26,7 @@
         <div>
           <h1 class="brand-title">SIEGE REC LAB</h1>
           <div class="brand-sub">
-            <span>Local R6 Replay Telemetry</span>
+            <span>by Flary</span>
             <span class="wasm-badge" id="wasm-badge">LOADING WASM…</span>
           </div>
         </div>
@@ -34,20 +34,11 @@
 
       <div class="topbar-controls">
         <select id="filter-season" aria-label="Filter by season"></select>
-        <select id="filter-match" aria-label="Filter by match"></select>
-        <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
-          <button data-side="all" class="active">All</button>
-          <button data-side="attack">ATK</button>
-          <button data-side="defense">DEF</button>
-        </div>
-        <select id="filter-player" aria-label="Focus player"></select>
-        <button class="btn btn-sm" id="btn-privacy" title="Toggle between P1-P10 anonymous labels and real player names">Names: Visible</button>
-        <button class="btn btn-sm btn-ghost" id="btn-export-csv" title="Export filtered scoreboard as CSV">Export CSV</button>
-        <button class="btn btn-sm btn-ghost" id="btn-clear-matches" style="display:none;color:var(--bad)" title="Clear all imported matches">Clear</button>
-        <button class="btn btn-sm" id="btn-cloud" title="Website Cloud Match Saving, Live Ubisoft Rank Sync &amp; Local Backup">
+        <button class="btn btn-sm btn-ghost" id="btn-privacy" title="Toggle between P1–P10 anonymous labels and real player names">Names: Visible</button>
+        <button class="btn btn-sm" id="btn-cloud" title="Website Cloud Match Saving, Live stats.cc Rank Sync &amp; Local Backup">
           <span class="cloud-dot" id="cloud-dot"></span>Cloud &amp; Rank
         </button>
-        <button class="btn btn-primary btn-sm" id="btn-open-import">Import Folders</button>
+        <button class="btn btn-primary btn-sm" id="btn-open-import">Import</button>
       </div>
     </div>
   </header>
@@ -56,13 +47,16 @@
     <div class="nav-inner">
       <div class="tabs">
         <button class="tab-btn active" data-tab="matchlog">Match Log</button>
-        <button class="tab-btn" data-tab="profiles">Player Profiles</button>
-        <button class="tab-btn" data-tab="overview">Overview &amp; Scoreboard</button>
-        <button class="tab-btn" data-tab="heatmap">Spatial Heatmaps</button>
-        <button class="tab-btn" data-tab="replay">2D Tactical Replay</button>
-        <button class="tab-btn" data-tab="weapons">Weapons &amp; Combat</button>
-        <button class="tab-btn" data-tab="pacing">Plant &amp; Pacing</button>
-        <button class="tab-btn" data-tab="intel">Cameras &amp; Intel</button>
+        <button class="tab-btn" data-tab="profiles">Profiles</button>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <button class="tab-btn" data-tab="overview">Overview</button>
+        <button class="tab-btn" data-tab="heatmap">Heatmaps</button>
+        <button class="tab-btn" data-tab="replay">2D Replay</button>
+        <button class="tab-btn" data-tab="weapons">Weapons</button>
+        <button class="tab-btn" data-tab="pacing">Pacing</button>
+        <button class="tab-btn" data-tab="intel">Intel</button>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <button class="tab-btn" data-tab="info">Info</button>
       </div>
       <div class="dataset-pill" id="dataset-pill"></div>
     </div>
@@ -72,9 +66,24 @@
     <section class="status-banner" id="status-banner" style="display:none">
       <div class="status-banner-left">
         <span class="tag tag-warn">SAMPLE DEMO</span>
-        <span>Viewing optional sample demo matches. Click <strong>Clear</strong> or drag your own <code>MatchReplay</code> folder onto this window.</span>
+        <span>Viewing optional sample demo matches. Click <strong>Clear Demo</strong> or drop your own <code>MatchReplay</code> folder.</span>
       </div>
       <button class="btn btn-sm" id="btn-banner-clear">Clear Demo</button>
+    </section>
+
+    <!-- Contextual Deep-Analysis Filter Bar (only visible on Overview / Heatmaps / 2D Replay / Weapons / Pacing / Intel) -->
+    <section class="analysis-toolbar" id="analysis-toolbar" style="display:none" aria-label="Match telemetry filters">
+      <div class="analysis-toolbar-left">
+        <span class="mono" style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em">Scope</span>
+        <select id="filter-match" aria-label="Filter by match"></select>
+        <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
+          <button data-side="all" class="active">All</button>
+          <button data-side="attack">ATK</button>
+          <button data-side="defense">DEF</button>
+        </div>
+        <select id="filter-player" aria-label="Focus player"></select>
+      </div>
+      <button class="btn btn-sm btn-ghost" id="btn-export-csv" title="Export filtered scoreboard as CSV">Export CSV</button>
     </section>
 
     <section class="view-section active" id="view-matchlog"></section>
@@ -85,15 +94,17 @@
     <section class="view-section" id="view-weapons"></section>
     <section class="view-section" id="view-pacing"></section>
     <section class="view-section" id="view-intel"></section>
+    <section class="view-section" id="view-info"></section>
   </main>
 
   <footer class="footer">
     <div>
-      <strong>Local WASM Replay Processing</strong> + Cloud Save &amp; Live Ranked RP via
-      <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>. Built for
-      <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">SorrowXXX/r6-rec-reverse (recexport v0.1.2)</a>.
+      Built by <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener"><strong>Flary</strong></a> ·
+      <a href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub</a> ·
+      Live Ranked RP powered by <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a> ·
+      Decoder by <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">r6-rec-reverse</a>.
     </div>
-    <div>Independent fan project, not affiliated with Ubisoft. Rainbow Six Siege is a trademark of Ubisoft.</div>
+    <div>Independent fan project, not affiliated with Ubisoft.</div>
   </footer>
 
   <!-- Import Replays Modal -->
@@ -160,8 +171,8 @@
     <div class="modal" style="max-width:640px">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title" id="cloud-modal-title">Website Cloud Save, Live Ubisoft Rank &amp; Backup</h2>
-          <div class="panel-sub">Save matches across devices on your free Cloudflare Worker + pull live Ranked 2.0 RP</div>
+          <h2 class="panel-title" id="cloud-modal-title">Website Cloud Save, Live Rank &amp; Backup</h2>
+          <div class="panel-sub">Save matches across devices on your Cloudflare Worker + sync verified Solo/Duo &amp; Flex RP via stats.cc</div>
         </div>
         <button class="btn btn-sm btn-ghost" id="btn-close-cloud">Close</button>
       </div>
@@ -184,9 +195,9 @@
         <div class="cloud-box">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
             <div>
-              <div style="font-weight:600;font-size:13px">Website Cloud &amp; Ubisoft Rank Proxy (Cloudflare Worker)</div>
+              <div style="font-weight:600;font-size:13px">Website Cloud &amp; stats.cc Rank Proxy (Cloudflare Worker)</div>
               <div style="font-size:11.5px;color:var(--text-muted)">
-                Free-tier Worker saves matches permanently to the site &amp; proxies live Ranked 2.0 RP.
+                Free-tier Worker saves matches permanently to the site &amp; syncs verified Ranked Solo/Duo &amp; Flex RP.
                 <a href="https://github.com/FlaryCZE/siege-rec-lab/blob/main/worker/README.md" target="_blank" rel="noopener">3-min setup guide ↗</a>
               </div>
             </div>
@@ -232,6 +243,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=8"></script>
+  <script type="module" src="./js/app.js?v=9"></script>
 </body>
 </html>

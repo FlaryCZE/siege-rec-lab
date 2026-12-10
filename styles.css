@@ -52,6 +52,34 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
+a {
+  color: var(--def);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+a.btn {
+  text-decoration: none;
+  color: var(--text-primary);
+}
+
+a.btn-primary {
+  color: #0c0f13;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
 /* Top Application Chrome */
 .topbar {
   position: sticky;
@@ -65,7 +93,7 @@ html, body {
 .topbar-inner {
   max-width: 1460px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -294,8 +322,17 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
 
 .tabs {
   display: flex;
+  align-items: center;
   gap: 2px;
   white-space: nowrap;
+}
+
+.nav-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 5px;
+  flex-shrink: 0;
 }
 
 .tab-btn {
@@ -387,6 +424,33 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
   color: var(--text-secondary);
 }
 
+/* Contextual Deep-Analysis Scope Toolbar */
+.analysis-toolbar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.analysis-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.analysis-toolbar select {
+  padding: 4px 8px;
+  font-size: 12.5px;
+  max-width: 215px;
+}
+
 .tag {
   display: inline-flex;
   align-items: center;
@@ -413,6 +477,10 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 18px;
+}
+
+.kpi-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .kpi-card {
@@ -1251,25 +1319,34 @@ input[type="range"] {
 }
 
 /* Player Profiles */
+.tracked-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
 .tracked-grid {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .tracked-card {
-  min-width: 195px;
-  background: var(--bg-elevated);
+  min-width: 185px;
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 8px 12px;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease;
 }
 
 .tracked-card:hover {
   border-color: var(--border-strong);
-  background: var(--bg-hover);
+  background: var(--bg-elevated);
 }
 
 .tracked-card.active {
@@ -1355,6 +1432,64 @@ input[type="range"] {
   flex-shrink: 0;
 }
 
+/* Profile Sub-Tabs */
+.subtab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.subtabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.subtab-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 140ms ease;
+}
+
+.subtab-btn:hover, .subtab-btn.active {
+  color: var(--text-primary);
+}
+
+.subtab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background: var(--atk);
+  border-radius: 2px 2px 0 0;
+}
+
+.subtab-count {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
 .split-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1417,6 +1552,11 @@ input[type="range"] {
   font-size: 14px;
 }
 
+.live-rank-card .mini-stat {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
 .star-on {
   color: var(--atk);
 }
@@ -1463,7 +1603,7 @@ input[type="range"] {
   margin-bottom: 6px;
 }
 
-/* Season Dividers, Ranked 2.0 Badges & Inline RP Inputs */
+/* Season Dividers, Ranked Badges & Verified Read-Only RP Pills */
 .season-divider {
   display: flex;
   align-items: center;
@@ -1491,39 +1631,40 @@ input[type="range"] {
   white-space: nowrap;
 }
 
-.rp-inline-box {
+.rp-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-input);
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.rp-input {
-  width: 54px;
-  padding: 2px 5px;
-  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
   font-weight: 600;
-  text-align: right;
-  background: transparent;
+  white-space: nowrap;
   border: 1px solid transparent;
-  border-radius: 4px;
 }
 
-.rp-input:hover, .rp-input:focus {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
+.rp-pill-pos {
+  background: var(--good-soft);
+  color: var(--good);
+  border-color: rgba(46, 194, 126, 0.28);
 }
 
-.rp-start-input {
-  width: 82px;
-  padding: 3px 7px;
-  font-size: 12px;
-  text-align: right;
+.rp-pill-neg {
+  background: var(--bad-soft);
+  color: var(--bad);
+  border-color: rgba(226, 85, 85, 0.28);
+}
+
+.rp-pill-placed {
+  background: var(--def-soft);
+  color: var(--def);
+  border-color: var(--def-border);
+}
+
+.rp-pill-neutral {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
 }
 
 .alias-x {
@@ -1539,7 +1680,78 @@ input[type="range"] {
   color: var(--bad);
 }
 
-/* Cloud Sync & Live Ubisoft Ranked 2.0 */
+/* Info & Credits Page */
+.info-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding: 22px;
+}
+
+.info-hero-main {
+  flex: 1;
+  min-width: 280px;
+}
+
+.info-stat-stack {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(126px, 1fr));
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.info-stat-stack > div {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.info-stat-stack span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.info-stat-stack strong {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.info-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.info-grid-3 .panel {
+  margin-bottom: 0;
+}
+
+.info-steps {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.info-steps li strong {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+/* Cloud Sync & Live Ranked */
 .cloud-dot {
   display: inline-block;
   width: 7px;
@@ -1635,16 +1847,17 @@ input[type="range"] {
 
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
-  .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .grid-sidebar-left, .grid-sidebar-right { grid-template-columns: 1fr; }
+  .kpi-grid, .kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid-sidebar-left, .grid-sidebar-right, .info-grid-3 { grid-template-columns: 1fr; }
   .match-card-main { grid-template-columns: 82px minmax(0, 1fr); }
   .match-actions-col { grid-column: 1 / -1; }
 }
 
 @media (max-width: 760px) {
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid, .kpi-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-2, .split-grid, .cloud-form-grid { grid-template-columns: 1fr; }
   .live-rank-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .info-stat-stack { width: 100%; }
   .canvas-stage canvas { height: 420px; }
   .bar-row { grid-template-columns: 100px minmax(0, 1fr) 64px; }
 }

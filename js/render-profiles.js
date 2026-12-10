@@ -1,8 +1,8 @@
-// render-profiles.js — Multi-alias Player Profiles (Flary.RJCT, UncleRemix + TotallyNotRemix),
-// Season-by-Season Breakdown, Manual Ranked 2.0 RP & Rank Progression, ATK/DEF Splits, and Combat DNA.
+// render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs (Overview | Ranked & RP Log | Combat DNA),
+// read-only verified stats.cc Ranked Solo/Duo & Flex ranks, and per-match RP history.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=8';
-import { allProfileHandles, rpToRank } from './storage.js?v=8';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=9';
+import { allProfileHandles, rpToRank } from './storage.js?v=9';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,8 +22,7 @@ function getProfileLiveRanks(profileObj, liveRanks) {
 function formatShortTime(iso) {
   if (!iso) return '';
   try {
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   } catch {
     return '';
   }
@@ -43,7 +42,7 @@ function rankColorForLabel(label) {
 }
 
 function resolveRankBadge(rp, explicitLabel) {
-  if (explicitLabel) {
+  if (explicitLabel && !/^no rank$/i.test(explicitLabel)) {
     return {
       label: explicitLabel,
       rp: Number.isFinite(rp) ? Math.round(rp) : 0,
@@ -54,158 +53,52 @@ function resolveRankBadge(rp, explicitLabel) {
   return rpToRank(rp);
 }
 
-function renderLiveRankPanel(profileObj, liveRanks, cloudConnected, syncing) {
-  const entries = getProfileLiveRanks(profileObj, liveRanks);
-  const handles = allProfileHandles(profileObj);
+function cleanMapSlug(slug) {
+  return String(slug || 'Unknown')
+    .replace(/Y\d+$/i, '')
+    .split(/[-_]/)
+    .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
 
-  if (!cloudConnected && entries.length === 0) {
-    return `
-      <div class="panel live-rank-panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Live Ranked Stats &amp; RP</h2>
-            <div class="panel-sub">Automatic live Rank, RP, Peak Rank, and RP delta snapshots for ${esc(handles.join(' & '))}</div>
-          </div>
-          <button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Cloud &amp; Live Rank</button>
-        </div>
-      </div>
-    `;
+function formatVerifiedRpBadge(rpDelta, rpAfter, isPlacement) {
+  const placement = Boolean(isPlacement) || (rpDelta !== null && rpDelta !== undefined && Math.abs(rpDelta) >= 500);
+  if (placement) {
+    return `<span class="rp-pill rp-pill-placed mono">PLACED${rpAfter ? ` · ${rpAfter}` : ''}</span>`;
   }
+  if (rpDelta !== null && rpDelta !== undefined && Number.isFinite(rpDelta) && (rpDelta !== 0 || (rpAfter || 0) > 0)) {
+    const cls = rpDelta > 0 ? 'rp-pill-pos' : rpDelta < 0 ? 'rp-pill-neg' : 'rp-pill-neutral';
+    return `<span class="rp-pill ${cls} mono">${rpDelta > 0 ? '+' : ''}${rpDelta} RP</span>`;
+  }
+  if (rpAfter === 0) {
+    return `<span class="rp-pill rp-pill-neutral mono">Unplaced</span>`;
+  }
+  return '<span style="color:var(--text-muted)">—</span>';
+}
 
-  return `
-    <div class="panel live-rank-panel">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Live Ranked Stats &amp; RP</h2>
-          <div class="panel-sub">Pulled via your Cloudflare Worker (stats.cc / Arenyze) · Auto-tracks RP gain/loss sessions</div>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center">
-          <button class="btn btn-sm btn-primary" id="prof-sync-rank" ${syncing ? 'disabled' : ''}>
-            ${syncing ? 'Syncing…' : 'Refresh Live Rank'}
-          </button>
-          <button class="btn btn-sm btn-ghost" id="prof-open-cloud">Cloud Settings</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        ${entries.length === 0 ? `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <span style="font-size:13px;color:var(--text-secondary)">
-              Connected to Cloud API — click <strong>Refresh Live Rank</strong> to fetch current Ranked RP for <strong>${esc(handles.join(', '))}</strong>.
-            </span>
-          </div>
-        ` : `
-          <div class="live-rank-grid">
-            ${entries.map(({ handle, data }) => {
-              const cur = resolveRankBadge(data.rankPoints, data.rankLabel);
-              const peak = resolveRankBadge(data.maxRankPoints, data.maxRankLabel);
-              const kd = data.deaths > 0 ? (data.kills / data.deaths) : data.kills;
-              const totalM = (data.wins || 0) + (data.losses || 0);
-              const winPct = totalM > 0 ? (data.wins / totalM) * 100 : 0;
-              const delta = data.lastDelta;
-              const deltaStr = delta !== null && delta !== undefined ? `${delta > 0 ? '+' : ''}${delta} RP` : '—';
-              const deltaCol = delta > 0 ? 'var(--good)' : delta < 0 ? 'var(--bad)' : 'var(--text-muted)';
-              const snaps = Array.isArray(data.snapshots) ? [...data.snapshots].reverse().slice(0, 6) : [];
-              const metaParts = [
-                data.seasonId ? String(data.seasonId) : '',
-                data.queueType ? data.queueType : '',
-                data.level ? `Lvl ${data.level}` : '',
-                data.source ? data.source : '',
-                `Updated ${formatShortTime(data.fetchedAt)}`,
-              ].filter(Boolean);
-              const pastSeasons = Array.isArray(data.seasonRanks) ? data.seasonRanks.slice(1, 4) : [];
-              return `
-                <div class="live-rank-card">
-                  <div class="live-rank-top">
-                    <div>
-                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                        <strong style="font-size:14px">${esc(data.name || handle)}</strong>
-                        ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
-                        ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
-                        ${data.soloRankPoints ? `<span class="tag tag-def">${esc(data.soloRankLabel || 'Alt Queue')} (${data.soloRankPoints} RP)</span>` : ''}
-                      </div>
-                      <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">
-                        ${esc(metaParts.join(' · '))}
-                      </div>
-                    </div>
-                    ${cur ? `
-                      <span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color};font-size:12.5px;padding:4px 10px">
-                        ${esc(cur.label)}${data.rankPoints ? ` · ${data.rankPoints} RP` : ''}
-                      </span>
-                    ` : '<span class="tag tag-neutral">Unranked</span>'}
-                  </div>
+function getSafeLastDelta(data) {
+  if (!data) return null;
+  if (typeof data.lastDelta === 'number' && Math.abs(data.lastDelta) < 500 && data.lastDelta !== 0) {
+    return data.lastDelta;
+  }
+  const snaps = Array.isArray(data.snapshots) ? [...data.snapshots].reverse() : [];
+  const valid = snaps.find((s) => typeof s.delta === 'number' && s.delta !== 0 && Math.abs(s.delta) < 500);
+  return valid ? valid.delta : null;
+}
 
-                  <div class="live-rank-metrics">
-                    <div class="mini-stat">
-                      <span>Peak Rank</span>
-                      <strong class="mono" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${esc(peak.label)}${data.maxRankPoints ? ` (${data.maxRankPoints})` : ''}` : '—'}</strong>
-                    </div>
-                    <div class="mini-stat">
-                      <span>Last RP Δ</span>
-                      <strong class="mono" style="color:${deltaCol}">${deltaStr}</strong>
-                    </div>
-                    <div class="mini-stat">
-                      <span>Season W–L</span>
-                      <strong class="mono">${data.wins}W–${data.losses}L <span style="font-size:11px;color:var(--text-muted)">(${winPct.toFixed(0)}%)</span></strong>
-                    </div>
-                    <div class="mini-stat">
-                      <span>Ranked K/D</span>
-                      <strong class="mono" style="color:${kd >= 1.1 ? 'var(--good)' : kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${kd.toFixed(2)} <span style="font-size:11px;color:var(--text-muted)">(${data.kills}/${data.deaths})</span></strong>
-                    </div>
-                  </div>
-
-                  ${snaps.length > 0 ? `
-                    <div class="rp-snap-strip">
-                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">RP History:</span>
-                      ${snaps.map((sn) => {
-                        const dTxt = sn.delta !== null && sn.delta !== undefined
-                          ? `<span style="color:${sn.delta > 0 ? 'var(--good)' : sn.delta < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${sn.delta > 0 ? '+' : ''}${sn.delta}</span>`
-                          : '';
-                        return `<span class="rp-snap-chip mono" title="${esc(formatShortTime(sn.t))}">${sn.rp} ${dTxt}</span>`;
-                      }).join('')}
-                    </div>
-                  ` : ''}
-
-                  ${pastSeasons.length > 0 ? `
-                    <div class="rp-snap-strip">
-                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Past Seasons:</span>
-                      ${pastSeasons.map((sr) => {
-                        const col = rankColorForLabel(sr.rankLabel);
-                        return `<span class="rp-snap-chip mono" style="border-color:${col}44;color:${col}">${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
-                      }).join('')}
-                    </div>
-                  ` : ''}
-
-                  ${Array.isArray(data.recentMatches) && data.recentMatches.length > 0 ? `
-                    <div class="rp-snap-strip">
-                      <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Recent Ranked:</span>
-                      ${data.recentMatches.slice(0, 5).map((rm) => {
-                        const mapClean = String(rm.map || '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-                        const scoreTxt = Array.isArray(rm.scores) ? `${rm.scores[0]}-${rm.scores[1]}` : '';
-                        const dTxt = rm.rpDelta !== null && rm.rpDelta !== undefined
-                          ? `<span style="color:${rm.rpDelta > 0 ? 'var(--good)' : rm.rpDelta < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${rm.rpDelta > 0 ? '+' : ''}${rm.rpDelta}</span>`
-                          : '';
-                        const resCol = rm.outcome === 'win' ? 'var(--good)' : rm.outcome === 'loss' ? 'var(--bad)' : 'var(--text-secondary)';
-                        return `<span class="rp-snap-chip mono" title="${esc(formatShortTime(rm.startedAt))} · ${rm.kills}K/${rm.deaths}D">${esc(mapClean)} <span style="color:${resCol}">${esc(scoreTxt)}</span> ${dTxt}</span>`;
-                      }).join('')}
-                    </div>
-                  ` : ''}
-
-                  ${data.updateQueued ? `
-                    <div class="mono" style="font-size:11px;color:var(--atk)">
-                      ↻ Background Ubisoft refresh queued on <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a> — click <strong>Refresh Live Rank</strong> again in ~10s to pull latest matches.
-                    </div>
-                  ` : ''}
-                </div>
-              `;
-            }).join('')}
-          </div>
-          <div style="margin-top:8px;font-size:11px;color:var(--text-muted);text-align:right">
-            Live Ranked stats &amp; match RP powered by <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>
-          </div>
-        `}
-      </div>
-    </div>
-  `;
+function extractQueues(data) {
+  if (!data) return { solo: null, flex: null };
+  if (data.queues) return data.queues;
+  // Backwards-compat fallback before Worker redeploy
+  const primary = {
+    rankLabel: data.rankLabel,
+    maxRankLabel: data.maxRankLabel,
+    rankPoints: data.rankPoints,
+    maxRankPoints: data.maxRankPoints,
+    topRankPosition: data.topRankPosition,
+  };
+  const isSolo = /solo/i.test(data.queueType || '');
+  return isSolo ? { solo: primary, flex: null } : { solo: null, flex: primary };
 }
 
 export function renderProfilesView(container, {
@@ -217,8 +110,6 @@ export function renderProfilesView(container, {
   onAddAlias,
   onRemoveAlias,
   onSetSeason,
-  onSetMatchRp,
-  onSetSeasonStartRp,
   onInspectMatch,
   onOpenPlayerHeatmap,
   onPickFolder,
@@ -231,7 +122,6 @@ export function renderProfilesView(container, {
   const liveRanks = state.liveRanks || {};
   const cloudConnected = Boolean(state.effectiveApiUrl);
 
-  // Find active profile object (match tracked profile by main name or alias, else transient object)
   const activeQuery = state.activeProfile || tracked[0]?.name || knownPlayers[0]?.name || 'Flary.RJCT';
   const trackedMatch = tracked.find((p) =>
     p.name.toLowerCase() === activeQuery.toLowerCase() ||
@@ -239,6 +129,9 @@ export function renderProfilesView(container, {
   const activeProfileObj = trackedMatch || { name: activeQuery, aliases: [] };
   state.activeProfile = activeProfileObj.name;
   const isPinned = Boolean(trackedMatch);
+
+  if (!state.profileSubTab) state.profileSubTab = 'overview';
+  if (!state.profileQueueFilter) state.profileQueueFilter = 'all';
 
   const trackedSummaries = tracked.map((profObj) => ({
     profObj,
@@ -249,112 +142,139 @@ export function renderProfilesView(container, {
   const profile = computePlayerProfile(dataset, activeProfileObj, { seasonFilter, rpStore: state.rpStore });
   const activeLiveRanks = getProfileLiveRanks(activeProfileObj, liveRanks);
 
+  // Build unified Recent Ranked Games list (Solo/Duo + Flex) across all handles of this profile
+  const allCcGames = [];
+  for (const { handle, data } of activeLiveRanks) {
+    for (const rm of data.recentMatches || []) {
+      const queue = rm.queue || (rm.playlist === 'ranked-solo' ? 'solo' : 'flex');
+      allCcGames.push({ ...rm, queue, account: data.name || handle });
+    }
+  }
+  allCcGames.sort((a, b) => Date.parse(b.startedAt || b.endedAt || 0) - Date.parse(a.startedAt || a.endedAt || 0));
+
+  const subTab = state.profileSubTab;
+  const qFilter = state.profileQueueFilter;
+
   container.innerHTML = `
-    <div class="panel">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Tracked Player Profiles${seasonFilter !== 'all' ? ` · ${esc(seasonFilter)}` : ''}</h2>
-          <div class="panel-sub">Pin players &amp; link alt accounts (aliases) to combine stats across every match &amp; season</div>
-        </div>
-        <form id="prof-add-form" style="display:flex;gap:6px;align-items:center">
-          <input id="prof-add-input" list="known-players-dl" type="text" placeholder="Track player (e.g. UncleRemix)…" style="width:220px" />
-          <datalist id="known-players-dl">
-            ${knownPlayers.map((kp) => `<option value="${esc(kp.name)}"></option>`).join('')}
-          </datalist>
-          <button type="submit" class="btn btn-primary btn-sm">+ Track</button>
-        </form>
-      </div>
-      <div class="panel-body" style="padding:12px 16px">
-        <div class="tracked-grid">
-          ${trackedSummaries.map(({ profObj, stats, live }) => {
-            const active = profObj.name.toLowerCase() === activeProfileObj.name.toLowerCase();
-            const topLive = live.reduce((best, cur) => (!best || (cur.data.rankPoints || 0) > (best.data.rankPoints || 0)) ? cur : best, null);
-            const liveBadge = topLive ? resolveRankBadge(topLive.data.rankPoints, topLive.data.rankLabel) : null;
-            return `
-              <div class="tracked-card ${active ? 'active' : ''}" data-select-prof="${esc(profObj.name)}">
-                <div class="tracked-card-top">
-                  <div style="display:flex;align-items:center;gap:6px;min-width:0">
-                    <span class="star-on">★</span>
-                    <strong style="overflow:hidden;text-overflow:ellipsis">${esc(profObj.name)}</strong>
-                  </div>
-                  <button class="btn-unpin" data-unpin-prof="${esc(profObj.name)}" title="Remove from tracked">✕</button>
+    <!-- Compact Tracked Squad Switcher -->
+    <div class="tracked-bar">
+      <div class="tracked-grid" style="flex:1">
+        ${trackedSummaries.map(({ profObj, stats, live }) => {
+          const active = profObj.name.toLowerCase() === activeProfileObj.name.toLowerCase();
+          let bestRp = 0;
+          let bestLabel = null;
+          for (const { data } of live) {
+            const cands = [
+              { rp: Number(data.rankPoints || 0), label: data.rankLabel },
+              { rp: Number(data.queues?.solo?.rankPoints || 0), label: data.queues?.solo?.rankLabel },
+              { rp: Number(data.queues?.flex?.rankPoints || 0), label: data.queues?.flex?.rankLabel },
+            ];
+            for (const c of cands) {
+              if (c.rp > bestRp) { bestRp = c.rp; bestLabel = c.label; }
+            }
+          }
+          const liveBadge = bestRp > 0 ? resolveRankBadge(bestRp, bestLabel) : null;
+          return `
+            <div class="tracked-card ${active ? 'active' : ''}" data-select-prof="${esc(profObj.name)}">
+              <div class="tracked-card-top">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                  <span class="star-on">★</span>
+                  <strong style="overflow:hidden;text-overflow:ellipsis">${esc(profObj.name)}</strong>
                 </div>
-                ${profObj.aliases?.length ? `
-                  <div class="mono" style="font-size:10.5px;color:var(--text-muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    aka ${esc(profObj.aliases.join(', '))}
-                  </div>
-                ` : ''}
-                ${liveBadge ? `
-                  <div style="margin-top:5px">
-                    <span class="rank-badge mono" style="border-color:${liveBadge.color};color:${liveBadge.color};font-size:10.5px;padding:1px 6px">
-                      ${esc(liveBadge.label)} · ${topLive.data.rankPoints} RP
-                    </span>
-                  </div>
-                ` : ''}
-                ${stats.found ? `
-                  <div class="mono tracked-card-stats">
-                    <span>${stats.matchesWon}W–${stats.matchesLost}L</span>
-                    <span>·</span>
-                    <span style="color:${stats.overall.kd >= 1.1 ? 'var(--good)' : stats.overall.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${stats.overall.kd.toFixed(2)} K/D</span>
-                    <span>·</span>
-                    <span>${stats.overall.kostPct.toFixed(0)}% KOST</span>
-                  </div>
-                ` : `
-                  <div style="font-size:11px;color:var(--text-muted);margin-top:4px">
-                    ${dataset.matches.length ? 'Not found in active season' : 'Ready — import replays'}
-                  </div>
-                `}
+                <button class="btn-unpin" data-unpin-prof="${esc(profObj.name)}" title="Untrack">✕</button>
               </div>
-            `;
-          }).join('')}
+              ${profObj.aliases?.length ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted)">aka ${esc(profObj.aliases.join(', '))}</div>` : ''}
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px">
+                ${liveBadge ? `<span class="rank-badge mono" style="border-color:${liveBadge.color};color:${liveBadge.color};font-size:10.5px;padding:1px 6px">${esc(liveBadge.label)} · ${bestRp}</span>` : ''}
+                ${stats.found ? `<span class="mono" style="font-size:11px;color:var(--text-secondary)">${stats.matchesWon}W–${stats.matchesLost}L · ${stats.overall.kd.toFixed(2)} KD</span>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <form id="prof-add-form" style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+        <input id="prof-add-input" list="known-players-dl" type="text" placeholder="+ Track player…" style="width:165px;padding:5px 8px;font-size:12.5px" />
+        <datalist id="known-players-dl">
+          ${knownPlayers.map((kp) => `<option value="${esc(kp.name)}"></option>`).join('')}
+        </datalist>
+        <button type="submit" class="btn btn-sm">Track</button>
+      </form>
+    </div>
+
+    <!-- Unified Profile Hero + Live Ranked Overview -->
+    <div class="panel">
+      <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+        <div class="profile-hero">
+          <div class="profile-hero-left">
+            <div class="profile-avatar mono">${esc(activeProfileObj.name.slice(0, 2).toUpperCase())}</div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h2 style="margin:0;font-family:var(--font-display);font-size:22px;letter-spacing:-0.02em">${esc(activeProfileObj.name)}</h2>
+                ${profile.found ? `
+                  <span class="tag tag-good">${profile.matchesWon}W–${profile.matchesLost}L (${profile.matchWinPct.toFixed(0)}%)</span>
+                  <span class="tag tag-neutral">${profile.matchesCount}M · ${profile.overall.rounds}R</span>
+                ` : ''}
+                ${seasonFilter !== 'all' ? `<button class="tag tag-def" id="prof-clear-season" style="border:none;cursor:pointer">${esc(seasonFilter)} ✕</button>` : ''}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px">
+                ${(activeProfileObj.aliases || []).map((al) => `
+                  <span class="tag tag-neutral">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Unlink alt">✕</button>` : ''}</span>
+                `).join('')}
+                ${isPinned ? `
+                  <form id="prof-alias-form" style="display:inline-flex;gap:4px;align-items:center">
+                    <input id="prof-alias-input" type="text" placeholder="+ Link alt…" style="width:120px;padding:2px 7px;font-size:11.5px" />
+                    <button type="submit" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">Link</button>
+                  </form>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${cloudConnected
+              ? `<button class="btn btn-sm btn-primary" id="prof-sync-rank" ${state.rankSyncing ? 'disabled' : ''}>${state.rankSyncing ? 'Syncing…' : 'Refresh Live Rank'}</button>`
+              : `<button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Live Rank</button>`}
+            <button class="btn btn-sm" id="prof-pin-toggle">${isPinned ? '★ Tracked' : '☆ Track'}</button>
+            ${profile.found ? `<button class="btn btn-sm btn-ghost" id="prof-open-hm">Heatmap</button>` : ''}
+          </div>
         </div>
 
-        ${knownPlayers.length > 0 ? `
-          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <span style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;margin-right:4px">Lobby Players:</span>
-            ${knownPlayers.slice(0, 20).map((kp) => `
-              <button class="pill-player ${kp.name.toLowerCase() === activeProfileObj.name.toLowerCase() ? 'active' : ''}" data-select-prof="${esc(kp.name)}">
-                ${esc(kp.name)}${kp.isRecorder ? ' <span class="you-pill">YOU</span>' : ''} <span class="mono" style="color:var(--text-muted)">(${kp.matches}M)</span>
-              </button>
-            `).join('')}
-          </div>
+        ${activeLiveRanks.length > 0 ? renderLiveRankCards(activeProfileObj, activeLiveRanks) : ''}
+      </div>
+
+      <!-- Clean Sub-Tab Switcher inside Profile -->
+      <div class="subtab-bar">
+        <div class="subtabs">
+          <button class="subtab-btn ${subTab === 'overview' ? 'active' : ''}" data-prof-subtab="overview">Overview &amp; Splits</button>
+          <button class="subtab-btn ${subTab === 'ranked' ? 'active' : ''}" data-prof-subtab="ranked">
+            Ranked &amp; RP Log
+            ${allCcGames.length > 0 ? `<span class="subtab-count mono">${allCcGames.length}</span>` : ''}
+          </button>
+          <button class="subtab-btn ${subTab === 'dna' ? 'active' : ''}" data-prof-subtab="dna">Combat DNA</button>
+        </div>
+        ${activeLiveRanks.length > 0 ? `
+          <span style="font-size:11px;color:var(--text-muted)">
+            Verified Ranked RP via <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>
+          </span>
         ` : ''}
       </div>
     </div>
 
-    ${renderLiveRankPanel(activeProfileObj, liveRanks, cloudConnected, Boolean(state.rankSyncing))}
-
-    ${!profile.found ? `
-      <div class="panel">
-        <div class="panel-body" style="padding:36px 20px;text-align:center">
-          <div class="mono" style="font-size:12px;color:var(--atk);margin-bottom:6px">TRACKED PROFILE READY</div>
-          <h3 style="margin:0 0 6px 0;font-family:var(--font-display);font-size:20px">${esc(activeProfileObj.name)}</h3>
-          ${activeProfileObj.aliases?.length ? `
-            <div style="display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-bottom:12px">
-              ${activeProfileObj.aliases.map((al) => `
-                <span class="tag tag-neutral">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Remove alias">✕</button>` : ''}</span>
-              `).join('')}
-            </div>
-          ` : ''}
-          <p style="margin:0 auto 18px;max-width:500px;color:var(--text-secondary);font-size:13px">
-            ${dataset.matches.length === 0
-              ? `No matches imported yet. Select your <code>MatchReplay</code> folder to automatically track <strong>${esc(activeProfileObj.name)}</strong>${activeProfileObj.aliases?.length ? ` (and <strong>${esc(activeProfileObj.aliases.join(', '))}</strong>)` : ''} across every season.`
-              : `No matches in ${seasonFilter === 'all' ? 'the current log' : `<strong>${esc(seasonFilter)}</strong>`} contain <strong>${esc(activeProfileObj.name)}</strong>${activeProfileObj.aliases?.length ? ` or <strong>${esc(activeProfileObj.aliases.join(', '))}</strong>` : ''}.`}
-          </p>
-          <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap">
-            ${seasonFilter !== 'all' ? `<button class="btn btn-sm" id="prof-clear-season">Show All Seasons</button>` : ''}
-            <button class="btn btn-primary btn-sm" id="prof-import-btn">Select MatchReplay / Match Folder</button>
-          </div>
-        </div>
-      </div>
-    ` : renderLoadedProfile(profile, isPinned, seasonFilter, activeLiveRanks)}
+    ${subTab === 'ranked'
+      ? renderRankedAndRpTab(profile, activeLiveRanks, allCcGames, state, qFilter)
+      : !profile.found
+        ? renderNoReplaysCard(activeProfileObj, dataset, seasonFilter)
+        : subTab === 'dna'
+          ? renderCombatDnaTab(profile)
+          : renderOverviewSubTab(profile, activeLiveRanks)}
   `;
 
   // Wire events
   container.querySelector('#prof-add-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const inp = container.querySelector('#prof-add-input');
-    const val = inp.value.trim();
+    const val = inp?.value.trim();
     if (!val) return;
     onAddTracked(val);
     inp.value = '';
@@ -374,23 +294,40 @@ export function renderProfilesView(container, {
     });
   });
 
+  container.querySelectorAll('[data-prof-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.profileSubTab = btn.dataset.profSubtab;
+      renderProfilesView(container, {
+        dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
+        onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud,
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-prof-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.profileQueueFilter = btn.dataset.profQueue;
+      renderProfilesView(container, {
+        dataset, state, onSelectProfile, onAddTracked, onRemoveTracked,
+        onAddAlias, onRemoveAlias, onSetSeason, onInspectMatch,
+        onOpenPlayerHeatmap, onPickFolder, onSyncLiveRank, onOpenCloud,
+      });
+    });
+  });
+
   container.querySelector('#prof-import-btn')?.addEventListener('click', onPickFolder);
   container.querySelector('#prof-clear-season')?.addEventListener('click', () => onSetSeason('all'));
   container.querySelector('#prof-open-cloud')?.addEventListener('click', () => onOpenCloud?.());
   container.querySelector('#prof-sync-rank')?.addEventListener('click', () => {
     onSyncLiveRank?.(allProfileHandles(activeProfileObj));
   });
-
-  container.querySelector('#prof-open-hm')?.addEventListener('click', () => {
-    onOpenPlayerHeatmap(activeProfileObj);
-  });
-
+  container.querySelector('#prof-open-hm')?.addEventListener('click', () => onOpenPlayerHeatmap(activeProfileObj));
   container.querySelector('#prof-pin-toggle')?.addEventListener('click', () => {
     if (isPinned) onRemoveTracked(activeProfileObj.name);
     else onAddTracked(activeProfileObj.name);
   });
 
-  // Alias add/remove inside profile hero
   container.querySelector('#prof-alias-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const inp = container.querySelector('#prof-alias-input');
@@ -407,88 +344,154 @@ export function renderProfilesView(container, {
     });
   });
 
-  // Season filter clicks & Starting RP inputs
   container.querySelectorAll('[data-filter-season]').forEach((el) => {
     el.addEventListener('click', () => onSetSeason(el.dataset.filterSeason));
   });
 
-  container.querySelectorAll('[data-start-rp-season]').forEach((inp) => {
-    const commit = () => {
-      const raw = inp.value.trim();
-      onSetSeasonStartRp(activeProfileObj.name, inp.dataset.startRpSeason, raw === '' ? null : Number(raw));
-    };
-    inp.addEventListener('change', commit);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
-  });
-
-  container.querySelectorAll('[data-prof-rp-match]').forEach((inp) => {
-    inp.addEventListener('click', (e) => e.stopPropagation());
-    const commit = () => {
-      const raw = inp.value.trim().replace(/^\+/, '');
-      onSetMatchRp(activeProfileObj.name, inp.dataset.profRpMatch, raw === '' ? null : Number(raw));
-    };
-    inp.addEventListener('change', commit);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
-  });
-
   container.querySelectorAll('[data-inspect-match]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      if (e.target.closest('input')) return;
-      onInspectMatch(el.dataset.inspectMatch);
-    });
+    el.addEventListener('click', () => onInspectMatch(el.dataset.inspectMatch));
   });
 }
 
-function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
-  const ov = p.overall;
-  const atk = p.attack;
-  const def = p.defense;
-  const maxBr = Math.max(1, ...p.rangeBrackets.map((b) => b.kills));
-  const totalLean = p.posture.leanLeft + p.posture.leanCenter + p.posture.leanRight;
-  const totalStance = p.posture.stand + p.posture.crouch + p.posture.prone;
-  const bestLive = activeLiveRanks.reduce((b, cur) => (!b || (cur.data.rankPoints || 0) > (b.data.rankPoints || 0)) ? cur : b, null);
-  const heroRank = bestLive ? resolveRankBadge(bestLive.data.rankPoints, bestLive.data.rankLabel) : p.latestRank;
+function renderLiveRankCards(profileObj, activeLiveRanks) {
+  return `
+    <div class="live-rank-grid">
+      ${activeLiveRanks.map(({ handle, data }) => {
+        const queues = extractQueues(data);
+        const soloBadge = queues.solo ? resolveRankBadge(queues.solo.rankPoints, queues.solo.rankLabel) : null;
+        const flexBadge = queues.flex ? resolveRankBadge(queues.flex.rankPoints, queues.flex.rankLabel) : null;
+        const cur = resolveRankBadge(data.rankPoints, data.rankLabel);
+        const bestPeakRp = Math.max(
+          Number(data.maxRankPoints || 0),
+          Number(data.rankPoints || 0),
+          Number(queues.solo?.maxRankPoints || 0),
+          Number(queues.solo?.rankPoints || 0),
+          Number(queues.flex?.maxRankPoints || 0),
+          Number(queues.flex?.rankPoints || 0),
+        );
+        const bestPeakLabel = bestPeakRp === Number(queues.solo?.maxRankPoints || 0) && queues.solo?.maxRankLabel
+          ? queues.solo.maxRankLabel
+          : bestPeakRp === Number(queues.flex?.maxRankPoints || 0) && queues.flex?.maxRankLabel
+            ? queues.flex.maxRankLabel
+            : bestPeakRp === Number(queues.solo?.rankPoints || 0) && queues.solo?.rankLabel
+              ? queues.solo.rankLabel
+              : data.maxRankLabel;
+        const peak = resolveRankBadge(bestPeakRp, bestPeakLabel);
+        const kd = data.deaths > 0 ? (data.kills / data.deaths) : data.kills;
+        const totalM = (data.wins || 0) + (data.losses || 0);
+        const winPct = totalM > 0 ? (data.wins / totalM) * 100 : 0;
+        const delta = getSafeLastDelta(data);
+        const deltaStr = delta !== null ? `${delta > 0 ? '+' : ''}${delta} RP` : '—';
+        const deltaCol = delta > 0 ? 'var(--good)' : delta < 0 ? 'var(--bad)' : 'var(--text-muted)';
+        const pastSeasons = Array.isArray(data.seasonRanks) ? data.seasonRanks.slice(1, 4) : [];
+        const metaLine = [
+          data.seasonId || '',
+          data.seasonName && data.seasonName !== data.seasonId ? data.seasonName : '',
+          data.level ? `Lvl ${data.level}` : '',
+          `Updated ${formatShortTime(data.fetchedAt)}`,
+        ].filter(Boolean).join(' · ');
 
+        return `
+          <div class="live-rank-card">
+            <div class="live-rank-top">
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <strong style="font-size:14px">${esc(data.name || handle)}</strong>
+                  ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
+                  ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(metaLine)}</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                ${soloBadge
+                  ? `<span class="rank-badge mono" style="border-color:${soloBadge.color};color:${soloBadge.color}" title="Ranked Solo/Duo">SOLO · ${esc(soloBadge.label)} (${queues.solo.rankPoints})</span>`
+                  : (cur && /solo/i.test(data.queueType || '') ? `<span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color}">SOLO · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Solo: Unplaced</span>')}
+                ${flexBadge
+                  ? `<span class="rank-badge mono" style="border-color:${flexBadge.color};color:${flexBadge.color}" title="Ranked Flex">FLEX · ${esc(flexBadge.label)} (${queues.flex.rankPoints})</span>`
+                  : (cur && !/solo/i.test(data.queueType || '') ? `<span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color}">FLEX · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Flex: Unplaced</span>')}
+              </div>
+            </div>
+
+            <div class="live-rank-metrics">
+              <div class="mini-stat">
+                <span>Peak Rank</span>
+                <strong class="mono" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${esc(peak.label)} (${bestPeakRp})` : '—'}</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Last Match Δ</span>
+                <strong class="mono" style="color:${deltaCol}">${deltaStr}</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Season W–L</span>
+                <strong class="mono">${data.wins}W–${data.losses}L <span style="font-size:11px;color:var(--text-muted)">(${winPct.toFixed(0)}%)</span></strong>
+              </div>
+              <div class="mini-stat">
+                <span>Ranked K/D</span>
+                <strong class="mono" style="color:${kd >= 1.1 ? 'var(--good)' : kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${kd.toFixed(2)} <span style="font-size:11px;color:var(--text-muted)">(${data.kills}/${data.deaths})</span></strong>
+              </div>
+            </div>
+
+            ${pastSeasons.length > 0 ? `
+              <div class="rp-snap-strip">
+                <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Past Seasons:</span>
+                ${pastSeasons.map((sr) => {
+                  const col = rankColorForLabel(sr.rankLabel);
+                  return `<span class="rp-snap-chip mono" style="border-color:${col}44;color:${col}">${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
+                }).join('')}
+              </div>
+            ` : ''}
+
+            ${data.updateQueued ? `
+              <div class="mono" style="font-size:11px;color:var(--atk)">
+                ↻ Ubisoft refresh queued on stats.cc — click <strong>Refresh Live Rank</strong> again in ~10s for newest matches.
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderNoReplaysCard(activeProfileObj, dataset, seasonFilter) {
   return `
     <div class="panel">
-      <div class="panel-body profile-hero">
-        <div class="profile-hero-left">
-          <div class="profile-avatar mono">${esc(p.displayName.slice(0, 2).toUpperCase())}</div>
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <h2 style="margin:0;font-family:var(--font-display);font-size:22px;letter-spacing:-0.02em">${esc(p.displayName)}</h2>
-              ${heroRank ? `
-                <span class="rank-badge mono" style="border-color:${heroRank.color};color:${heroRank.color}">
-                  ${bestLive ? 'LIVE · ' : ''}${esc(heroRank.label)} · ${heroRank.rp} RP
-                </span>
-              ` : ''}
-              <span class="tag tag-good">${p.matchesWon}W – ${p.matchesLost}L${p.matchesDrawn ? ` – ${p.matchesDrawn}D` : ''} (${p.matchWinPct.toFixed(0)}%)</span>
-              <span class="tag tag-neutral">${p.matchesCount} Match${p.matchesCount === 1 ? '' : 'es'} · ${ov.rounds} Rounds</span>
-              ${seasonFilter !== 'all' ? `<button class="tag tag-def" id="prof-clear-season" style="border:none;cursor:pointer">${esc(seasonFilter)} ✕</button>` : ''}
-            </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px">
-              ${p.aliases.map((al) => `
-                <span class="tag tag-neutral">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Unlink alias">✕</button>` : ''}</span>
-              `).join('')}
-              ${isPinned ? `
-                <form id="prof-alias-form" style="display:inline-flex;gap:4px;align-items:center">
-                  <input id="prof-alias-input" type="text" placeholder="+ Link alt account…" style="width:145px;padding:3px 7px;font-size:11.5px" />
-                  <button type="submit" class="btn btn-sm btn-ghost" style="padding:3px 7px;font-size:11px">Link</button>
-                </form>
-              ` : ''}
-            </div>
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-sm" id="prof-pin-toggle">${isPinned ? '★ Tracked' : '☆ Track Profile'}</button>
-          <button class="btn btn-primary btn-sm" id="prof-open-hm">View Death Heatmap</button>
+      <div class="panel-body" style="padding:32px 20px;text-align:center">
+        <h3 style="margin:0 0 6px 0;font-family:var(--font-display);font-size:18px">No Replay Telemetry for ${esc(activeProfileObj.name)}</h3>
+        <p style="margin:0 auto 16px;max-width:480px;color:var(--text-secondary);font-size:13px">
+          ${dataset.matches.length === 0
+            ? 'Import your MatchReplay folder to unlock round-by-round telemetry, heatmaps, and Combat DNA — or switch to the <strong>Ranked &amp; RP Log</strong> tab above to view live stats.cc games.'
+            : `No imported replays in ${seasonFilter === 'all' ? 'the log' : esc(seasonFilter)} contain ${esc(activeProfileObj.name)}.`}
+        </p>
+        <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap">
+          ${seasonFilter !== 'all' ? `<button class="btn btn-sm" id="prof-clear-season">Show All Seasons</button>` : ''}
+          <button class="btn btn-primary btn-sm" id="prof-import-btn">Import MatchReplay Folder</button>
         </div>
       </div>
     </div>
+  `;
+}
 
-    <div class="kpi-grid">
+function renderOverviewSubTab(p, activeLiveRanks) {
+  const ov = p.overall;
+  const atk = p.attack;
+  const def = p.defense;
+
+  // Map season code -> best stats.cc rank for read-only Season Breakdown table
+  const ccSeasonRankMap = new Map();
+  for (const { data } of activeLiveRanks) {
+    for (const sr of data.seasonRanks || []) {
+      const prev = ccSeasonRankMap.get(sr.season);
+      if (!prev || (sr.rankPoints || 0) > (prev.rankPoints || 0)) {
+        ccSeasonRankMap.set(sr.season, sr);
+      }
+    }
+  }
+
+  return `
+    <div class="kpi-grid kpi-grid-5">
       <div class="kpi-card">
-        <div class="kpi-label">K/D Ratio</div>
+        <div class="kpi-label">Replay K/D</div>
         <div class="kpi-value" style="color:${ov.kd >= 1.15 ? 'var(--good)' : ov.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.kd.toFixed(2)}</div>
         <div class="kpi-sub">${ov.kills}K / ${ov.deaths}D (${ov.kpr.toFixed(2)} KPR)</div>
       </div>
@@ -508,24 +511,17 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
         <div class="kpi-sub">${ov.openingKills} First Kills · ${ov.openingDeaths} First Deaths</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Clutches / Obj</div>
+        <div class="kpi-label">Clutches &amp; Obj</div>
         <div class="kpi-value">${ov.clutchesWon} / ${ov.plants + ov.disables}</div>
         <div class="kpi-sub">${ov.clutchesWon}× 1vX · ${ov.plants}P / ${ov.disables}D</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Logged Net RP</div>
-        <div class="kpi-value" style="color:${p.totalRpEntries ? (p.totalNetRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">
-          ${p.totalRpEntries ? `${p.totalNetRp >= 0 ? '+' : ''}${p.totalNetRp}` : '—'}
-        </div>
-        <div class="kpi-sub">${p.latestRank ? esc(p.latestRank.label) : 'Set Start RP below'}</div>
       </div>
     </div>
 
     <div class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Season-by-Season Breakdown &amp; Ranked 2.0 RP</h2>
-          <div class="panel-sub">.rec files omit Ubisoft RP — enter a season Starting RP (e.g. 3500 = Emerald V) + match ±RP below to track Rank locally</div>
+          <h2 class="panel-title">Season-by-Season Breakdown</h2>
+          <div class="panel-sub">Replay stats paired with verified read-only stats.cc seasonal ranks</div>
         </div>
       </div>
       <div class="table-wrap">
@@ -539,37 +535,35 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
               <th class="num">K/D</th>
               <th class="num">HS %</th>
               <th class="num">KOST</th>
-              <th class="num">Start RP</th>
-              <th class="num">Net RP</th>
-              <th>Current / Peak Rank</th>
+              <th class="num">Verified Net RP</th>
+              <th>Season Rank (stats.cc)</th>
             </tr>
           </thead>
           <tbody>
-            ${p.seasons.map((s) => `
-              <tr>
-                <td>
-                  <button class="tag tag-def" data-filter-season="${esc(s.season)}" style="border:none;cursor:pointer" title="Filter entire app to ${esc(s.season)}">${esc(s.season)}</button>
-                </td>
-                <td class="num">${s.matches}</td>
-                <td class="num">${s.wins}–${s.losses}</td>
-                <td class="num" style="color:${s.winPct >= 55 ? 'var(--good)' : s.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${s.winPct.toFixed(0)}%</td>
-                <td class="num" style="color:${s.kd >= 1.1 ? 'var(--good)' : s.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${s.kd.toFixed(2)}</td>
-                <td class="num">${s.hsPct.toFixed(0)}%</td>
-                <td class="num">${s.kostPct.toFixed(0)}%</td>
-                <td class="num">
-                  <input type="number" class="rp-start-input mono" data-start-rp-season="${esc(s.season)}" value="${s.startRp !== null ? s.startRp : ''}" placeholder="e.g. 3500" />
-                </td>
-                <td class="num" style="color:${s.rpEntries ? (s.netRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">
-                  ${s.rpEntries ? `${s.netRp >= 0 ? '+' : ''}${s.netRp}` : '—'}
-                </td>
-                <td>
-                  ${s.currentRank ? `
-                    <span class="rank-badge mono" style="border-color:${s.currentRank.color};color:${s.currentRank.color}">${esc(s.currentRank.label)} (${s.currentRp})</span>
-                    ${s.peakRank && s.peakRp > s.currentRp ? `<span class="mono" style="font-size:11px;color:var(--text-muted);margin-left:6px">Peak ${esc(s.peakRank.label)}</span>` : ''}
-                  ` : '<span style="font-size:12px;color:var(--text-muted)">Set Start RP</span>'}
-                </td>
-              </tr>
-            `).join('')}
+            ${p.seasons.map((s) => {
+              const cc = ccSeasonRankMap.get(s.season);
+              const ccBadge = cc ? resolveRankBadge(cc.rankPoints, cc.rankLabel) : null;
+              return `
+                <tr>
+                  <td><button class="tag tag-def" data-filter-season="${esc(s.season)}" style="border:none;cursor:pointer">${esc(s.season)}</button></td>
+                  <td class="num">${s.matches}</td>
+                  <td class="num">${s.wins}–${s.losses}</td>
+                  <td class="num" style="color:${s.winPct >= 55 ? 'var(--good)' : s.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${s.winPct.toFixed(0)}%</td>
+                  <td class="num" style="color:${s.kd >= 1.1 ? 'var(--good)' : s.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${s.kd.toFixed(2)}</td>
+                  <td class="num">${s.hsPct.toFixed(0)}%</td>
+                  <td class="num">${s.kostPct.toFixed(0)}%</td>
+                  <td class="num" style="color:${s.rpEntries ? (s.netRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">
+                    ${s.rpEntries ? `${s.netRp >= 0 ? '+' : ''}${s.netRp}` : '—'}
+                  </td>
+                  <td>
+                    ${ccBadge ? `
+                      <span class="rank-badge mono" style="border-color:${ccBadge.color};color:${ccBadge.color}">${esc(ccBadge.label)} (${cc.rankPoints})</span>
+                      ${cc.maxRankPoints > cc.rankPoints ? `<span class="mono" style="font-size:11px;color:var(--text-muted);margin-left:6px">Peak ${cc.maxRankPoints}</span>` : ''}
+                    ` : '<span style="color:var(--text-muted)">—</span>'}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
       </div>
@@ -580,7 +574,7 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Attack vs Defense Splits</h2>
-            <div class="panel-sub">Side-by-side performance across ${atk.rounds} ATK &amp; ${def.rounds} DEF rounds</div>
+            <div class="panel-sub">${atk.rounds} ATK &amp; ${def.rounds} DEF rounds</div>
           </div>
         </div>
         <div class="panel-body">
@@ -615,30 +609,199 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Match-by-Match Trend</h2>
-            <div class="panel-sub">Amber = K/D · Cyan = KOST% · Dot fill = Win/Loss</div>
+            <div class="panel-sub">Amber = K/D · Cyan = KOST%</div>
           </div>
         </div>
-        <div class="panel-body">
-          ${renderTrendSVG(p.matchHistory)}
-        </div>
+        <div class="panel-body">${renderTrendSVG(p.matchHistory)}</div>
       </div>
     </div>
 
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Map Performance</h2>
+          <div class="panel-sub">Record, K/D, HS%, and KOST% per map</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Map</th><th class="num">W–L</th><th class="num">Rnd W%</th><th class="num">K/D</th><th class="num">HS %</th><th class="num">KOST</th></tr>
+          </thead>
+          <tbody>
+            ${p.maps.map((m) => `
+              <tr>
+                <td><strong>${esc(m.map.replace(/Y\d+$/, ''))}</strong></td>
+                <td class="num">${m.wins}–${m.losses}</td>
+                <td class="num">${m.roundWinPct.toFixed(0)}%</td>
+                <td class="num" style="color:${m.kd >= 1.1 ? 'var(--good)' : m.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${m.kd.toFixed(2)}</td>
+                <td class="num">${m.hsPct.toFixed(0)}%</td>
+                <td class="num">${m.kostPct.toFixed(0)}%</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
+  const filteredGames = qFilter === 'all' ? allCcGames : allCcGames.filter((g) => g.queue === qFilter);
+  const soloCount = allCcGames.filter((g) => g.queue === 'solo').length;
+  const flexCount = allCcGames.filter((g) => g.queue === 'flex').length;
+  const ccToRec = state.ccToRecKey || {};
+  const metaMap = state.matchMetaMap || {};
+
+  const replayRows = p.found ? [...p.matchHistory].reverse().filter((mh) => {
+    if (qFilter === 'all') return true;
+    const entry = metaMap[mh.matchKey];
+    const profMeta = entry?.byProfile?.[p.displayName.toLowerCase()];
+    const q = profMeta?.queue || entry?.queue || null;
+    return q === qFilter;
+  }) : [];
+
+  return `
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Recent Ranked Games — Solo/Duo &amp; Flex</h2>
+          <div class="panel-sub">Verified read-only match history &amp; RP gains/losses from stats.cc (includes games without .rec files)</div>
+        </div>
+        <div class="segmented" role="group" aria-label="Filter Ranked queue">
+          <button data-prof-queue="all" class="${qFilter === 'all' ? 'active' : ''}">All (${allCcGames.length})</button>
+          <button data-prof-queue="solo" class="${qFilter === 'solo' ? 'active-def' : ''}">Solo/Duo (${soloCount})</button>
+          <button data-prof-queue="flex" class="${qFilter === 'flex' ? 'active-atk' : ''}">Flex (${flexCount})</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Result</th>
+              <th>Queue</th>
+              <th>Map</th>
+              <th>Account</th>
+              <th class="num">Score</th>
+              <th class="num">K–D</th>
+              <th class="num">Verified RP Δ</th>
+              <th>Rank After</th>
+              <th>Replay</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredGames.map((g) => {
+              const recKey = ccToRec[g.id] || null;
+              const isWin = g.outcome === 'win';
+              const isLoss = g.outcome === 'loss';
+              const resTag = isWin ? 'tag-good' : isLoss ? 'tag-bad' : 'tag-neutral';
+              const resLbl = isWin ? 'W' : isLoss ? 'L' : '—';
+              const scoreTxt = Array.isArray(g.scores) ? `${g.scores[0]}–${g.scores[1]}` : '—';
+              const badge = resolveRankBadge(g.rpAfter, g.rankLabel);
+              return `
+                <tr ${recKey ? `data-inspect-match="${esc(recKey)}" style="cursor:pointer"` : ''}>
+                  <td><span class="tag ${resTag}">${resLbl}</span></td>
+                  <td><span class="tag ${g.queue === 'solo' ? 'tag-def' : 'tag-atk'}">${g.queue === 'solo' ? 'SOLO/DUO' : 'FLEX'}</span></td>
+                  <td>
+                    <strong>${esc(cleanMapSlug(g.map))}</strong>
+                    <div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(formatShortTime(g.startedAt))}</div>
+                  </td>
+                  <td><span class="tag tag-neutral">${esc(g.account)}</span></td>
+                  <td class="num">${esc(scoreTxt)}</td>
+                  <td class="num"><strong>${g.kills}–${g.deaths}</strong></td>
+                  <td class="num">${formatVerifiedRpBadge(g.rpDelta, g.rpAfter, g.isPlacement)}</td>
+                  <td>
+                    ${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)} (${g.rpAfter})</span>` : '<span style="color:var(--text-muted)">Unplaced</span>'}
+                  </td>
+                  <td>
+                    ${recKey ? `<button class="btn btn-sm btn-ghost" data-inspect-match="${esc(recKey)}" style="padding:2px 8px;font-size:11px">Inspect ↗</button>` : '<span style="color:var(--text-muted);font-size:11.5px">—</span>'}
+                  </td>
+                </tr>
+              `;
+            }).join('') || `<tr><td colspan="9" class="empty-state">No ${qFilter === 'all' ? 'Ranked' : qFilter === 'solo' ? 'Solo/Duo' : 'Flex'} games synced yet — click <strong>Refresh Live Rank</strong> above.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    ${p.found ? `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Imported .rec Replay History</h2>
+            <div class="panel-sub">Click any match row to inspect rounds &amp; heatmaps · RP locked read-only from stats.cc</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Result</th>
+                <th>Queue</th>
+                <th>Season</th>
+                <th>Map</th>
+                <th>Account</th>
+                <th>Operators</th>
+                <th class="num">Score</th>
+                <th class="num">K–D</th>
+                <th class="num">KOST</th>
+                <th class="num">Verified RP Δ</th>
+                <th>Rank</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${replayRows.map((mh) => {
+                const entry = metaMap[mh.matchKey];
+                const profMeta = entry?.byProfile?.[p.displayName.toLowerCase()] || null;
+                const q = profMeta?.queue || entry?.queue || null;
+                const badge = profMeta ? resolveRankBadge(profMeta.rpAfter, profMeta.rankLabel) : null;
+                const isAlt = mh.playedAs.toLowerCase() !== p.displayName.toLowerCase();
+                return `
+                  <tr data-inspect-match="${esc(mh.matchKey)}" style="cursor:pointer">
+                    <td><span class="tag ${mh.result === 'W' ? 'tag-good' : mh.result === 'L' ? 'tag-bad' : 'tag-neutral'}">${mh.result}</span></td>
+                    <td>${q === 'solo' ? '<span class="tag tag-def">SOLO/DUO</span>' : q === 'flex' ? '<span class="tag tag-atk">FLEX</span>' : '<span style="color:var(--text-muted)">—</span>'}</td>
+                    <td><span class="tag tag-neutral">${esc(mh.season)}</span></td>
+                    <td><strong>${esc(mh.map.replace(/Y\d+$/, ''))}</strong><div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(mh.dateLabel)}</div></td>
+                    <td><span class="tag ${isAlt ? 'tag-warn' : 'tag-neutral'}">${esc(mh.playedAs)}</span></td>
+                    <td style="color:var(--text-secondary)">${esc(mh.topOps.join(', '))}</td>
+                    <td class="num">${esc(mh.scoreStr)}</td>
+                    <td class="num"><strong>${mh.kills}–${mh.deaths}</strong> <span style="color:var(--text-muted)">(${mh.kd.toFixed(2)})</span></td>
+                    <td class="num">${mh.kostPct.toFixed(0)}%</td>
+                    <td class="num">${profMeta ? formatVerifiedRpBadge(profMeta.rpDelta, profMeta.rpAfter, profMeta.isPlacement) : '<span style="color:var(--text-muted)">—</span>'}</td>
+                    <td>${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
+                  </tr>
+                `;
+              }).join('') || '<tr><td colspan="11" class="empty-state">No replays match this queue filter.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+function renderCombatDnaTab(p) {
+  const ov = p.overall;
+  const maxBr = Math.max(1, ...p.rangeBrackets.map((b) => b.kills));
+  const totalLean = p.posture.leanLeft + p.posture.leanCenter + p.posture.leanRight;
+  const totalStance = p.posture.stand + p.posture.crouch + p.posture.prone;
+
+  return `
     <div class="grid-2">
       <div class="panel">
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Signature Weapons</h2>
-            <div class="panel-sub">Personal weapon kills, headshot rate, and engagement range</div>
+            <div class="panel-sub">Kills, headshot rate, engagement distance, and ADS%</div>
           </div>
         </div>
-        <div class="table-wrap" style="max-height:300px;overflow-y:auto">
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto">
           <table>
             <thead>
               <tr><th>Weapon</th><th class="num">Kills</th><th class="num">HS %</th><th class="num">Avg Dist</th><th class="num">ADS %</th></tr>
             </thead>
             <tbody>
-              ${p.weapons.slice(0, 12).map((w) => `
+              ${p.weapons.slice(0, 14).map((w) => `
                 <tr>
                   <td><strong>${esc(w.weapon)}</strong></td>
                   <td class="num">${w.kills}</td>
@@ -659,13 +822,13 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
             <div class="panel-sub">Most-played operators across Attack &amp; Defense</div>
           </div>
         </div>
-        <div class="table-wrap" style="max-height:300px;overflow-y:auto">
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto">
           <table>
             <thead>
               <tr><th>Operator</th><th>Side</th><th class="num">Rounds</th><th class="num">Win %</th><th class="num">K/D</th><th class="num">HS %</th></tr>
             </thead>
             <tbody>
-              ${p.operators.slice(0, 12).map((o) => `
+              ${p.operators.slice(0, 14).map((o) => `
                 <tr>
                   <td><strong>${esc(o.operator)}</strong></td>
                   <td><span class="tag ${o.side === 'attack' ? 'tag-atk' : 'tag-def'}">${esc(o.side)}</span></td>
@@ -681,113 +844,29 @@ function renderLoadedProfile(p, isPinned, seasonFilter, activeLiveRanks = []) {
       </div>
     </div>
 
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Map Performance</h2>
-            <div class="panel-sub">Record, K/D, HS%, and KOST% per map</div>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Map</th><th class="num">W–L</th><th class="num">Rnd W%</th><th class="num">K/D</th><th class="num">HS %</th><th class="num">KOST</th></tr>
-            </thead>
-            <tbody>
-              ${p.maps.map((m) => `
-                <tr>
-                  <td><strong>${esc(m.map.replace(/Y\d+$/, ''))}</strong></td>
-                  <td class="num">${m.wins}–${m.losses}</td>
-                  <td class="num">${m.roundWinPct.toFixed(0)}%</td>
-                  <td class="num" style="color:${m.kd >= 1.1 ? 'var(--good)' : m.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${m.kd.toFixed(2)}</td>
-                  <td class="num">${m.hsPct.toFixed(0)}%</td>
-                  <td class="num">${m.kostPct.toFixed(0)}%</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Combat DNA &amp; Habits</h2>
-            <div class="panel-sub">Gunfight range, ADS discipline, leaning, and intel time</div>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="bar-list" style="margin-bottom:14px">
-            ${p.rangeBrackets.map((br) => `
-              <div class="bar-row" style="grid-template-columns:64px minmax(0,1fr) 108px">
-                <span class="mono" style="color:var(--text-secondary)">${br.label}</span>
-                <div class="bar-track"><div class="bar-fill" style="width:${((br.kills / maxBr) * 100).toFixed(1)}%;background:var(--def)"></div></div>
-                <span class="mono" style="text-align:right;font-size:12px">${br.kills}K · ${br.kills ? Math.round((br.headshots / br.kills) * 100) : 0}% HS</span>
-              </div>
-            `).join('')}
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding-top:10px;border-top:1px solid var(--border-subtle)">
-            <div class="mini-stat"><span>ADS Kills</span><strong class="mono">${ov.adsPct.toFixed(0)}%</strong></div>
-            <div class="mini-stat"><span>Lean L/C/R</span><strong class="mono">${totalLean ? `${Math.round((p.posture.leanLeft / totalLean) * 100)}/${Math.round((p.posture.leanCenter / totalLean) * 100)}/${Math.round((p.posture.leanRight / totalLean) * 100)}` : '—'}</strong></div>
-            <div class="mini-stat"><span>Crouch K%</span><strong class="mono">${totalStance ? `${Math.round((p.posture.crouch / totalStance) * 100)}%` : '—'}</strong></div>
-            <div class="mini-stat"><span>Cam/Drone</span><strong class="mono">${ov.camWatchSec.toFixed(0)}s</strong></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">${esc(p.displayName)} — Match History</h2>
-          <div class="panel-sub">Click any match row to inspect rounds · Enter ±RP inline to track Rank progression</div>
+          <h2 class="panel-title">Gunfight Distance &amp; Mechanics</h2>
+          <div class="panel-sub">Range brackets, ADS discipline, leaning, crouch kills, and camera/drone intel</div>
         </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Result</th>
-              <th>Season</th>
-              <th>Map</th>
-              <th>Account</th>
-              <th>Operators</th>
-              <th class="num">Score</th>
-              <th class="num">K–D</th>
-              <th class="num">HS %</th>
-              <th class="num">KOST</th>
-              <th class="num">±RP</th>
-              <th>Rank</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${[...p.matchHistory].reverse().map((mh) => {
-              const rpVal = mh.rpDelta !== null ? (mh.rpDelta > 0 ? `+${mh.rpDelta}` : `${mh.rpDelta}`) : '';
-              const rpCol = mh.rpDelta > 0 ? 'var(--good)' : mh.rpDelta < 0 ? 'var(--bad)' : 'var(--text-secondary)';
-              const isAlt = mh.playedAs.toLowerCase() !== p.displayName.toLowerCase();
-              return `
-                <tr data-inspect-match="${esc(mh.matchKey)}" style="cursor:pointer">
-                  <td><span class="tag ${mh.result === 'W' ? 'tag-good' : mh.result === 'L' ? 'tag-bad' : 'tag-neutral'}">${mh.result}</span></td>
-                  <td><span class="tag tag-def">${esc(mh.season)}</span></td>
-                  <td><strong>${esc(mh.map.replace(/Y\d+$/, ''))}</strong><div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(mh.dateLabel)}</div></td>
-                  <td><span class="tag ${isAlt ? 'tag-warn' : 'tag-neutral'}">${esc(mh.playedAs)}</span></td>
-                  <td style="color:var(--text-secondary)">${esc(mh.topOps.join(', '))}</td>
-                  <td class="num">${esc(mh.scoreStr)}</td>
-                  <td class="num"><strong>${mh.kills}–${mh.deaths}</strong> <span style="color:var(--text-muted)">(${mh.kd.toFixed(2)})</span></td>
-                  <td class="num">${mh.hsPct.toFixed(0)}%</td>
-                  <td class="num">${mh.kostPct.toFixed(0)}%</td>
-                  <td class="num">
-                    <input type="text" class="rp-input mono" data-prof-rp-match="${esc(mh.matchKey)}" value="${esc(rpVal)}" placeholder="±RP" style="color:${rpCol}" />
-                  </td>
-                  <td>
-                    ${mh.rankAfter ? `<span class="rank-badge mono" style="border-color:${mh.rankAfter.color};color:${mh.rankAfter.color}">${esc(mh.rankAfter.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
+      <div class="panel-body">
+        <div class="bar-list" style="margin-bottom:14px">
+          ${p.rangeBrackets.map((br) => `
+            <div class="bar-row" style="grid-template-columns:64px minmax(0,1fr) 108px">
+              <span class="mono" style="color:var(--text-secondary)">${br.label}</span>
+              <div class="bar-track"><div class="bar-fill" style="width:${((br.kills / maxBr) * 100).toFixed(1)}%;background:var(--def)"></div></div>
+              <span class="mono" style="text-align:right;font-size:12px">${br.kills}K · ${br.kills ? Math.round((br.headshots / br.kills) * 100) : 0}% HS</span>
+            </div>
+          `).join('')}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding-top:10px;border-top:1px solid var(--border-subtle)">
+          <div class="mini-stat"><span>ADS Kills</span><strong class="mono">${ov.adsPct.toFixed(0)}%</strong></div>
+          <div class="mini-stat"><span>Lean L/C/R</span><strong class="mono">${totalLean ? `${Math.round((p.posture.leanLeft / totalLean) * 100)}/${Math.round((p.posture.leanCenter / totalLean) * 100)}/${Math.round((p.posture.leanRight / totalLean) * 100)}` : '—'}</strong></div>
+          <div class="mini-stat"><span>Crouch K%</span><strong class="mono">${totalStance ? `${Math.round((p.posture.crouch / totalStance) * 100)}%` : '—'}</strong></div>
+          <div class="mini-stat"><span>Cam/Drone</span><strong class="mono">${ov.camWatchSec.toFixed(0)}s</strong></div>
+        </div>
       </div>
     </div>
   `;
@@ -817,7 +896,7 @@ function renderTrendSVG(history) {
       ${history.length > 1 ? `<path d="${kdPath}" fill="none" stroke="#ec9a29" stroke-width="2.2" />` : ''}
       ${history.map((h, i) => `
         <circle cx="${xAt(i).toFixed(1)}" cy="${yKd(h.kd).toFixed(1)}" r="4.5" fill="${h.result === 'W' ? '#2ec27e' : h.result === 'L' ? '#e25555' : '#9aa8ba'}" stroke="#0c0f13" stroke-width="1.5">
-          <title>${esc(h.season)} ${esc(h.map)} (${h.scoreStr}): ${h.kills}-${h.deaths} (${h.kd.toFixed(2)} K/D, ${h.kostPct.toFixed(0)}% KOST)${h.rpDelta !== null ? ` · ${h.rpDelta >= 0 ? '+' : ''}${h.rpDelta} RP` : ''}</title>
+          <title>${esc(h.season)} ${esc(h.map)} (${h.scoreStr}): ${h.kills}-${h.deaths} (${h.kd.toFixed(2)} K/D, ${h.kostPct.toFixed(0)}% KOST)</title>
         </circle>
         <text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#68778a" font-size="9.5" font-family="JetBrains Mono, monospace">M${i + 1}</text>
       `).join('')}

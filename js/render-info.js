@@ -1,0 +1,166 @@
+// render-info.js — Info, Credits, Attribution & Architecture page for Siege Rec Lab
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+export function renderInfoView(container, { dataset, state, onOpenProfile, onOpenCloud }) {
+  const matchCount = dataset?.matches?.length || 0;
+  const roundCount = dataset?.rounds?.length || 0;
+  const tracked = state.trackedProfiles || [];
+
+  container.innerHTML = `
+    <div class="panel">
+      <div class="panel-body info-hero">
+        <div class="info-hero-main">
+          <div class="mono" style="font-size:11px;color:var(--atk);letter-spacing:0.08em;text-transform:uppercase;margin-bottom:6px">
+            ABOUT SIEGE REC LAB
+          </div>
+          <h2 style="margin:0 0 8px 0;font-family:var(--font-display);font-size:24px;letter-spacing:-0.02em">
+            Built by <span style="color:var(--atk)">Flary</span> <span class="mono" style="font-size:15px;color:var(--text-secondary)">(Flary.RJCT)</span>
+          </h2>
+          <p style="margin:0;max-width:660px;color:var(--text-secondary);font-size:13.5px;line-height:1.55">
+            Siege Rec Lab is a Rainbow Six Siege match replay &amp; telemetry analytics app. Drop raw <code>MatchReplay</code> folders
+            to decode <code>.rec</code> files directly in your browser via Go WebAssembly, save your match log to the cloud across devices,
+            and pair replays with verified Ranked Solo/Duo &amp; Flex RP data from <strong>stats.cc</strong>.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+            <a class="btn btn-primary btn-sm" href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub Repository ↗</a>
+            <a class="btn btn-sm" href="https://github.com/FlaryCZE" target="_blank" rel="noopener">Flary on GitHub ↗</a>
+            <a class="btn btn-sm" href="https://stats.cc" target="_blank" rel="noopener" style="border-color:var(--def-border);color:var(--def)">stats.cc ↗</a>
+            <button class="btn btn-sm btn-ghost" id="info-open-cloud">Cloud &amp; Sync Settings</button>
+          </div>
+        </div>
+        <div class="info-stat-stack mono">
+          <div><span>Saved Matches</span><strong>${matchCount}</strong></div>
+          <div><span>Decoded Rounds</span><strong>${roundCount}</strong></div>
+          <div><span>Cloud Status</span><strong style="color:${state.cloudConnected ? 'var(--good)' : 'var(--text-secondary)'}">${state.cloudConnected ? 'CONNECTED' : 'LOCAL'}</strong></div>
+          <div><span>RP Source</span><strong style="color:var(--def)">stats.cc v2</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="info-grid-3">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Creator &amp; Maintainer</h3>
+            <div class="panel-sub">Concept, curation &amp; hosting</div>
+          </div>
+        </div>
+        <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.55">
+          <p style="margin:0 0 10px 0">
+            Created and maintained by <strong>Flary</strong> (<code>Flary.RJCT</code> /
+            <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener">@FlaryCZE</a>).
+          </p>
+          <p style="margin:0">
+            Source code, Worker backend, and replay parser tools are open-source at
+            <a href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">github.com/FlaryCZE/siege-rec-lab</a>.
+          </p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Live Ranked &amp; RP Data</h3>
+            <div class="panel-sub">Powered by stats.cc</div>
+          </div>
+        </div>
+        <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.55">
+          <p style="margin:0 0 10px 0">
+            Live Ranked Solo/Duo &amp; Flex ranks, seasonal peaks, win/loss records, and verified per-match RP gains &amp; losses
+            are powered by the official <a href="https://stats.cc" target="_blank" rel="noopener"><strong>stats.cc</strong></a> Rainbow Six Siege API.
+          </p>
+          <p style="margin:0">
+            RP changes are read-only and matched automatically to imported replays to keep logs tamper-free.
+            <a href="https://developers.stats.cc" target="_blank" rel="noopener">stats.cc Developer Portal ↗</a>
+          </p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Replay Decoder Engine</h3>
+            <div class="panel-sub">SorrowXXX/r6-rec-reverse</div>
+          </div>
+        </div>
+        <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.55">
+          <p style="margin:0 0 10px 0">
+            Binary <code>.rec</code> replay decoding uses
+            <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener"><strong>SorrowXXX/r6-rec-reverse</strong></a>
+            (<code>recexport v0.1.2</code>, MIT License), compiled to Go WebAssembly to run locally inside the browser.
+          </p>
+          <p style="margin:0">
+            Extracts 10 Hz movement paths, kill/death coordinates, weapons, ADS/lean posture, plants, and camera intel.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">How It Works</h3>
+            <div class="panel-sub">End-to-end replay &amp; telemetry pipeline</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <ol class="info-steps">
+            <li>
+              <strong>Browser WASM Decoding</strong>
+              <span>Select your <code>MatchReplay/</code> folder — every <code>.rec</code> round file decodes locally in WebAssembly into structured telemetry (positions, gunfights, gadgets, cameras).</span>
+            </li>
+            <li>
+              <strong>Cloudflare Worker + KV Sync</strong>
+              <span>Authenticated uploads save matches per-key to Cloudflare KV so anyone with the website URL can browse your Match Log, Heatmaps, and 2D Replays across devices.</span>
+            </li>
+            <li>
+              <strong>Verified stats.cc RP Linking</strong>
+              <span>Your Cloudflare Worker queries the official <code>stats.cc</code> v2 API for both Ranked Solo/Duo and Flex queues, linking each replay by map, score, and timestamp to show verified <code>±RP</code>.</span>
+            </li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Tracked Squad &amp; Legal Notice</h3>
+            <div class="panel-sub">Quick profile links &amp; disclaimers</div>
+          </div>
+        </div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+          <div>
+            <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:8px">
+              Tracked Profiles
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${tracked.map((tp) => `
+                <button class="pill-player" data-info-prof="${esc(tp.name)}">
+                  <span class="star-on">★</span>
+                  <strong>${esc(tp.name)}</strong>
+                  ${tp.aliases?.length ? `<span class="mono" style="color:var(--text-muted);font-size:11px">(aka ${esc(tp.aliases.join(', '))})</span>` : ''}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div style="padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);line-height:1.6">
+            <strong style="color:var(--text-secondary)">Privacy &amp; Trademark Disclaimer</strong><br />
+            Siege Rec Lab is an independent fan project and is not affiliated with, endorsed by, or connected to Ubisoft Entertainment.
+            <em>Tom Clancy's Rainbow Six Siege</em> is a registered trademark of Ubisoft Entertainment.
+            Player names can be anonymized to <code>P1–P10</code> at any time via the topbar <strong>Names</strong> toggle.
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#info-open-cloud')?.addEventListener('click', () => onOpenCloud?.());
+  container.querySelectorAll('[data-info-prof]').forEach((btn) => {
+    btn.addEventListener('click', () => onOpenProfile?.(btn.dataset.infoProf));
+  });
+}

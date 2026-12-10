@@ -281,17 +281,23 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
     const flexRec = seasonSlug ? flexRecords[seasonSlug] : null;
     const soloRec = seasonSlug ? soloRecords[seasonSlug] : null;
 
-    // Pick whichever queue has active RP in this season (Flex if played, else Solo/Duo)
-    const primaryIsSolo = Boolean(soloRec && (!flexRec || (Number(flexRec.rank_points ?? 0) === 0 && Number(soloRec.rank_points ?? 0) > 0)));
+    // Pick whichever queue has the higher active RP in this season (tie-break on max_rank_points)
+    const soloRp = Number(soloRec?.rank_points ?? 0);
+    const flexRp = Number(flexRec?.rank_points ?? 0);
+    const soloMaxRp = Number(soloRec?.max_rank_points ?? 0);
+    const flexMaxRp = Number(flexRec?.max_rank_points ?? 0);
+    const primaryIsSolo = Boolean(soloRec && (!flexRec || soloRp > flexRp || (soloRp === flexRp && soloMaxRp > flexMaxRp)));
     const primaryRec = primaryIsSolo ? soloRec : (flexRec || soloRec || {});
     const secondaryRec = primaryIsSolo ? flexRec : soloRec;
+    const peakRec = soloMaxRp >= flexMaxRp ? (soloRec || flexRec || {}) : (flexRec || soloRec || {});
 
     const seasonMeta = seasonSlug ? config?.seasons?.[seasonSlug] : null;
     const seasonCode = seasonCodeForSlug(seasonSlug, config);
     const { wins, losses, abandons, kills, deaths } = sumRankedModes(seasonSlug ? modeRecords[seasonSlug] : {});
 
     const rp = Number(primaryRec.rank_points ?? 0);
-    const maxRp = Number(primaryRec.max_rank_points ?? 0);
+    const maxRp = Math.max(rp, Number(peakRec.max_rank_points ?? 0));
+    const maxRankSlug = Number(peakRec.max_rank_points ?? 0) >= rp ? peakRec.max_rank : primaryRec.rank;
     const topPos = Number(
       primaryRec.rank_position ??
       (primaryIsSolo ? profile.ranked_solo_leaderboard_position : profile.leaderboard_position) ??
@@ -322,7 +328,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       nowIso,
     });
 
-    let lastDelta = snapRes.lastDelta;
+    let lastDelta = snapRes.lastDelta !== null && Math.abs(snapRes.lastDelta) < 500 ? snapRes.lastDelta : null;
     let snapshots = snapRes.snapshots;
     let recentMatches = [];
     let sessErr = null;
@@ -358,7 +364,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
               }
             }
             snapshots = mapped.slice(-15);
-            const latestWithDelta = [...mapped].reverse().find((s) => s.delta !== null && s.delta !== 0);
+            const latestWithDelta = [...mapped].reverse().find((s) => s.delta !== null && s.delta !== 0 && Math.abs(s.delta) < 500);
             if (latestWithDelta) lastDelta = latestWithDelta.delta;
           }
         }
@@ -368,7 +374,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       }
     }
 
-    // 2) Fetch recent matches across ALL playlists (omit playlist=ranked so Ranked Solo/Duo `ranked-solo` matches are included!)
+    // 2) Fetch recent matches across ALL playlists (Solo/Duo `ranked-solo` AND Flex `ranked`!)
     if (!rateLimited) {
       await sleep(250);
       try {
@@ -377,7 +383,8 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
           const seenSessions = new Set();
           const matchSnaps = [];
           for (const m of rawMatches) {
-            const sess = primaryIsSolo
+            const isSoloMatch = m.playlist === 'ranked-solo' || (!m.ranked_session && Boolean(m.ranked_solo_session));
+            const sess = isSoloMatch
               ? (m.ranked_solo_session || m.ranked_session || null)
               : (m.ranked_session || m.ranked_solo_session || null);
             const isRanked = Boolean(sess) || (/ranked/i.test(`${m.playlist || ''} ${m.mode || ''}`) && !/unranked/i.test(`${m.playlist || ''} ${m.mode || ''}`));
@@ -386,10 +393,12 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
             const sessGames = sess ? (Number(sess.wins ?? 0) + Number(sess.losses ?? 0) + Number(sess.abandons ?? 0)) : 0;
             const rpAfter = sess && sess.rank_points !== null && sess.rank_points !== undefined ? Number(sess.rank_points) : null;
             const rpDelta = sess && sess.rank_points_delta !== null && sess.rank_points_delta !== undefined ? Number(sess.rank_points_delta) : null;
+            const isPlacement = rpDelta !== null && Math.abs(rpDelta) >= 500;
             recentMatches.push({
               id: m.id,
               map: m.map || '',
-              playlist: m.playlist || (primaryIsSolo ? 'ranked-solo' : 'ranked'),
+              playlist: m.playlist || (isSoloMatch ? 'ranked-solo' : 'ranked'),
+              queue: isSoloMatch ? 'solo' : 'flex',
               startedAt: m.started_at || null,
               endedAt: m.ended_at || null,
               scores: Array.isArray(m.scores) ? m.scores : null,
@@ -398,6 +407,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
               deaths: Number(ps.deaths ?? 0),
               rpAfter,
               rpDelta,
+              isPlacement,
               rankLabel: formatRankSlug(sess?.rank, config),
               sessionMatches: sessGames,
             });
@@ -419,7 +429,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
           if (matchSnaps.length > 0 && (lastDelta === null || snapshots.length <= 2)) {
             matchSnaps.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
             snapshots = matchSnaps.slice(-15);
-            const latestWithDelta = [...matchSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0);
+            const latestWithDelta = [...matchSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0 && Math.abs(s.delta) < 500);
             if (latestWithDelta) lastDelta = latestWithDelta.delta;
           }
         }
@@ -446,6 +456,24 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       }
     }
 
+    const seasonModes = (seasonSlug && modeRecords[seasonSlug]) || {};
+    const formatQueueRec = (rec, lbPos, modeRec) => {
+      const mWins = Number(modeRec?.wins ?? 0);
+      const mLosses = Number(modeRec?.losses ?? 0);
+      if (!rec && mWins + mLosses === 0) return null;
+      return {
+        rankLabel: formatRankSlug(rec?.rank, config),
+        maxRankLabel: formatRankSlug(rec?.max_rank, config),
+        rankPoints: Number(rec?.rank_points ?? 0),
+        maxRankPoints: Number(rec?.max_rank_points ?? 0),
+        topRankPosition: Number(rec?.rank_position ?? lbPos ?? 0),
+        wins: mWins,
+        losses: mLosses,
+        kills: Number(modeRec?.kills ?? 0),
+        deaths: Number(modeRec?.deaths ?? 0),
+      };
+    };
+
     results.push({
       source: 'stats.cc',
       profileId: pid,
@@ -456,10 +484,14 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       seasonName: seasonMeta?.display || seasonCode || '',
       queueType: primaryIsSolo ? 'Solo/Duo' : 'Flex',
       rankLabel: formatRankSlug(primaryRec.rank, config),
-      maxRankLabel: formatRankSlug(primaryRec.max_rank, config),
+      maxRankLabel: formatRankSlug(maxRankSlug, config),
       rankPoints: rp,
       maxRankPoints: maxRp,
       topRankPosition: topPos,
+      queues: {
+        solo: formatQueueRec(soloRec, profile.ranked_solo_leaderboard_position, seasonModes['ranked-solo']),
+        flex: formatQueueRec(flexRec, profile.leaderboard_position, seasonModes['ranked']),
+      },
       soloRankPoints: secondaryRec && Number(secondaryRec.rank_points ?? 0) > 0 ? Number(secondaryRec.rank_points) : null,
       soloRankLabel: secondaryRec && Number(secondaryRec.rank_points ?? 0) > 0
         ? `${primaryIsSolo ? 'Flex' : 'Solo'} ${formatRankSlug(secondaryRec.rank, config) || ''}`.trim()

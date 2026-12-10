@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=8';
+import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=9';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=8', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=9', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -216,10 +216,15 @@ function scoresCompatible(recScore, ccScores) {
 
 export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStore }) {
   const matches = dataset?.matches || [];
-  if (!matches.length || !trackedProfiles?.length || !liveRanks) return { matchedCount: 0, rpStore };
+  const matchMetaMap = {}; // matchKey -> { queue: 'solo'|'flex'|null, byProfile: { [profLower]: meta } }
+  const ccToRecKey = {};   // statsCcMatchId -> matchKey
+
+  if (!matches.length || !trackedProfiles?.length || !liveRanks) {
+    return { matchedCount: 0, rpStore: rpStore || { matchRp: {}, seasonStartRp: {} }, matchMetaMap, ccToRecKey };
+  }
 
   const nextStore = {
-    matchRp: { ...(rpStore?.matchRp || {}) },
+    matchRp: {},
     seasonStartRp: { ...(rpStore?.seasonStartRp || {}) },
   };
   let matchedCount = 0;
@@ -236,12 +241,19 @@ export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStor
     if (!ccPool.length) continue;
 
     const profKey = prof.name.toLowerCase();
+    const handleSet = new Set(handles.map((h) => h.toLowerCase()));
     const usedCcIds = new Set();
 
     for (const recMatch of matches) {
-      const storeKey = `${profKey}::${recMatch.key}`;
-      if (typeof nextStore.matchRp[storeKey] === 'number' && Number.isFinite(nextStore.matchRp[storeKey])) {
-        continue; // Never overwrite an already-logged or manually-entered RP delta
+      if (recMatch.identities && recMatch.identities.size > 0) {
+        let inMatch = false;
+        for (const nm of recMatch.identities.values()) {
+          if (nm && handleSet.has(String(nm).toLowerCase())) {
+            inMatch = true;
+            break;
+          }
+        }
+        if (!inMatch) continue;
       }
       const recMap = normMapName(recMatch.map);
       if (!recMap) continue;
@@ -251,8 +263,6 @@ export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStor
       let bestDiff = Infinity;
       for (const cm of ccPool) {
         if (!cm || usedCcIds.has(cm.id)) continue;
-        if (cm.rpDelta === null || cm.rpDelta === undefined) continue;
-        if (cm.sessionMatches > 1) continue; // Multi-match aggregated session delta isn't a single match's RP
         if (normMapName(cm.map) !== recMap) continue;
         if (!scoresCompatible(recMatch.finalScore, cm.scores)) continue;
         const ccTs = Date.parse(cm.startedAt || cm.endedAt || '');
@@ -267,12 +277,41 @@ export function autoMatchStatsCcRp({ dataset, trackedProfiles, liveRanks, rpStor
 
       if (best) {
         usedCcIds.add(best.id);
-        nextStore.matchRp[storeKey] = Math.round(Number(best.rpDelta));
+        const queue = best.queue || (best.playlist === 'ranked-solo' ? 'solo' : 'flex');
+        const hasDelta = best.rpDelta !== null && best.rpDelta !== undefined && Number.isFinite(Number(best.rpDelta));
+        const rawDelta = hasDelta ? Math.round(Number(best.rpDelta)) : null;
+        const isPlacement = Boolean(best.isPlacement) || (rawDelta !== null && Math.abs(rawDelta) >= 500);
+        const usableDelta = (!isPlacement && best.sessionMatches <= 1 && rawDelta !== null && (rawDelta !== 0 || (best.rpAfter || 0) > 0))
+          ? rawDelta
+          : null;
+
+        if (!matchMetaMap[recMatch.key]) {
+          matchMetaMap[recMatch.key] = { queue, byProfile: {} };
+        }
+        if (!matchMetaMap[recMatch.key].queue) matchMetaMap[recMatch.key].queue = queue;
+
+        matchMetaMap[recMatch.key].byProfile[profKey] = {
+          statsCcMatchId: best.id,
+          queue,
+          queueLabel: queue === 'solo' ? 'Solo/Duo' : 'Flex',
+          playlist: best.playlist || (queue === 'solo' ? 'ranked-solo' : 'ranked'),
+          rpDelta: usableDelta,
+          rawDelta,
+          rpAfter: best.rpAfter !== null && best.rpAfter !== undefined ? Number(best.rpAfter) : null,
+          rankLabel: best.rankLabel || null,
+          isPlacement,
+          sessionMatches: best.sessionMatches || 1,
+        };
+        if (best.id) ccToRecKey[best.id] = recMatch.key;
+
+        if (usableDelta !== null) {
+          nextStore.matchRp[`${profKey}::${recMatch.key}`] = usableDelta;
+        }
         matchedCount++;
       }
     }
   }
 
-  return { matchedCount, rpStore: nextStore };
+  return { matchedCount, rpStore: nextStore, matchMetaMap, ccToRecKey };
 }
 

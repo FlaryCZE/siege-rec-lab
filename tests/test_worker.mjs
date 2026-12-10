@@ -248,6 +248,7 @@ const mockFlaryProfile = {
   fetched_at: '2026-12-01T00:00:00Z',
   leaderboard_position: null,
   ranked_season_records: {
+    'y11s4-op': { season: 'y11s4-op', rank: 'v7-platinum-i', max_rank: 'v7-platinum-i', rank_points: 3450, max_rank_points: 3450, rank_position: null },
     'split-fire': { season: 'split-fire', rank: 'v7-platinum-i', max_rank: 'v7-platinum-i', rank_points: 3450, max_rank_points: 3450, rank_position: null },
   },
   ranked_solo_season_records: {
@@ -255,7 +256,8 @@ const mockFlaryProfile = {
   },
   season_mode_records: {
     'y11s4-op': {
-      'ranked-bomb': { wins: 31, losses: 19, abandons: 0, kills: 290, deaths: 210 },
+      'ranked-solo': { wins: 25, losses: 14, abandons: 0, kills: 230, deaths: 160 },
+      'ranked': { wins: 6, losses: 5, abandons: 0, kills: 60, deaths: 50 },
       'unranked-bomb': { wins: 5, losses: 5, abandons: 0, kills: 40, deaths: 40 },
     },
     'split-fire': {
@@ -298,12 +300,12 @@ globalThis.fetch = async (url, init = {}) => {
       {
         id: 'ubi-match-1',
         map: 'consulate',
-        playlist: 'ranked',
+        playlist: 'ranked-solo',
         started_at: '2026-12-07T22:13:00Z',
         ended_at: '2026-12-07T22:48:00Z',
         scores: [5, 4],
         player_summary: { outcome: 'win', kills: 9, deaths: 5 },
-        ranked_session: { created_at: '2026-12-07T22:48:00Z', rank: 'v7-emerald-iii', rank_points: 3755, rank_points_delta: 41, wins: 1, losses: 0, abandons: 0 },
+        ranked_solo_session: { created_at: '2026-12-07T22:48:00Z', rank: 'v7-emerald-iii', rank_points: 3755, rank_points_delta: 41, wins: 1, losses: 0, abandons: 0 },
       },
       {
         id: 'ubi-match-2',
@@ -313,7 +315,17 @@ globalThis.fetch = async (url, init = {}) => {
         ended_at: '2026-12-07T21:40:00Z',
         scores: [2, 4],
         player_summary: { outcome: 'loss', kills: 4, deaths: 5 },
-        ranked_session: { created_at: '2026-12-07T21:40:00Z', rank: 'v7-emerald-iii', rank_points: 3714, rank_points_delta: -22, wins: 0, losses: 1, abandons: 0 },
+        ranked_session: { created_at: '2026-12-07T21:40:00Z', rank: 'v7-platinum-i', rank_points: 3450, rank_points_delta: -22, wins: 0, losses: 1, abandons: 0 },
+      },
+      {
+        id: 'ubi-match-placement',
+        map: 'outback',
+        playlist: 'ranked-solo',
+        started_at: '2026-12-07T20:00:00Z',
+        ended_at: '2026-12-07T20:30:00Z',
+        scores: [4, 2],
+        player_summary: { outcome: 'win', kills: 7, deaths: 3 },
+        ranked_solo_session: { created_at: '2026-12-07T20:30:00Z', rank: 'v7-platinum-i', rank_points: 3300, rank_points_delta: 3300, wins: 1, losses: 0, abandons: 0 },
       },
     ]), { status: 200 });
   }
@@ -336,43 +348,85 @@ try {
   assert.equal(rData.ranks.length, 1);
   const f = rData.ranks[0];
   assert.equal(f.source, 'stats.cc');
-  assert.equal(f.seasonId, 'Y11S4', 'Expected Y11S4 Solo/Duo season to win over Y11S3 Flex');
-  assert.equal(f.queueType, 'Solo/Duo');
+  assert.equal(f.seasonId, 'Y11S4', 'Expected Y11S4 to win over Y11S3');
+  assert.equal(f.rankPoints, 3755, 'Expected higher Solo/Duo RP to be primary headline rank');
   assert.equal(f.rankLabel, 'Emerald III');
+  assert.equal(f.maxRankPoints, 4042, 'Expected peak RP across Solo/Duo and Flex');
   assert.equal(f.maxRankLabel, 'Diamond V');
-  assert.equal(f.rankPoints, 3755);
+  assert.equal(f.queues.solo.rankLabel, 'Emerald III');
+  assert.equal(f.queues.solo.rankPoints, 3755);
+  assert.equal(f.queues.solo.wins, 25);
+  assert.equal(f.queues.flex.rankLabel, 'Platinum I');
+  assert.equal(f.queues.flex.rankPoints, 3450);
+  assert.equal(f.queues.flex.wins, 6);
   assert.equal(f.wins, 31);
   assert.equal(f.losses, 19);
-  assert.equal(f.lastDelta, 41, 'Expected +41 RP delta from stats.cc /matches ranked_session');
-  assert.equal(f.recentMatches.length, 2, 'Expected 2 recent Ranked matches');
+  assert.equal(f.lastDelta, 41, 'Expected +41 RP delta (ignoring placement jump)');
+  assert.equal(f.recentMatches.length, 3, 'Expected 3 recent Ranked matches (Solo/Duo + Flex + Placement)');
+  assert.equal(f.recentMatches[0].queue, 'solo');
+  assert.equal(f.recentMatches[1].queue, 'flex');
+  assert.equal(f.recentMatches[2].isPlacement, true, 'Expected placement jump >= 500 to be flagged');
   assert.equal(f.updateQueued, true);
   assert.equal(f.seasonRanks.length, 2, 'Expected both Y11S4 and Y11S3 in seasonRanks');
   assert.equal(configCalls, 1);
   assert.equal(updateCalls, 1);
 
-  // Verify autoMatchStatsCcRp matches a ConsulateY10 .rec replay to ubi-match-1 (+41 RP) automatically!
+  // Verify autoMatchStatsCcRp matches Solo/Duo, Flex, and Placement replays cleanly while rejecting manual overrides & foreign matches
   const { autoMatchStatsCcRp } = await import('../js/cloud.js');
   const autoRes = autoMatchStatsCcRp({
     dataset: {
-      matches: [{
-        key: 'Match-2026-12-07_23-13-20-30896',
-        map: 'ConsulateY10',
-        timestamp: Date.parse('2026-12-07T23:13:20Z'),
-        finalScore: { team0: 4, team1: 5 },
-      }],
+      matches: [
+        {
+          key: 'Match-2026-12-07_23-13-20-30896',
+          map: 'ConsulateY10',
+          timestamp: Date.parse('2026-12-07T23:13:20Z'),
+          finalScore: { team0: 4, team1: 5 },
+          identities: new Map([['P1', 'Flary.RJCT']]),
+        },
+        {
+          key: 'Match-2026-12-07_22-10-00-11111',
+          map: 'Oregon',
+          timestamp: Date.parse('2026-12-07T22:10:00Z'),
+          finalScore: { team0: 2, team1: 4 },
+          identities: new Map([['P1', 'Flary.RJCT']]),
+        },
+        {
+          key: 'Match-2026-12-07_21-00-00-22222',
+          map: 'Outback',
+          timestamp: Date.parse('2026-12-07T21:00:00Z'),
+          finalScore: { team0: 4, team1: 2 },
+          identities: new Map([['P1', 'Flary.RJCT']]),
+        },
+        {
+          key: 'Match-OtherPlayer-Oregon',
+          map: 'Oregon',
+          timestamp: Date.parse('2026-12-07T22:10:00Z'),
+          finalScore: { team0: 2, team1: 4 },
+          identities: new Map([['P1', 'SomeoneElse']]),
+        },
+      ],
     },
     trackedProfiles: [{ name: 'Flary.RJCT', aliases: [] }],
     liveRanks: { 'flary.rjct': f },
-    rpStore: { matchRp: {}, seasonStartRp: {} },
+    rpStore: { matchRp: { 'flary.rjct::stale-manual-entry': 999 }, seasonStartRp: {} },
   });
-  assert.equal(autoRes.matchedCount, 1, 'Expected autoMatchStatsCcRp to match ConsulateY10 replay');
+  assert.equal(autoRes.matchedCount, 3, 'Expected 3 matches linked (skipping foreign match)');
+  assert.equal(autoRes.rpStore.matchRp['flary.rjct::stale-manual-entry'], undefined, 'Stale manual RP must be cleared');
   assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_23-13-20-30896'], 41);
+  assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_22-10-00-11111'], -22);
+  assert.equal(autoRes.rpStore.matchRp['flary.rjct::Match-2026-12-07_21-00-00-22222'], undefined, 'Placement jump must not pollute numeric rpStore');
+  assert.equal(autoRes.matchMetaMap['Match-2026-12-07_23-13-20-30896'].queue, 'solo');
+  assert.equal(autoRes.matchMetaMap['Match-2026-12-07_22-10-00-11111'].queue, 'flex');
+  assert.equal(autoRes.matchMetaMap['Match-2026-12-07_21-00-00-22222'].byProfile['flary.rjct'].isPlacement, true);
+  assert.equal(autoRes.matchMetaMap['Match-OtherPlayer-Oregon'], undefined);
+  assert.equal(autoRes.ccToRecKey['ubi-match-1'], 'Match-2026-12-07_23-13-20-30896');
+  assert.equal(autoRes.ccToRecKey['ubi-match-2'], 'Match-2026-12-07_22-10-00-11111');
 
   // Second call reuses KV cached config AND KV cached profile UUID via single POST /v2/profiles/batch!
   await worker.fetch(new Request('https://worker.example.com/api/rank?names=Flary.RJCT&platform=uplay'), statsCcEnv);
   assert.equal(configCalls, 1, 'Expected stats.cc config cached in KV');
   assert.equal(batchCalls, 1, 'Expected second lookup to use 1-call POST /v2/profiles/batch');
-  console.log('✓ stats.cc v2 batch API, Y11S4 season priority, POST /update, /matches RP & auto-matching verified');
+  console.log('✓ stats.cc v2 Solo/Duo + Flex queues, placement guard, read-only RP linking & batch cache verified');
 } finally {
   globalThis.fetch = origFetch;
 }

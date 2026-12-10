@@ -1,12 +1,29 @@
-// render-matchlog.js — Match Log separated by Season, with multi-alias perspective tracking
-// (Flary.RJCT, UncleRemix + TotallyNotRemix), inline Ranked 2.0 RP logging, and expandable box scores.
+// render-matchlog.js — Clean Match Log separated by Season, with Solo/Duo & Flex filtering,
+// multi-alias perspective tracking, read-only verified stats.cc ±RP badges, and expandable box scores.
 
-import { computeAnalytics } from './analytics.js?v=8';
-import { resolvePlayerInMatch } from './profiles.js?v=8';
-import { getMatchRpDelta, seasonSortKey } from './storage.js?v=8';
+import { computeAnalytics } from './analytics.js?v=9';
+import { resolvePlayerInMatch } from './profiles.js?v=9';
+import { seasonSortKey } from './storage.js?v=9';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderReadOnlyRpPill(meta) {
+  if (!meta) return '';
+  if (meta.isPlacement) {
+    return `<span class="rp-pill rp-pill-placed mono" title="Verified via stats.cc · Placement completed (${meta.rankLabel || ''})">PLACED · ${meta.rpAfter ?? meta.rawDelta} RP</span>`;
+  }
+  if (meta.rpDelta !== null && meta.rpDelta !== undefined) {
+    const sign = meta.rpDelta > 0 ? '+' : '';
+    const cls = meta.rpDelta > 0 ? 'rp-pill-pos' : meta.rpDelta < 0 ? 'rp-pill-neg' : 'rp-pill-neutral';
+    const tip = `Verified via stats.cc${meta.rankLabel ? ` · ${meta.rankLabel}` : ''}${meta.rpAfter ? ` (${meta.rpAfter} RP)` : ''}`;
+    return `<span class="rp-pill ${cls} mono" title="${esc(tip)}">${sign}${meta.rpDelta} RP</span>`;
+  }
+  if (meta.rpAfter === 0) {
+    return `<span class="rp-pill rp-pill-neutral mono" title="Verified via stats.cc · Unplaced match">Unplaced</span>`;
+  }
+  return '';
 }
 
 export function renderMatchLogView(container, args) {
@@ -22,11 +39,9 @@ export function renderMatchLogView(container, args) {
     onOpenHeatmap,
     onDeleteMatch,
     onSetSeason,
-    onSetMatchRp,
     onOpenImport,
     onPickFolder,
     onPickRecFiles,
-    onClearAll,
   } = args;
 
   const allMatches = dataset?.matches || [];
@@ -36,22 +51,19 @@ export function renderMatchLogView(container, args) {
     container.innerHTML = `
       <div class="empty-hero">
         <div class="empty-hero-inner">
-          <div class="empty-hero-badge mono">100% LOCAL · GO WEBASSEMBLY .REC DECODER</div>
+          <div class="empty-hero-badge mono">GO WEBASSEMBLY .REC DECODER · CLOUD SYNC</div>
           <h2>Import Your Rainbow Six Siege Match Folders</h2>
           <p>
-            Select your entire <code>MatchReplay</code> folder, drag multiple <code>Match-…</code> folders straight from File Explorer,
-            or drop <code>recexport</code> CSV/JSON/XLSX folders anywhere on this window. Nothing is ever uploaded.
+            Select your <code>MatchReplay</code> folder or drag multiple <code>Match-…</code> folders anywhere onto this window.
+            Replays decode locally in your browser and pair automatically with verified <strong>stats.cc</strong> Ranked Solo/Duo &amp; Flex RP.
           </p>
           <div class="empty-hero-actions">
-            <button class="btn btn-primary" id="ml-empty-folder">Select MatchReplay / Match Folder</button>
+            <button class="btn btn-primary" id="ml-empty-folder">Select MatchReplay Folder</button>
             <button class="btn" id="ml-empty-rec">Select .rec Files</button>
-            <button class="btn btn-ghost" id="ml-empty-modal">More Import Options</button>
-          </div>
-          <div class="empty-hero-path mono">
-            Tip: On Windows, point to C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games\\Tom Clancy's Rainbow Six Siege\\MatchReplay
+            <button class="btn btn-ghost" id="ml-empty-modal">More Options</button>
           </div>
           <div class="empty-hero-tracked">
-            <span style="color:var(--text-muted);font-size:12px">Tracked Player Profiles Ready:</span>
+            <span style="color:var(--text-muted);font-size:12px">Tracked Profiles:</span>
             ${state.trackedProfiles.map((prof) => `
               <button class="profile-chip" data-open-prof="${esc(prof.name)}">
                 <span class="star-on">★</span>
@@ -80,7 +92,7 @@ export function renderMatchLogView(container, args) {
     ? allMatches
     : allMatches.filter((m) => (m.season || 'Unknown') === seasonFilter);
 
-  // Perspective profiles (supports multi-alias objects!)
+  // Perspective profiles
   const perspectiveList = [...state.trackedProfiles];
   const firstRecMatch = allMatches.find((m) => m.recordedBy);
   const firstRecName = firstRecMatch?.identities.get(firstRecMatch.recordedBy);
@@ -93,8 +105,9 @@ export function renderMatchLogView(container, args) {
   const activePerspName = state.matchLog.perspective || perspectiveList[0]?.name || '';
   const activePerspObj = perspectiveList.find((p) => p.name.toLowerCase() === activePerspName.toLowerCase())
     || (activePerspName ? { name: activePerspName, aliases: [] } : null);
+  const metaMap = state.matchMetaMap || {};
 
-  // Enrich each match with analytics, perspective stats & manual RP delta
+  // Enrich each match with analytics, perspective stats & read-only verified stats.cc metadata
   const enriched = seasonMatches.map((m) => {
     const an = computeAnalytics(m.rounds);
     const resolved = activePerspObj ? resolvePlayerInMatch(m, activePerspObj) : null;
@@ -116,7 +129,11 @@ export function renderMatchLogView(container, args) {
       else if (myScore < oppScore) result = 'L';
       else result = 'D';
     }
-    const rpDelta = activePerspObj ? getMatchRpDelta(state.rpStore, activePerspObj.name, m.key) : null;
+    const matchEntry = metaMap[m.key] || null;
+    const perspMeta = (activePerspObj && matchEntry?.byProfile?.[activePerspObj.name.toLowerCase()]) || null;
+    const queue = perspMeta?.queue || matchEntry?.queue || null; // 'solo' | 'flex' | null
+    const rpDelta = perspMeta && typeof perspMeta.rpDelta === 'number' ? perspMeta.rpDelta : null;
+
     const allNames = Array.from(m.identities.values());
     const allOps = Array.from(new Set(m.rounds.flatMap((r) => r.players.map((p) => p.operator))));
     const playedHandle = resolved?.matchedHandle || (perspLabel ? getDisplayName(perspLabel) : '');
@@ -134,36 +151,41 @@ export function renderMatchLogView(container, args) {
       myScore,
       oppScore,
       result,
+      queue,
+      perspMeta,
       rpDelta,
-      searchHaystack: `${m.map} ${m.key} ${m.season} ${m.matchType} ${allNames.join(' ')} ${allOps.join(' ')}`.toLowerCase(),
+      searchHaystack: `${m.map} ${m.key} ${m.season} ${m.matchType} ${queue === 'solo' ? 'solo duo' : queue === 'flex' ? 'flex' : ''} ${allNames.join(' ')} ${allOps.join(' ')}`.toLowerCase(),
     };
   });
-
-  // Summary KPIs across active season filter
-  const wins = enriched.filter((e) => e.result === 'W').length;
-  const losses = enriched.filter((e) => e.result === 'L').length;
-  const draws = enriched.filter((e) => e.result === 'D').length;
-  const totalRounds = seasonMatches.reduce((s, m) => s + m.rounds.length, 0);
-  const perspK = enriched.reduce((s, e) => s + (e.perspStats?.kills || 0), 0);
-  const perspD = enriched.reduce((s, e) => s + (e.perspStats?.deaths || 0), 0);
-  const perspHS = enriched.reduce((s, e) => s + (e.perspStats?.headshots || 0), 0);
-  const perspKostR = enriched.reduce((s, e) => s + (e.perspStats?.kostRounds || 0), 0);
-  const perspR = enriched.reduce((s, e) => s + (e.perspStats?.rounds || 0), 0);
-  const netRp = enriched.reduce((s, e) => s + (e.rpDelta ?? 0), 0);
-  const rpCount = enriched.filter((e) => e.rpDelta !== null).length;
 
   const mapsList = Array.from(new Set(seasonMatches.map((m) => m.map))).sort();
   const q = (state.matchLog.search || '').trim().toLowerCase();
   const mapFilter = state.matchLog.map || 'all';
+  const queueFilter = state.matchLog.queue || 'all'; // 'all' | 'solo' | 'flex'
   const resFilter = state.matchLog.result || 'all';
   const sortMode = state.matchLog.sort || 'newest';
 
   const filtered = enriched.filter((e) => {
     if (mapFilter !== 'all' && e.match.map !== mapFilter) return false;
+    if (queueFilter !== 'all' && e.queue !== queueFilter) return false;
     if (resFilter !== 'all' && e.result !== resFilter) return false;
     if (q && !e.searchHaystack.includes(q)) return false;
     return true;
   });
+
+  // Summary KPIs reflect the active queue & season filter
+  const kpiSource = queueFilter === 'all' ? enriched : enriched.filter((e) => e.queue === queueFilter);
+  const wins = kpiSource.filter((e) => e.result === 'W').length;
+  const losses = kpiSource.filter((e) => e.result === 'L').length;
+  const draws = kpiSource.filter((e) => e.result === 'D').length;
+  const totalRounds = kpiSource.reduce((s, e) => s + e.match.rounds.length, 0);
+  const perspK = kpiSource.reduce((s, e) => s + (e.perspStats?.kills || 0), 0);
+  const perspD = kpiSource.reduce((s, e) => s + (e.perspStats?.deaths || 0), 0);
+  const perspHS = kpiSource.reduce((s, e) => s + (e.perspStats?.headshots || 0), 0);
+  const perspKostR = kpiSource.reduce((s, e) => s + (e.perspStats?.kostRounds || 0), 0);
+  const perspR = kpiSource.reduce((s, e) => s + (e.perspStats?.rounds || 0), 0);
+  const netRp = kpiSource.reduce((s, e) => s + (e.rpDelta ?? 0), 0);
+  const rpCount = kpiSource.filter((e) => e.rpDelta !== null).length;
 
   filtered.sort((a, b) => {
     if (sortMode === 'oldest') return (a.match.timestamp || 0) - (b.match.timestamp || 0) || a.match.key.localeCompare(b.match.key);
@@ -173,7 +195,6 @@ export function renderMatchLogView(container, args) {
     return (b.match.timestamp || 0) - (a.match.timestamp || 0) || b.match.key.localeCompare(a.match.key);
   });
 
-  // Group by season when viewing All Seasons & sorted chronologically
   const groupBySeason = seasonFilter === 'all' && (sortMode === 'newest' || sortMode === 'oldest');
   const seasonGroups = [];
   if (groupBySeason) {
@@ -197,8 +218,6 @@ export function renderMatchLogView(container, args) {
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : item.result === 'D' ? 'DRAW' : 'MATCH';
     const scoreText = item.perspTeam !== null ? `${item.myScore} – ${item.oppScore}` : `${m.finalScore.team0} – ${m.finalScore.team1}`;
-    const rpStr = item.rpDelta !== null ? (item.rpDelta > 0 ? `+${item.rpDelta}` : `${item.rpDelta}`) : '';
-    const rpColor = item.rpDelta > 0 ? 'var(--good)' : item.rpDelta < 0 ? 'var(--bad)' : 'var(--text-secondary)';
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
@@ -211,18 +230,22 @@ export function renderMatchLogView(container, args) {
           <div class="match-info-col">
             <div class="match-title-row">
               <strong>${esc(cleanMap(m.map))}</strong>
-              <span class="tag tag-neutral">${esc(m.matchType || 'Ranked')} · ${esc(m.mode || 'Bomb')}</span>
-              ${m.season ? `<span class="tag tag-def">${esc(m.season)}</span>` : ''}
+              ${item.queue === 'solo'
+                ? '<span class="tag tag-def">SOLO/DUO</span>'
+                : item.queue === 'flex'
+                  ? '<span class="tag tag-atk">FLEX</span>'
+                  : `<span class="tag tag-neutral">${esc(m.matchType || 'Ranked')}</span>`}
+              ${m.season ? `<span class="tag tag-neutral">${esc(m.season)}</span>` : ''}
             </div>
             <div class="match-meta-row mono">
               <span>${esc(m.dateLabel)}</span>
               <span>·</span>
-              <span>${m.rounds.length} rounds</span>
+              <span>${m.rounds.length}R</span>
               <span>·</span>
-              <span>${item.an.kpis.totalKills} kills</span>
-              ${item.an.kpis.plantCompleted ? `<span>· ${item.an.kpis.plantCompleted} plants</span>` : ''}
+              <span>${item.an.kpis.totalKills}K</span>
+              ${item.an.kpis.plantCompleted ? `<span>· ${item.an.kpis.plantCompleted}P</span>` : ''}
             </div>
-            <div class="round-pips" title="Round-by-round winners (Amber = ATK, Cyan = DEF)">
+            <div class="round-pips" title="Round winners (Amber = ATK, Cyan = DEF)">
               ${item.an.roundSummaries.map((rs) => {
                 const myWon = item.perspTeam !== null ? rs.winnerTeam === item.perspTeam : rs.winnerSide === 'attack';
                 return `<span class="pip ${rs.winnerSide === 'attack' ? 'pip-atk' : 'pip-def'} ${item.perspTeam !== null ? (myWon ? 'pip-mine' : 'pip-opp') : ''}" title="R${rs.roundNum}: ${rs.winnerSide.toUpperCase()} (${rs.winCondition})"></span>`;
@@ -250,12 +273,7 @@ export function renderMatchLogView(container, args) {
           </div>
 
           <div class="match-actions-col">
-            ${activePerspObj ? `
-              <label class="rp-inline-box" title="Log manual RP gain/loss for ${esc(activePerspObj.name)} in this match (e.g. +38 or -19)">
-                <span class="mono">RP</span>
-                <input type="text" class="rp-input mono" data-rp-match="${esc(m.key)}" value="${esc(rpStr)}" placeholder="±RP" style="color:${rpColor}" />
-              </label>
-            ` : ''}
+            ${renderReadOnlyRpPill(item.perspMeta)}
             <button class="btn btn-sm" data-inspect-match="${esc(m.key)}">Inspect</button>
             <button class="btn btn-sm btn-ghost" data-replay-match="${esc(m.rounds[0]?.id || '')}">Replay</button>
             <button class="btn btn-sm btn-ghost" data-hm-match="${esc(m.key)}">Heatmap</button>
@@ -269,71 +287,67 @@ export function renderMatchLogView(container, args) {
   };
 
   container.innerHTML = `
-    <div class="kpi-grid">
+    <div class="kpi-grid kpi-grid-5">
       <div class="kpi-card">
-        <div class="kpi-label">${seasonFilter === 'all' ? 'Matches Logged' : `${esc(seasonFilter)} Matches`}</div>
-        <div class="kpi-value">${seasonMatches.length}</div>
+        <div class="kpi-label">${seasonFilter === 'all' ? 'Matches' : `${esc(seasonFilter)} Matches`}</div>
+        <div class="kpi-value">${kpiSource.length}</div>
         <div class="kpi-sub">${totalRounds} rounds · ${seasonsList.length} season${seasonsList.length === 1 ? '' : 's'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Match Record'}</div>
+        <div class="kpi-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Record'}</div>
         <div class="kpi-value">${wins + losses + draws > 0 ? `<span style="color:var(--good)">${wins}W</span> – <span style="color:var(--bad)">${losses}L</span>${draws ? ` – ${draws}D` : ''}` : '—'}</div>
         <div class="kpi-sub">${wins + losses > 0 ? `${Math.round((wins / (wins + losses)) * 100)}% Win Rate` : 'Select a tracked player'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? 'Profile K/D' : 'Total Kills'}</div>
-        <div class="kpi-value">${perspR > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : enriched.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
+        <div class="kpi-label">${activePerspObj ? 'K/D Ratio' : 'Total Kills'}</div>
+        <div class="kpi-value">${perspR > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiSource.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
         <div class="kpi-sub">${perspR > 0 ? `${perspK}K / ${perspD}D · ${perspK ? ((perspHS / perspK) * 100).toFixed(0) : 0}% HS` : 'Across matches'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? 'Profile KOST' : 'Maps Played'}</div>
+        <div class="kpi-label">${activePerspObj ? 'KOST %' : 'Maps Played'}</div>
         <div class="kpi-value">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}%` : mapsList.length}</div>
         <div class="kpi-sub">${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Logged Net RP</div>
+        <div class="kpi-label">Verified Net RP</div>
         <div class="kpi-value" style="color:${rpCount ? (netRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">${rpCount ? `${netRp >= 0 ? '+' : ''}${netRp}` : '—'}</div>
-        <div class="kpi-sub">${rpCount ? `${rpCount} match${rpCount === 1 ? '' : 'es'} logged` : 'Enter ±RP on match rows'}</div>
-      </div>
-      <div class="kpi-card" style="display:flex;flex-direction:column;justify-content:center;gap:6px">
-        <button class="btn btn-primary btn-sm" id="ml-add-folder" style="width:100%">+ Add Match Folder</button>
-        <button class="btn btn-sm btn-ghost" id="ml-clear-all" style="width:100%;color:var(--bad)">Clear All Matches</button>
+        <div class="kpi-sub">${rpCount ? `${rpCount} synced via stats.cc` : 'Sync live rank in Profiles'}</div>
       </div>
     </div>
 
     <div class="panel">
       <div class="panel-header" style="gap:10px">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <h2 class="panel-title">Match Log</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">${filtered.length} of ${seasonMatches.length} shown</span>
+          <div class="segmented" id="ml-queue" role="group" aria-label="Filter by Ranked queue">
+            <button data-ml-queue="all" class="${queueFilter === 'all' ? 'active' : ''}">All</button>
+            <button data-ml-queue="solo" class="${queueFilter === 'solo' ? 'active-def' : ''}">Solo/Duo</button>
+            <button data-ml-queue="flex" class="${queueFilter === 'flex' ? 'active-atk' : ''}">Flex</button>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${filtered.length}/${seasonMatches.length}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <input id="ml-search" type="text" placeholder="Search map, player, op…" value="${esc(state.matchLog.search || '')}" style="width:175px" />
-          <select id="ml-season" aria-label="Filter Match Log by Season">
-            <option value="all">All Seasons (${seasonsList.length})</option>
-            ${seasonsList.map((sn) => `<option value="${esc(sn)}" ${seasonFilter === sn ? 'selected' : ''}>${esc(sn)}</option>`).join('')}
-          </select>
-          <select id="ml-map">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <input id="ml-search" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:155px;padding:5px 8px;font-size:12.5px" />
+          <select id="ml-map" style="padding:5px 8px;font-size:12.5px">
             <option value="all">All Maps</option>
             ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(cleanMap(mp))}</option>`).join('')}
           </select>
-          <select id="ml-result">
+          <select id="ml-result" style="padding:5px 8px;font-size:12.5px">
             <option value="all" ${resFilter === 'all' ? 'selected' : ''}>All Results</option>
-            <option value="W" ${resFilter === 'W' ? 'selected' : ''}>Wins Only</option>
-            <option value="L" ${resFilter === 'L' ? 'selected' : ''}>Losses Only</option>
+            <option value="W" ${resFilter === 'W' ? 'selected' : ''}>Wins</option>
+            <option value="L" ${resFilter === 'L' ? 'selected' : ''}>Losses</option>
           </select>
-          <select id="ml-sort">
-            <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest First</option>
-            <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest First</option>
+          <select id="ml-sort" style="padding:5px 8px;font-size:12.5px">
+            <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest</option>
+            <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest</option>
             <option value="kills" ${sortMode === 'kills' ? 'selected' : ''}>Most Kills</option>
-            <option value="rounds" ${sortMode === 'rounds' ? 'selected' : ''}>Most Rounds</option>
             <option value="map" ${sortMode === 'map' ? 'selected' : ''}>Map A–Z</option>
           </select>
           ${perspectiveList.length > 0 ? `
-            <select id="ml-persp" title="Compute Win/Loss & highlight stats for this player profile">
+            <select id="ml-persp" style="padding:5px 8px;font-size:12.5px" title="Player perspective">
               ${perspectiveList.map((p) => {
                 const label = p.aliases?.length ? `${p.name} (+${p.aliases.length})` : p.name;
-                return `<option value="${esc(p.name)}" ${activePerspObj?.name.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>View as: ${esc(label)}</option>`;
+                return `<option value="${esc(p.name)}" ${activePerspObj?.name.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>${esc(label)}</option>`;
               }).join('')}
             </select>
           ` : ''}
@@ -341,7 +355,7 @@ export function renderMatchLogView(container, args) {
       </div>
 
       <div class="panel-body" style="padding:12px">
-        ${filtered.length === 0 ? '<div class="empty-state">No matches match your filter.</div>' : `
+        ${filtered.length === 0 ? '<div class="empty-state">No replay matches match your active filters.</div>' : `
           <div class="match-log-list">
             ${seasonGroups.map((grp) => {
               if (!grp.season) return grp.items.map(renderMatchCard).join('');
@@ -352,12 +366,12 @@ export function renderMatchLogView(container, args) {
               return `
                 <div class="season-divider">
                   <div style="display:flex;align-items:center;gap:8px">
-                    <span class="tag tag-def" style="font-size:12px;padding:3px 9px">${esc(grp.season)}</span>
-                    <span class="mono" style="font-size:12px;color:var(--text-secondary)">${grp.items.length} match${grp.items.length === 1 ? '' : 'es'}</span>
+                    <span class="tag tag-def" style="font-size:11.5px;padding:2px 8px">${esc(grp.season)}</span>
+                    <span class="mono" style="font-size:12px;color:var(--text-secondary)">${grp.items.length}M</span>
                     ${gw + gl > 0 ? `<span class="mono" style="font-size:12px"><span style="color:var(--good)">${gw}W</span>–<span style="color:var(--bad)">${gl}L</span> (${Math.round((gw / (gw + gl)) * 100)}%)</span>` : ''}
                     ${gRpCnt ? `<span class="mono" style="font-size:12px;color:${gRp >= 0 ? 'var(--good)' : 'var(--bad)'}">${gRp >= 0 ? '+' : ''}${gRp} RP</span>` : ''}
                   </div>
-                  <button class="btn btn-sm btn-ghost" data-only-season="${esc(grp.season)}" style="padding:2px 8px;font-size:11px">Filter to ${esc(grp.season)}</button>
+                  <button class="btn btn-sm btn-ghost" data-only-season="${esc(grp.season)}" style="padding:2px 8px;font-size:11px">Only ${esc(grp.season)}</button>
                 </div>
                 ${grp.items.map(renderMatchCard).join('')}
               `;
@@ -369,15 +383,18 @@ export function renderMatchLogView(container, args) {
   `;
 
   // Wire controls
-  container.querySelector('#ml-add-folder')?.addEventListener('click', onPickFolder);
-  container.querySelector('#ml-clear-all')?.addEventListener('click', onClearAll);
   container.querySelector('#ml-search')?.addEventListener('input', (e) => {
     state.matchLog.search = e.target.value;
     renderMatchLogView(container, args);
     const inp = container.querySelector('#ml-search');
     if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   });
-  container.querySelector('#ml-season')?.addEventListener('change', (e) => onSetSeason(e.target.value));
+  container.querySelectorAll('[data-ml-queue]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.matchLog.queue = b.dataset.mlQueue;
+      renderMatchLogView(container, args);
+    });
+  });
   container.querySelector('#ml-map')?.addEventListener('change', (e) => { state.matchLog.map = e.target.value; renderMatchLogView(container, args); });
   container.querySelector('#ml-result')?.addEventListener('change', (e) => { state.matchLog.result = e.target.value; renderMatchLogView(container, args); });
   container.querySelector('#ml-sort')?.addEventListener('change', (e) => { state.matchLog.sort = e.target.value; renderMatchLogView(container, args); });
@@ -387,19 +404,9 @@ export function renderMatchLogView(container, args) {
     b.addEventListener('click', () => onSetSeason(b.dataset.onlySeason));
   });
 
-  container.querySelectorAll('.rp-input').forEach((inp) => {
-    inp.addEventListener('click', (e) => e.stopPropagation());
-    const commit = () => {
-      const raw = inp.value.trim().replace(/^\+/, '');
-      if (activePerspObj) onSetMatchRp(activePerspObj.name, inp.dataset.rpMatch, raw === '' ? null : Number(raw));
-    };
-    inp.addEventListener('change', commit);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
-  });
-
   container.querySelectorAll('[data-toggle-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('button') || e.target.closest('input') || e.target.closest('label') || e.target.closest('[data-open-prof]')) return;
+      if (e.target.closest('button') || e.target.closest('[data-open-prof]')) return;
       const k = el.dataset.toggleMatch;
       state.matchLog.expandedKey = state.matchLog.expandedKey === k ? null : k;
       renderMatchLogView(container, args);
@@ -460,7 +467,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked }) {
         <table>
           <thead>
             <tr>
-              <th>Player (Click name for Profile · ★ Track)</th>
+              <th>Player</th>
               <th>Operators</th>
               <th class="num">K</th>
               <th class="num">D</th>

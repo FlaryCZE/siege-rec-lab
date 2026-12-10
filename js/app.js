@@ -1,31 +1,32 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=8';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=8';
-import { createDemoDataset } from './sample-data.js?v=8';
-import { computeAnalytics } from './analytics.js?v=8';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=9';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=9';
+import { createDemoDataset } from './sample-data.js?v=9';
+import { computeAnalytics } from './analytics.js?v=9';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
-  loadRpStore, saveRpStore, mergeRpStores, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
+  loadRpStore, saveRpStore, mergeRpStores, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=8';
+} from './storage.js?v=9';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
   syncLiveRanks, downloadBackupJSON, parseBackupJSON, autoMatchStatsCcRp,
-} from './cloud.js?v=8';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=8';
-import { renderMatchLogView } from './render-matchlog.js?v=8';
-import { renderProfilesView } from './render-profiles.js?v=8';
-import { renderOverview } from './render-overview.js?v=8';
-import { renderHeatmapView } from './render-heatmap.js?v=8';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=8';
-import { renderWeaponsView } from './render-weapons.js?v=8';
-import { renderPacingView } from './render-pacing.js?v=8';
-import { renderIntelView } from './render-intel.js?v=8';
+} from './cloud.js?v=9';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=9';
+import { renderMatchLogView } from './render-matchlog.js?v=9';
+import { renderProfilesView } from './render-profiles.js?v=9';
+import { renderOverview } from './render-overview.js?v=9';
+import { renderHeatmapView } from './render-heatmap.js?v=9';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=9';
+import { renderWeaponsView } from './render-weapons.js?v=9';
+import { renderPacingView } from './render-pacing.js?v=9';
+import { renderIntelView } from './render-intel.js?v=9';
+import { renderInfoView } from './render-info.js?v=9';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -43,20 +44,26 @@ const state = {
   anonymize: false,
   trackedProfiles: loadTrackedProfiles(), // Pre-seeded: Flary.RJCT + UncleRemix (aka TotallyNotRemix)
   rpStore: loadRpStore(),
+  matchMetaMap: {}, // Read-only verified stats.cc match meta (queue, ±RP, rankAfter) per .rec matchKey
+  ccToRecKey: {},   // stats.cc match UUID -> local .rec matchKey
   cloudConfig: loadCloudConfig(),
   siteConfigApiUrl: '',
   effectiveApiUrl: '',
   cloudConnected: false,
   cloudHasUbisoft: false,
   cloudSyncing: false,
+  cloudPullProgress: '',
   rankSyncing: false,
   liveRanks: loadLiveRanks(),
   localSaveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
   localSaveError: '',
   activeProfile: null,
+  profileSubTab: 'overview',
+  profileQueueFilter: 'all',
   matchLog: {
     search: '',
     map: 'all',
+    queue: 'all',
     result: 'all',
     sort: 'newest',
     perspective: '',
@@ -198,7 +205,7 @@ function updateCloudUI() {
       tag.textContent = 'SYNCING…';
     } else if (state.cloudConnected) {
       tag.className = 'tag tag-good';
-      tag.textContent = state.cloudHasUbisoft ? 'CLOUD + UBI LIVE' : 'CLOUD CONNECTED';
+      tag.textContent = state.cloudHasUbisoft ? 'CLOUD + LIVE RANK' : 'CLOUD CONNECTED';
     } else if (apiUrl) {
       tag.className = 'tag tag-warn';
       tag.textContent = 'CONFIGURED';
@@ -303,7 +310,6 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
       const baseDs = state.isDemo ? emptyDataset() : state.dataset;
       const merged = mergeDatasets(baseDs, remoteDs);
       await setDataset(merged.dataset, false, true);
-      if (applyAutoMatchedRp() > 0) renderActiveView();
       if (!silent) {
         logFn?.(`Pulled ${remote.fetchedMatches} new match(es) from website cloud (${merged.addedRounds} round(s) merged · ${remote.matchCount} total on website).`);
       }
@@ -331,16 +337,22 @@ async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {})
   }
 }
 
-function applyAutoMatchedRp() {
-  if (state.isDemo) return 0;
-  const { matchedCount, rpStore } = autoMatchStatsCcRp({
+function applyAutoMatchedRp({ syncMeta = false } = {}) {
+  if (state.isDemo) {
+    state.matchMetaMap = {};
+    state.ccToRecKey = {};
+    return 0;
+  }
+  const { matchedCount, rpStore, matchMetaMap, ccToRecKey } = autoMatchStatsCcRp({
     dataset: state.dataset,
     trackedProfiles: state.trackedProfiles,
     liveRanks: state.liveRanks,
     rpStore: state.rpStore,
   });
-  if (matchedCount > 0) {
-    state.rpStore = saveRpStore(rpStore);
+  state.matchMetaMap = matchMetaMap || {};
+  state.ccToRecKey = ccToRecKey || {};
+  state.rpStore = saveRpStore(rpStore);
+  if (syncMeta && matchedCount > 0) {
     scheduleCloudMetaSync();
   }
   return matchedCount;
@@ -372,7 +384,7 @@ async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog 
     state.liveRanks = saveLiveRanks(nextMap);
     state.cloudConnected = true;
     state.cloudHasUbisoft = true;
-    const matchedRp = applyAutoMatchedRp();
+    const matchedRp = applyAutoMatchedRp({ syncMeta: true });
     const queuedCount = (res.ranks || []).filter((r) => r.updateQueued).length;
     logFn?.(`Synced live Ranked data for ${(res.ranks || []).length} account(s)${res.provider ? ` via ${res.provider}` : ''}${matchedRp ? ` · auto-matched ±RP on ${matchedRp} replay(s)` : ''}.${queuedCount ? ' Background Ubisoft refresh queued on stats.cc — click Refresh again in ~10s for newest matches.' : ''}`);
     if (res.warning) logFn?.(`Note: ${res.warning}`);
@@ -544,6 +556,8 @@ function syncSelectors() {
   updateCloudUI();
 }
 
+const ANALYSIS_TABS = new Set(['overview', 'heatmap', 'replay', 'weapons', 'pacing', 'intel']);
+
 function renderActiveView() {
   const rounds = getFilteredRounds();
   state.resolvedPlayerFilter = resolveCurrentPlayerFilter();
@@ -553,6 +567,13 @@ function renderActiveView() {
   });
 
   if (state.activeTab !== 'replay') stopReplayLoop();
+
+  // Show contextual match/side/player toolbar ONLY on deep-analysis tabs when matches exist
+  const analysisBar = document.getElementById('analysis-toolbar');
+  if (analysisBar) {
+    const showBar = ANALYSIS_TABS.has(state.activeTab) && (state.dataset?.matches?.length || 0) > 0;
+    analysisBar.style.display = showBar ? 'flex' : 'none';
+  }
 
   document.querySelectorAll('.view-section').forEach((sec) => {
     sec.classList.toggle('active', sec.id === `view-${state.activeTab}`);
@@ -622,11 +643,6 @@ function renderActiveView() {
       onOpenReplay: openReplay,
       onOpenHeatmap: openMatchHeatmap,
       onSetSeason: setSeasonFilter,
-      onSetMatchRp: (profName, matchKey, delta) => {
-        state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
-        scheduleCloudMetaSync();
-        renderActiveView();
-      },
       onDeleteMatch: async (matchKey) => {
         const next = removeMatchFromDataset(state.dataset, matchKey);
         await setDataset(next, state.isDemo && next.matches.length > 0, !state.isDemo);
@@ -641,7 +657,6 @@ function renderActiveView() {
       onOpenImport: openModal,
       onPickFolder: pickFolder,
       onPickRecFiles: pickRecFiles,
-      onClearAll: clearAllMatches,
     });
   } else if (state.activeTab === 'profiles') {
     renderProfilesView(container, {
@@ -674,16 +689,6 @@ function renderActiveView() {
       onAddAlias: addProfileAlias,
       onRemoveAlias: removeProfileAlias,
       onSetSeason: setSeasonFilter,
-      onSetMatchRp: (profName, matchKey, delta) => {
-        state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
-        scheduleCloudMetaSync();
-        renderActiveView();
-      },
-      onSetSeasonStartRp: (profName, season, startRp) => {
-        state.rpStore = setSeasonStartRp(state.rpStore, profName, season, startRp);
-        scheduleCloudMetaSync();
-        renderActiveView();
-      },
       onInspectMatch: inspectMatch,
       onOpenPlayerHeatmap: openPlayerHeatmap,
       onPickFolder: pickFolder,
@@ -714,6 +719,13 @@ function renderActiveView() {
     renderPacingView(container, { analytics, getDisplayName, onOpenReplay: openReplay });
   } else if (state.activeTab === 'intel') {
     renderIntelView(container, { analytics, rounds, getDisplayName });
+  } else if (state.activeTab === 'info') {
+    renderInfoView(container, {
+      dataset: state.dataset,
+      state,
+      onOpenProfile: openProfile,
+      onOpenCloud: openCloudModal,
+    });
   }
 }
 
@@ -737,6 +749,7 @@ async function setDataset(dataset, isDemo = false, persist = true) {
   } else if (isDemo) {
     state.localSaveState = 'idle';
   }
+  applyAutoMatchedRp();
   syncSelectors();
   renderActiveView();
 

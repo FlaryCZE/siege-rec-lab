@@ -312,22 +312,6 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       };
     });
 
-    // Queue a background Ubisoft refresh on stats.cc if user clicked Refresh or profile is stale / missing currentSeason
-    let updateQueued = false;
-    const fetchedAgeMs = profile.fetched_at ? Date.now() - Date.parse(profile.fetched_at) : Infinity;
-    const missingCurrent = Boolean(config?.currentSeason && seasonSlug !== config.currentSeason);
-    if (!rateLimited && (refresh || missingCurrent || fetchedAgeMs > 20 * 60_000)) {
-      try {
-        const upRes = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/update`, {
-          method: 'POST',
-          allowRetry: false,
-        });
-        if (upRes?.status === 204) updateQueued = true;
-      } catch (err) {
-        if (err.status === 429) rateLimited = true;
-      }
-    }
-
     // Record KV snapshot
     const snapRes = await recordRpSnapshot(env.SIEGE_KV, pid, {
       seasonId: seasonCode || seasonSlug || 'current',
@@ -341,16 +325,63 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
     let lastDelta = snapRes.lastDelta;
     let snapshots = snapRes.snapshots;
     let recentMatches = [];
+    let sessErr = null;
+    let matchErr = null;
 
-    // Use granted `matches` scope to pull recent Ranked matches + per-match RP deltas (enables auto-matching .rec replays!)
+    // 1) Fetch official current-season Ranked sessions FIRST (supports Ranked Solo/Duo & Flex, returns real RP deltas!)
     if (!rateLimited) {
+      await sleep(250);
       try {
-        const rawMatches = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/matches?playlist=ranked&limit=20`, { allowRetry: false });
+        const primarySessPath = `/v2/profiles/${encodeURIComponent(pid)}/sessions${primaryIsSolo ? '?playlist=ranked-solo' : ''}`;
+        let sessions = await statsCcFetch(env, primarySessPath, { allowRetry: true });
+        if ((!Array.isArray(sessions) || sessions.length === 0) && primaryIsSolo) {
+          await sleep(250);
+          sessions = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/sessions`, { allowRetry: false }).catch(() => []);
+        }
+        if (Array.isArray(sessions) && sessions.length > 0) {
+          const mapped = sessions
+            .filter((s) => s && s.rank_points !== null && s.rank_points !== undefined)
+            .map((s) => ({
+              t: s.created_at || nowIso,
+              seasonId: seasonCode || seasonSlug,
+              rp: Number(s.rank_points),
+              delta: s.rank_points_delta !== null && s.rank_points_delta !== undefined ? Number(s.rank_points_delta) : null,
+              wins: Number(s.wins ?? 0),
+              losses: Number(s.losses ?? 0),
+            }));
+          if (mapped.length > 0) {
+            mapped.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+            // Backfill delta from consecutive session RPs if rank_points_delta wasn't set
+            for (let idx = 1; idx < mapped.length; idx++) {
+              if (mapped[idx].delta === null && mapped[idx - 1].rp > 0 && mapped[idx].rp !== mapped[idx - 1].rp) {
+                mapped[idx].delta = mapped[idx].rp - mapped[idx - 1].rp;
+              }
+            }
+            snapshots = mapped.slice(-15);
+            const latestWithDelta = [...mapped].reverse().find((s) => s.delta !== null && s.delta !== 0);
+            if (latestWithDelta) lastDelta = latestWithDelta.delta;
+          }
+        }
+      } catch (err) {
+        sessErr = err.status || err.message;
+        if (err.status === 429) rateLimited = true;
+      }
+    }
+
+    // 2) Fetch recent matches across ALL playlists (omit playlist=ranked so Ranked Solo/Duo `ranked-solo` matches are included!)
+    if (!rateLimited) {
+      await sleep(250);
+      try {
+        const rawMatches = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/matches?limit=20`, { allowRetry: true });
         if (Array.isArray(rawMatches) && rawMatches.length > 0) {
           const seenSessions = new Set();
-          const sessionSnaps = [];
+          const matchSnaps = [];
           for (const m of rawMatches) {
-            const sess = m.ranked_session || m.ranked_solo_session || null;
+            const sess = primaryIsSolo
+              ? (m.ranked_solo_session || m.ranked_session || null)
+              : (m.ranked_session || m.ranked_solo_session || null);
+            const isRanked = Boolean(sess) || (/ranked/i.test(`${m.playlist || ''} ${m.mode || ''}`) && !/unranked/i.test(`${m.playlist || ''} ${m.mode || ''}`));
+            if (!isRanked) continue;
             const ps = m.player_summary || {};
             const sessGames = sess ? (Number(sess.wins ?? 0) + Number(sess.losses ?? 0) + Number(sess.abandons ?? 0)) : 0;
             const rpAfter = sess && sess.rank_points !== null && sess.rank_points !== undefined ? Number(sess.rank_points) : null;
@@ -358,7 +389,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
             recentMatches.push({
               id: m.id,
               map: m.map || '',
-              playlist: m.playlist || 'ranked',
+              playlist: m.playlist || (primaryIsSolo ? 'ranked-solo' : 'ranked'),
               startedAt: m.started_at || null,
               endedAt: m.ended_at || null,
               scores: Array.isArray(m.scores) ? m.scores : null,
@@ -374,7 +405,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
               const sid = `${sess.created_at || m.started_at}::${rpAfter}`;
               if (!seenSessions.has(sid)) {
                 seenSessions.add(sid);
-                sessionSnaps.push({
+                matchSnaps.push({
                   t: sess.created_at || m.ended_at || m.started_at || nowIso,
                   seasonId: seasonCode || seasonSlug,
                   rp: rpAfter,
@@ -385,41 +416,31 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
               }
             }
           }
-          if (sessionSnaps.length > 0) {
-            sessionSnaps.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
-            snapshots = sessionSnaps.slice(-15);
-            const latestWithDelta = [...sessionSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0);
+          if (matchSnaps.length > 0 && (lastDelta === null || snapshots.length <= 2)) {
+            matchSnaps.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+            snapshots = matchSnaps.slice(-15);
+            const latestWithDelta = [...matchSnaps].reverse().find((s) => s.delta !== null && s.delta !== 0);
             if (latestWithDelta) lastDelta = latestWithDelta.delta;
           }
         }
       } catch (err) {
+        matchErr = err.status || err.message;
         if (err.status === 429) rateLimited = true;
       }
     }
 
-    // Fallback to /sessions only if /matches returned no session RP history
-    if (!rateLimited && recentMatches.length === 0) {
+    // 3) Queue a background Ubisoft refresh AFTER reading sessions & matches (so a 409/429 never skips RP data!)
+    let updateQueued = false;
+    const fetchedAgeMs = profile.fetched_at ? Date.now() - Date.parse(profile.fetched_at) : Infinity;
+    const missingCurrent = Boolean(config?.currentSeason && seasonSlug !== config.currentSeason);
+    if (!rateLimited && (refresh || missingCurrent || fetchedAgeMs > 30 * 60_000)) {
+      await sleep(200);
       try {
-        const sessPath = `/v2/profiles/${encodeURIComponent(pid)}/sessions${primaryIsSolo ? '?playlist=ranked-solo' : ''}`;
-        const sessions = await statsCcFetch(env, sessPath, { allowRetry: false });
-        if (Array.isArray(sessions) && sessions.length > 0) {
-          const mapped = sessions
-            .filter((s) => s && s.rank_points !== null && s.rank_points !== undefined)
-            .map((s) => ({
-              t: s.created_at || nowIso,
-              seasonId: seasonCode || seasonSlug,
-              rp: Number(s.rank_points),
-              delta: s.rank_points_delta !== null && s.rank_points_delta !== undefined ? Number(s.rank_points_delta) : null,
-              wins: Number(s.wins ?? 0),
-              losses: Number(s.losses ?? 0),
-            }));
-          if (mapped.length > 0) {
-            mapped.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
-            snapshots = mapped.slice(-15);
-            const latestWithDelta = [...mapped].reverse().find((s) => s.delta !== null && s.delta !== 0);
-            if (latestWithDelta) lastDelta = latestWithDelta.delta;
-          }
-        }
+        const upRes = await statsCcFetch(env, `/v2/profiles/${encodeURIComponent(pid)}/update`, {
+          method: 'POST',
+          allowRetry: false,
+        });
+        if (upRes?.status === 204) updateQueued = true;
       } catch (err) {
         if (err.status === 429) rateLimited = true;
       }
@@ -458,6 +479,7 @@ async function fetchLiveRanksStatsCc(env, names, platform = 'pc', { refresh = fa
       updateQueued,
       statsCcFetchedAt: profile.fetched_at || null,
       fetchedAt: nowIso,
+      syncMeta: { sessionsCount: snapshots.length, matchesCount: recentMatches.length, sessErr, matchErr },
     });
   }
 

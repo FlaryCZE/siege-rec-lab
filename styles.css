@@ -2148,6 +2148,83 @@ tbody tr.clickable-row:hover {
   flex-wrap: wrap;
 }
 
+/* Siege Ranked 2.0 SVG Badges */
+.rank-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  object-fit: contain;
+  vertical-align: middle;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+
+.rank-badge-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rank-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.live-rank-emblem {
+  width: 50px;
+  height: 50px;
+  border-radius: 10px;
+  background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.08), rgba(12, 16, 22, 0.72));
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.match-rank-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 2D Replay Map Blueprint Toolbar & Floor Pills */
+.replay-map-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(15, 19, 26, 0.55);
+}
+
+.replay-align-drawer {
+  display: none;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+}
+
+.replay-align-drawer.open {
+  display: flex;
+}
+
+.replay-align-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.replay-align-field input[type="range"] {
+  width: 96px;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .kpi-grid, .kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }

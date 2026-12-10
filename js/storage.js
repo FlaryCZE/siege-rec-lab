@@ -178,6 +178,34 @@ export function rpToRank(rp) {
   };
 }
 
+const ROMAN_TO_NUM = { v: 5, iv: 4, iii: 3, ii: 2, i: 1 };
+
+export function rankLabelToIconUrl(label) {
+  const s = String(label || '').trim().toLowerCase();
+  if (!s || s === 'unranked' || s === 'no rank' || s === 'unplaced') {
+    return './assets/ranks/unranked.svg';
+  }
+  if (s.includes('champion') || s.includes('legend')) {
+    return './assets/ranks/champion.svg';
+  }
+  const tierMatch = s.match(/(copper|bronze|silver|gold|platinum|emerald|diamond)/);
+  if (!tierMatch) return './assets/ranks/unranked.svg';
+  const tier = tierMatch[1];
+  const after = s.slice(s.indexOf(tier) + tier.length).replace(/[^a-z0-9]+/g, ' ').trim();
+  const tok = after.split(/\s+/)[0] || '';
+  let div = 5;
+  if (/^[1-5]$/.test(tok)) div = Number(tok);
+  else if (ROMAN_TO_NUM[tok]) div = ROMAN_TO_NUM[tok];
+  return `./assets/ranks/${tier}-${div}.svg`;
+}
+
+export function renderRankIcon(label, size = 20, extraClass = '') {
+  const url = rankLabelToIconUrl(label);
+  const alt = String(label || 'Unranked').replace(/"/g, '&quot;');
+  const cls = extraClass ? `rank-icon ${extraClass}` : 'rank-icon';
+  return `<img class="${cls}" src="${url}" alt="${alt}" width="${size}" height="${size}" loading="lazy" decoding="async" />`;
+}
+
 // Season sort comparator (newest first: Y11S4 > Y11S3 > Y10S4 > Unknown)
 export function seasonSortKey(season) {
   const m = String(season || '').match(/^Y(\d{1,2})S(\d)$/i);

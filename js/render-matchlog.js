@@ -1,9 +1,9 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=11';
-import { resolvePlayerInMatch } from './profiles.js?v=11';
-import { allProfileHandles, rpToRank, seasonSortKey } from './storage.js?v=11';
+import { computeAnalytics } from './analytics.js?v=12';
+import { resolvePlayerInMatch } from './profiles.js?v=12';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=12';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -390,7 +390,7 @@ export function renderMatchLogView(container, args) {
             </div>
             <div class="mono match-player-sub">
               ${item.rankBadge
-                ? `<span style="color:${item.rankBadge.color}">${esc(item.rankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}</span>`
+                ? `<span class="rank-inline" style="color:${item.rankBadge.color}">${renderRankIcon(item.rankBadge.label, 18)}${esc(item.rankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}</span>`
                 : 'Click Scoreboard for all 10 players &amp; rounds'}
             </div>
           </div>
@@ -416,6 +416,7 @@ export function renderMatchLogView(container, args) {
     // Verify .rec K-D accuracy against official stats.cc record
     const hasCcVerify = Boolean(item.perspStats && item.perspMeta && typeof item.perspMeta.ccKills === 'number');
     const exactMatchCc = hasCcVerify && item.perspStats.kills === item.perspMeta.ccKills && item.perspStats.deaths === item.perspMeta.ccDeaths;
+    const perspRankBadge = item.perspMeta ? resolveRankBadge(item.perspMeta.rpAfter, item.perspMeta.rankLabel) : null;
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
@@ -481,6 +482,7 @@ export function renderMatchLogView(container, args) {
           </div>
 
           <div class="match-actions-col">
+            ${perspRankBadge ? `<span class="match-rank-icon-wrap" title="${esc(perspRankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}">${renderRankIcon(perspRankBadge.label, 24)}</span>` : ''}
             ${renderReadOnlyRpPill(item.perspMeta)}
             <button class="btn btn-sm" data-inspect-match="${esc(m.key)}">Inspect</button>
             <button class="btn btn-sm btn-ghost" data-replay-match="${esc(m.rounds.find((r) => !r.isStatsCcFill)?.id || '')}">Replay</button>

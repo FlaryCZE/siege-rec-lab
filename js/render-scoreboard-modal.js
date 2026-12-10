@@ -1,8 +1,8 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=11';
-import { allProfileHandles, rpToRank } from './storage.js?v=11';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=12';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=12';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -270,7 +270,7 @@ function renderScoreboardContent(match, {
                     </td>
                     <td>
                       ${badge
-                        ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color};font-size:10.5px;padding:1px 6px" title="${pl.rpAfter ? `${pl.rpAfter} RP` : ''}">${esc(badge.label)}</span>`
+                        ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${badge.color};color:${badge.color};font-size:10.5px;padding:1px 6px 1px 4px" title="${pl.rpAfter ? `${pl.rpAfter} RP` : ''}">${renderRankIcon(badge.label, 18)}${esc(badge.label)}</span>`
                         : '<span style="color:var(--text-muted)">—</span>'}
                     </td>
                     <td class="num">${formatVerifiedRpBadge(pl.rpDelta, pl.rpAfter, pl.isPlacement)}</td>

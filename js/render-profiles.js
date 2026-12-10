@@ -1,8 +1,8 @@
 // render-profiles.js — Decluttered Multi-Alias Player Profiles with sub-tabs (Overview | Ranked & RP Log | Combat DNA),
 // read-only verified stats.cc Ranked Solo/Duo & Flex ranks, and per-match RP history.
 
-import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=11';
-import { allProfileHandles, rpToRank } from './storage.js?v=11';
+import { computePlayerProfile, getAllKnownPlayers } from './profiles.js?v=12';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=12';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -187,7 +187,7 @@ export function renderProfilesView(container, {
               </div>
               ${profObj.aliases?.length ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted)">aka ${esc(profObj.aliases.join(', '))}</div>` : ''}
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px">
-                ${liveBadge ? `<span class="rank-badge mono" style="border-color:${liveBadge.color};color:${liveBadge.color};font-size:10.5px;padding:1px 6px">${esc(liveBadge.label)} · ${bestRp}</span>` : ''}
+                ${liveBadge ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${liveBadge.color};color:${liveBadge.color};font-size:10.5px;padding:1px 6px 1px 4px">${renderRankIcon(liveBadge.label, 18)}${esc(liveBadge.label)} · ${bestRp}</span>` : ''}
                 ${stats.found ? `<span class="mono" style="font-size:11px;color:var(--text-secondary)">${stats.matchesWon}W–${stats.matchesLost}L · ${stats.overall.kd.toFixed(2)} KD</span>` : ''}
               </div>
             </div>
@@ -430,31 +430,40 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
           `Updated ${formatShortTime(data.fetchedAt)}`,
         ].filter(Boolean).join(' · ');
 
+        const headlineBadge = soloBadge && flexBadge
+          ? ((queues.solo?.rankPoints || 0) >= (queues.flex?.rankPoints || 0) ? soloBadge : flexBadge)
+          : (soloBadge || flexBadge || cur);
+
         return `
           <div class="live-rank-card">
             <div class="live-rank-top">
-              <div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <strong style="font-size:14px">${esc(data.name || handle)}</strong>
-                  ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
-                  ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
+              <div style="display:flex;align-items:center;gap:12px;min-width:0">
+                <div class="live-rank-emblem" title="${esc(headlineBadge?.label || 'Unranked')}">
+                  ${renderRankIcon(headlineBadge?.label || 'Unranked', 44)}
                 </div>
-                <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(metaLine)}</div>
+                <div style="min-width:0">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong style="font-size:14px">${esc(data.name || handle)}</strong>
+                    ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
+                    ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
+                  </div>
+                  <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(metaLine)}</div>
+                </div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                 ${soloBadge
-                  ? `<span class="rank-badge mono" style="border-color:${soloBadge.color};color:${soloBadge.color}" title="Ranked Solo/Duo">SOLO · ${esc(soloBadge.label)} (${queues.solo.rankPoints})</span>`
-                  : (cur && /solo/i.test(data.queueType || '') ? `<span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color}">SOLO · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Solo: Unplaced</span>')}
+                  ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${soloBadge.color};color:${soloBadge.color}" title="Ranked Solo/Duo">${renderRankIcon(soloBadge.label, 20)}SOLO · ${esc(soloBadge.label)} (${queues.solo.rankPoints})</span>`
+                  : (cur && /solo/i.test(data.queueType || '') ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${cur.color};color:${cur.color}">${renderRankIcon(cur.label, 20)}SOLO · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Solo: Unplaced</span>')}
                 ${flexBadge
-                  ? `<span class="rank-badge mono" style="border-color:${flexBadge.color};color:${flexBadge.color}" title="Ranked Flex">FLEX · ${esc(flexBadge.label)} (${queues.flex.rankPoints})</span>`
-                  : (cur && !/solo/i.test(data.queueType || '') ? `<span class="rank-badge mono" style="border-color:${cur.color};color:${cur.color}">FLEX · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Flex: Unplaced</span>')}
+                  ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${flexBadge.color};color:${flexBadge.color}" title="Ranked Flex">${renderRankIcon(flexBadge.label, 20)}FLEX · ${esc(flexBadge.label)} (${queues.flex.rankPoints})</span>`
+                  : (cur && !/solo/i.test(data.queueType || '') ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${cur.color};color:${cur.color}">${renderRankIcon(cur.label, 20)}FLEX · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Flex: Unplaced</span>')}
               </div>
             </div>
 
             <div class="live-rank-metrics">
               <div class="mini-stat">
                 <span>Peak Rank</span>
-                <strong class="mono" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${esc(peak.label)} (${bestPeakRp})` : '—'}</strong>
+                <strong class="mono rank-inline" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${renderRankIcon(peak.label, 20)}${esc(peak.label)} (${bestPeakRp})` : '—'}</strong>
               </div>
               <div class="mini-stat">
                 <span>Last Match Δ</span>
@@ -475,7 +484,7 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
                 <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Past Seasons:</span>
                 ${pastSeasons.map((sr) => {
                   const col = rankColorForLabel(sr.rankLabel);
-                  return `<span class="rp-snap-chip mono" style="border-color:${col}44;color:${col}">${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
+                  return `<span class="rp-snap-chip rank-inline mono" style="border-color:${col}44;color:${col}">${renderRankIcon(sr.rankLabel || 'Unranked', 16)}${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
                 }).join('')}
               </div>
             ` : ''}
@@ -596,7 +605,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
                   </td>
                   <td>
                     ${ccBadge ? `
-                      <span class="rank-badge mono" style="border-color:${ccBadge.color};color:${ccBadge.color}">${esc(ccBadge.label)} (${cc.rankPoints})</span>
+                      <span class="rank-badge rank-badge-icon mono" style="border-color:${ccBadge.color};color:${ccBadge.color}">${renderRankIcon(ccBadge.label, 18)}${esc(ccBadge.label)} (${cc.rankPoints})</span>
                       ${cc.maxRankPoints > cc.rankPoints ? `<span class="mono" style="font-size:11px;color:var(--text-muted);margin-left:6px">Peak ${cc.maxRankPoints}</span>` : ''}
                     ` : '<span style="color:var(--text-muted)">—</span>'}
                   </td>
@@ -754,7 +763,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                   <td class="num"><strong>${g.kills}–${g.deaths}</strong></td>
                   <td class="num">${formatVerifiedRpBadge(g.rpDelta, g.rpAfter, g.isPlacement)}</td>
                   <td>
-                    ${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)} (${g.rpAfter})</span>` : '<span style="color:var(--text-muted)">Unplaced</span>'}
+                    ${badge ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${badge.color};color:${badge.color}">${renderRankIcon(badge.label, 18)}${esc(badge.label)} (${g.rpAfter})</span>` : '<span style="color:var(--text-muted)">Unplaced</span>'}
                   </td>
                   <td>
                     <div style="display:inline-flex;gap:4px;align-items:center">
@@ -818,7 +827,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter) {
                     <td class="num">${profMeta ? formatVerifiedRpBadge(profMeta.rpDelta, profMeta.rpAfter, profMeta.isPlacement) : '<span style="color:var(--text-muted)">—</span>'}</td>
                     <td>
                       <div style="display:inline-flex;align-items:center;gap:6px">
-                        ${badge ? `<span class="rank-badge mono" style="border-color:${badge.color};color:${badge.color}">${esc(badge.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}
+                        ${badge ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${badge.color};color:${badge.color}">${renderRankIcon(badge.label, 18)}${esc(badge.label)}</span>` : '<span style="color:var(--text-muted)">—</span>'}
                         ${profMeta?.statsCcMatchId ? `<button class="btn btn-sm btn-ghost" data-open-cc-match="${esc(profMeta.statsCcMatchId)}" style="padding:1px 6px;font-size:10.5px" title="Open full stats.cc scoreboard">Scoreboard</button>` : ''}
                       </div>
                     </td>

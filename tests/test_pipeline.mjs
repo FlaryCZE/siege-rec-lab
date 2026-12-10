@@ -14,7 +14,8 @@ import { parseCSV, normalizeRound, organizeDataset, mergeDatasets, removeMatchFr
 import { createDemoDataset } from '../js/sample-data.js';
 import { computeAnalytics } from '../js/analytics.js';
 import { computePlayerProfile, resolveProfileLabelsInDataset } from '../js/profiles.js';
-import { rpToRank } from '../js/storage.js';
+import { rpToRank, rankLabelToIconUrl } from '../js/storage.js';
+import { MAP_BLUEPRINTS, getMapBlueprintSpec, getMapFloorBands, pickBlueprintFloor } from '../js/map-blueprints.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -226,6 +227,42 @@ console.log('✓ CSV parser verified');
   assert.equal(downerProf.overall.kills, 2, 'Profile kills must match Siege DBNO credit rule');
   assert.equal(finisherProf.overall.kills, 0, 'Profile kills must exclude teammate DBNO finish and team kills');
   console.log('✓ Siege DBNO kill attribution, bleedout credit, TK exclusion & self-death accuracy verified');
+}
+
+// 4d. Verify all 37 Siege Ranked 2.0 SVG badges & all 17 Ranked map WebP floor blueprints exist on disk
+{
+  const rankLabels = ['Unranked', 'No Rank', 'Champion', 'Legend'];
+  for (const tier of ['Copper', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Emerald', 'Diamond']) {
+    for (const div of ['V', 'IV', 'III', 'II', 'I']) rankLabels.push(`${tier} ${div}`);
+  }
+  for (const lbl of rankLabels) {
+    const rel = rankLabelToIconUrl(lbl).replace(/^\.\//, '');
+    assert.ok(fs.existsSync(path.join(appRoot, rel)), `Missing rank SVG for ${lbl}: ${rel}`);
+  }
+  assert.equal(rankLabelToIconUrl('Platinum II'), './assets/ranks/platinum-2.svg');
+  assert.equal(rankLabelToIconUrl('v7-emerald-iii'), './assets/ranks/emerald-3.svg');
+  assert.equal(rankLabelToIconUrl('Diamond V'), './assets/ranks/diamond-5.svg');
+
+  const mapSlugs = Object.keys(MAP_BLUEPRINTS);
+  assert.equal(mapSlugs.length, 17, 'Expected all 17 Ranked maps in MAP_BLUEPRINTS');
+  let webpCount = 0;
+  for (const slug of mapSlugs) {
+    const spec = MAP_BLUEPRINTS[slug];
+    for (const fl of spec.floors) {
+      const p = path.join(appRoot, 'assets', 'maps', slug, fl.file);
+      assert.ok(fs.existsSync(p), `Missing blueprint WebP: ${p}`);
+      webpCount++;
+    }
+  }
+  const lairSpec = getMapBlueprintSpec('LairY10');
+  assert.equal(lairSpec.slug, 'lair');
+  assert.equal(lairSpec.calibrated, true);
+  const lairBands = getMapFloorBands('LairY10', []);
+  assert.equal(lairBands.length, 5, 'Expected All + B, 1F, 2F, Roof for Lair');
+  assert.equal(pickBlueprintFloor(lairSpec, lairBands, 'all', [35.0, 35.1, 31.0]).id, '2f');
+  assert.equal(getMapBlueprintSpec('NighthavenLabsY10').slug, 'nighthavenlabs');
+  assert.equal(getMapBlueprintSpec('Kafe Dostoyevsky').slug, 'kafe');
+  console.log(`✓ Rank SVG icons (${rankLabels.length} labels -> 37 SVGs) & 2D Map Blueprints (${mapSlugs.length} maps, ${webpCount} WebP floors) verified`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

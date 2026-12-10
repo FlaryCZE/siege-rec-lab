@@ -1,5 +1,15 @@
 // render-heatmap.js — Interactive Spatial Heatmap Canvas (Deaths, Kills, Movement, Shots, Breaches, Pings)
-// Includes automatic Z-floor band filtering, custom floor plan blueprint overlay alignment, hover tooltips, and PNG export.
+// Includes calibrated Siege map floor blueprints, automatic Z-floor filtering, custom overlay alignment, hover tooltips, and PNG export.
+
+import {
+  getMapBlueprintSpec,
+  computeAutoFitCalibration,
+  loadMapAlignmentOverride,
+  getMapFloorBands,
+  pickBlueprintFloor,
+  getBlueprintImage,
+  drawCalibratedBlueprint,
+} from './map-blueprints.js?v=12';
 
 const blueprintCache = new Map(); // mapName -> { img, scale, ox, oy, rot, opacity }
 
@@ -18,19 +28,28 @@ function saveBlueprintMeta(mapName, meta) {
 }
 
 export function renderHeatmapView(container, { analytics, rounds, state, getDisplayName }) {
-  if (!rounds.length) {
+  const playableRounds = (rounds || []).filter((r) => !r.isStatsCcFill);
+  if (!playableRounds.length) {
     container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder or match folders to generate spatial heatmaps.</div></div>`;
     return;
   }
   const { floorBands } = analytics;
-  const mapsPresent = Array.from(new Set(rounds.map((r) => r.info.map))).filter(Boolean);
+  const mapsPresent = Array.from(new Set(playableRounds.map((r) => r.info.map))).filter(Boolean);
   const activeMap = state.heatmap.map && mapsPresent.includes(state.heatmap.map)
     ? state.heatmap.map
     : (mapsPresent[0] || 'UnknownMap');
   state.heatmap.map = activeMap;
 
-  const mapRounds = rounds.filter((r) => r.info.map === activeMap);
-  const mapFloors = floorBands;
+  const mapRounds = playableRounds.filter((r) => r.info.map === activeMap);
+  const mapSpec = getMapBlueprintSpec(activeMap);
+  const mapFloors = getMapFloorBands(activeMap, floorBands);
+  if (!mapFloors.some((f) => f.id === state.heatmap.floor)) {
+    state.heatmap.floor = 'all';
+  }
+  const baseCal = mapSpec ? computeAutoFitCalibration(mapSpec, mapRounds) : null;
+  const alignOv = mapSpec ? loadMapAlignmentOverride(activeMap) : null;
+  const showBuiltInBp = state.heatmap.showBlueprint !== false;
+  const builtInOpacity = Number.isFinite(state.heatmap.blueprintOpacity) ? state.heatmap.blueprintOpacity : 0.65;
 
   const bp = blueprintCache.get(activeMap) || { img: null, ...loadSavedBlueprintMeta(activeMap) };
   blueprintCache.set(activeMap, bp);
@@ -85,20 +104,28 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
 
           <div class="control-group">
             <div class="control-label"><span>Overlays</span></div>
+            ${mapSpec ? `<label class="checkbox-row"><input type="checkbox" id="hm-builtin-bp" ${showBuiltInBp ? 'checked' : ''} /> Show ${mapSpec.name} blueprint</label>` : ''}
             <label class="checkbox-row"><input type="checkbox" id="hm-markers" ${state.heatmap.showMarkers ? 'checked' : ''} /> Show exact event markers</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-sightlines" ${state.heatmap.showSightlines ? 'checked' : ''} /> Show kill sightlines</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-panels" ${state.heatmap.showPanels ? 'checked' : ''} /> Show wall panels (panels.csv)</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-cams" ${state.heatmap.showCameras ? 'checked' : ''} /> Show map cameras (CAM1…)</label>
           </div>
 
+          ${mapSpec ? `
+            <div class="control-group">
+              <div class="control-label"><span>Blueprint Opacity</span><span class="mono" id="hm-bp-op-val">${Math.round(builtInOpacity * 100)}%</span></div>
+              <input id="hm-builtin-op" type="range" min="15" max="95" value="${Math.round(builtInOpacity * 100)}" />
+            </div>
+          ` : ''}
+
           <div class="control-group" style="padding-top:12px;border-top:1px solid var(--border-subtle)">
-            <div class="control-label"><span>Custom Floor Plan Overlay</span></div>
+            <div class="control-label"><span>Custom Floor Plan Override</span></div>
             <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">
-              Replays carry coordinates only. Upload a PNG/JPG blueprint and align it to your wall panels &amp; cameras.
+              ${mapSpec ? `Built-in ${mapSpec.name} blueprint active. Upload a custom PNG only if you want to override it.` : 'Upload a PNG/JPG blueprint and align it to your wall panels &amp; cameras.'}
             </div>
             <input id="hm-bp-file" type="file" accept="image/*" style="display:none" />
             <div style="display:flex;gap:6px;margin-bottom:10px">
-              <button class="btn btn-sm" id="hm-bp-btn" style="flex:1">${bp.img ? 'Change Blueprint' : 'Upload Blueprint PNG'}</button>
+              <button class="btn btn-sm" id="hm-bp-btn" style="flex:1">${bp.img ? 'Change Custom PNG' : 'Upload Custom PNG'}</button>
               ${bp.img ? '<button class="btn btn-sm btn-ghost" id="hm-bp-clear">Clear</button>' : ''}
             </div>
             <div id="hm-bp-controls" style="${bp.img ? '' : 'display:none'}">
@@ -324,7 +351,11 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       ctx.beginPath(); ctx.moveTo(0, p.sy); ctx.lineTo(W, p.sy); ctx.stroke();
     }
 
-    // Optional uploaded floor plan blueprint
+    // Gather filtered points first so All Floors mode can auto-select the densest floor blueprint
+    const pts = gatherPoints();
+    countEl.textContent = `${pts.length} data points`;
+
+    // Floor plan blueprint: custom user PNG override OR built-in calibrated Ubisoft map blueprint
     if (bp.img) {
       ctx.save();
       ctx.globalAlpha = bp.opacity;
@@ -333,6 +364,22 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       const fit = Math.min((W * 0.88) / bp.img.width, (H * 0.88) / bp.img.height) * bp.scale;
       ctx.drawImage(bp.img, (-bp.img.width * fit) / 2, (-bp.img.height * fit) / 2, bp.img.width * fit, bp.img.height * fit);
       ctx.restore();
+    } else if (mapSpec && baseCal && state.heatmap.showBlueprint !== false) {
+      const sampleZs = pts.length > 0 ? pts.slice(0, 300).map((p) => p.z).filter(Number.isFinite) : [];
+      const fl = pickBlueprintFloor(mapSpec, mapFloors, state.heatmap.floor, sampleZs);
+      if (fl) {
+        const img = getBlueprintImage(mapSpec.slug, fl.file, () => requestAnimationFrame(draw));
+        if (img) {
+          drawCalibratedBlueprint(ctx, img, {
+            cal: baseCal,
+            override: alignOv,
+            scale,
+            offsetX,
+            offsetY,
+            opacity: Number.isFinite(state.heatmap.blueprintOpacity) ? state.heatmap.blueprintOpacity : 0.65,
+          });
+        }
+      }
     }
 
     // Wall panels (panels.csv)
@@ -359,9 +406,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       }
     }
 
-    // Gather filtered points & render smooth offscreen Gaussian KDE thermal heatmap
-    const pts = gatherPoints();
-    countEl.textContent = `${pts.length} data points`;
+    // Render smooth offscreen Gaussian KDE thermal heatmap
 
     if (pts.length > 0) {
       const heatCanvas = document.createElement('canvas');
@@ -507,6 +552,13 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
   bind('#hm-intensity', (e) => {
     state.heatmap.intensity = Number(e.target.value) / 100;
     container.querySelector('#hm-intensity-val').textContent = `${e.target.value}%`;
+    draw();
+  });
+  container.querySelector('#hm-builtin-bp')?.addEventListener('change', (e) => { state.heatmap.showBlueprint = e.target.checked; draw(); });
+  bind('#hm-builtin-op', (e) => {
+    state.heatmap.blueprintOpacity = Number(e.target.value) / 100;
+    const vEl = container.querySelector('#hm-bp-op-val');
+    if (vEl) vEl.textContent = `${e.target.value}%`;
     draw();
   });
   container.querySelector('#hm-markers').addEventListener('change', (e) => { state.heatmap.showMarkers = e.target.checked; draw(); });

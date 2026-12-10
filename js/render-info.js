@@ -149,9 +149,15 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
           </div>
 
           <div style="padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);line-height:1.6">
+            <strong style="color:var(--text-secondary)">Visual Assets &amp; Map Blueprints</strong><br />
+            Ranked 2.0 SVG badges via <a href="https://github.com/danielwerg/r6data" target="_blank" rel="noopener">r6data</a> (MIT License).
+            2D Replay &amp; Heatmap floor plans use official Rainbow Six Siege Map Blueprints from Ubisoft calibrated to <code>.rec</code> world telemetry.
+          </div>
+
+          <div style="padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);line-height:1.6">
             <strong style="color:var(--text-secondary)">Privacy &amp; Trademark Disclaimer</strong><br />
             Siege Rec Lab is an independent fan project and is not affiliated with, endorsed by, or connected to Ubisoft Entertainment.
-            <em>Tom Clancy's Rainbow Six Siege</em> is a registered trademark of Ubisoft Entertainment.
+            <em>Tom Clancy's Rainbow Six Siege</em>, its maps, floor plans, and rank emblems are trademarks and copyrighted works of Ubisoft Entertainment.
             Player names can be anonymized to <code>P1–P10</code> at any time via the topbar <strong>Names</strong> toggle.
           </div>
         </div>

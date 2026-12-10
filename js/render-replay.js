@@ -1,7 +1,19 @@
 // render-replay.js — Interactive 2D Tactical Round Replay Viewer
-// Renders live positions, FOV aim cones, health arcs, shot tracers, breaches, effects, pings, cameras & killfeed.
+// Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
+// shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=11';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=12';
+import {
+  getMapBlueprintSpec,
+  computeAutoFitCalibration,
+  loadMapAlignmentOverride,
+  saveMapAlignmentOverride,
+  resetMapAlignmentOverride,
+  getMapFloorBands,
+  pickBlueprintFloor,
+  getBlueprintImage,
+  drawCalibratedBlueprint,
+} from './map-blueprints.js?v=12';
 
 let animHandle = null;
 
@@ -24,15 +36,25 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     return;
   }
 
-  let round = playableRounds.find((r) => r.id === state.replay.roundId) || playableRounds[0];
+  const round = playableRounds.find((r) => r.id === state.replay.roundId) || playableRounds[0];
   state.replay.roundId = round.id;
   rounds = playableRounds;
 
   const { actionStart, endStart } = getPhaseBounds(round);
-  const floorBands = detectFloorBands([round]);
+  const rawBands = detectFloorBands([round]);
+  const mapSpec = getMapBlueprintSpec(round.info.map);
+  const floorBands = getMapFloorBands(round.info.map, rawBands);
+  if (!floorBands.some((f) => f.id === state.replay.floor)) {
+    state.replay.floor = 'all';
+  }
   if (state.replay.t === null || state.replay.t > round.duration) {
     state.replay.t = Math.min(round.duration, actionStart);
   }
+
+  // Calibration for this map (verified preset for 9 live maps, auto-fit fallback for other Ranked maps)
+  const mapRounds = playableRounds.filter((r) => r.info.map === round.info.map);
+  const baseCal = mapSpec ? computeAutoFitCalibration(mapSpec, mapRounds) : null;
+  let alignOv = mapSpec ? loadMapAlignmentOverride(round.info.map) : { scaleMul: 1, dx: 0, dy: 0, rotStep: 0 };
 
   // Precompute camera positions & break timestamps
   const camInfo = new Map();
@@ -75,6 +97,10 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
   // Key feed events for scrubber ticks & clickable event feed
   const keyEvents = round.events.filter((e) => e.type === 'kill' || e.type === 'defuser' || e.type === 'dbno' || e.type === 'revive');
 
+  const showMap = state.replay.showMap !== false;
+  const mapOpacity = Number.isFinite(state.replay.mapOpacity) ? state.replay.mapOpacity : 0.78;
+  const showAlign = Boolean(state.replay.showAlign);
+
   container.innerHTML = `
     <div class="grid-sidebar-right">
       <div class="panel">
@@ -82,23 +108,72 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h2 class="panel-title">2D Tactical Replay</h2>
             <select id="rp-round-sel">
-              ${rounds.map((r) => `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(r.info.map)} R${r.roundNum}</option>`).join('')}
-            </select>
-            <select id="rp-floor-sel">
-              ${floorBands.map((f) => `<option value="${f.id}" ${state.replay.floor === f.id ? 'selected' : ''}>${f.label}</option>`).join('')}
+              ${rounds.map((r) => `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(String(r.info.map || '').replace(/Y\d+$/i, ''))} R${r.roundNum}</option>`).join('')}
             </select>
           </div>
-          <div style="display:flex;gap:8px;align-items:center">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
             <label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-trails" ${state.replay.showTrails ? 'checked' : ''} /> Trails</label>
             <label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-cones" ${state.replay.showCones ? 'checked' : ''} /> FOV Cones</label>
+            ${mapSpec ? `<label class="checkbox-row" style="padding:0;font-size:12px"><input type="checkbox" id="rp-show-map" ${showMap ? 'checked' : ''} /> Map</label>` : ''}
           </div>
         </div>
+
+        <div class="replay-map-bar">
+          <div class="segmented" id="rp-floor-pills" role="group" aria-label="Select map floor">
+            ${floorBands.map((f) => `
+              <button data-floor="${esc(f.id)}" class="${state.replay.floor === f.id ? 'active-def' : ''}" title="${esc(f.label)}">${esc(f.short || f.label)}</button>
+            `).join('')}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${mapSpec ? `
+              <label class="replay-align-field mono" style="font-size:11px;color:var(--text-secondary)" title="Map blueprint opacity">
+                <span>Map</span>
+                <input id="rp-map-opacity" type="range" min="15" max="100" value="${Math.round(mapOpacity * 100)}" style="width:72px" />
+              </label>
+            ` : ''}
+            <div class="segmented" role="group" aria-label="Zoom controls">
+              <button id="rp-zoom-out" title="Zoom out">−</button>
+              <button id="rp-zoom-fit" title="Reset zoom and pan">Fit</button>
+              <button id="rp-zoom-in" title="Zoom in">+</button>
+            </div>
+            ${mapSpec ? `<button class="btn btn-sm btn-ghost ${showAlign ? 'active' : ''}" id="rp-align-toggle" style="padding:3px 8px;font-size:11px" title="Fine-tune map alignment">Align</button>` : ''}
+          </div>
+        </div>
+
+        ${mapSpec ? `
+          <div class="replay-align-drawer ${showAlign ? 'open' : ''}" id="rp-align-drawer">
+            <span class="mono" style="color:var(--text-muted);font-size:11px">
+              ${mapSpec.calibrated ? 'Calibrated preset' : 'Auto-fit preset'} · ${esc(mapSpec.name)}
+            </span>
+            <label class="replay-align-field mono">
+              <span>Scale</span>
+              <input id="rp-al-scale" type="range" min="0.5" max="1.6" step="0.01" value="${alignOv.scaleMul.toFixed(2)}" />
+              <span id="rp-al-scale-v">${alignOv.scaleMul.toFixed(2)}×</span>
+            </label>
+            <label class="replay-align-field mono">
+              <span>X</span>
+              <input id="rp-al-dx" type="range" min="-250" max="250" step="1" value="${Math.round(alignOv.dx)}" />
+            </label>
+            <label class="replay-align-field mono">
+              <span>Y</span>
+              <input id="rp-al-dy" type="range" min="-250" max="250" step="1" value="${Math.round(alignOv.dy)}" />
+            </label>
+            <button class="btn btn-sm" id="rp-al-rot" style="padding:2px 8px;font-size:11px">Rot ${(alignOv.rotStep * 90)}°</button>
+            <button class="btn btn-sm btn-ghost" id="rp-al-reset" style="padding:2px 8px;font-size:11px">Reset</button>
+          </div>
+        ` : ''}
+
         <div class="panel-body" style="padding:12px">
-          <div class="canvas-stage">
+          <div class="canvas-stage" style="cursor:grab">
             <canvas id="rp-canvas"></canvas>
             <div class="canvas-overlay-top">
-              <div class="hud-chip mono" id="rp-clock-chip">ACTION · 00:00</div>
-              <div class="hud-chip" id="rp-defuser-chip" style="display:none"></div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <div class="hud-chip mono" id="rp-clock-chip">ACTION · 00:00</div>
+                <div class="hud-chip" id="rp-defuser-chip" style="display:none"></div>
+              </div>
+              <div class="hud-chip mono" id="rp-map-chip" style="font-size:11px;color:var(--text-secondary)">
+                ${esc(mapSpec ? mapSpec.name.toUpperCase() : String(round.info.map || '').toUpperCase())}
+              </div>
             </div>
           </div>
         </div>
@@ -174,32 +249,37 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
   const timeReadout = container.querySelector('#rp-time-readout');
   const clockChip = container.querySelector('#rp-clock-chip');
   const defuserChip = container.querySelector('#rp-defuser-chip');
+  const mapChip = container.querySelector('#rp-map-chip');
   const rosterEl = container.querySelector('#rp-roster');
   const playBtn = container.querySelector('#rp-play');
 
-  // Compute bounding box
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const p of round.positions) {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+  // Compute tight framing bounding box centered on the playable building + routes (trimmed so far spawn outliers don't shrink the building)
+  const xs = [];
+  const ys = [];
+  for (const p of round.panels) { xs.push(p.x); ys.push(p.y); }
+  const posStep = Math.max(1, Math.floor(round.positions.length / 800));
+  for (let i = 0; i < round.positions.length; i += posStep) {
+    xs.push(round.positions[i].x);
+    ys.push(round.positions[i].y);
   }
-  for (const p of round.panels) {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+  let minX = -20, maxX = 20, minY = -15, maxY = 15;
+  if (xs.length >= 4) {
+    xs.sort((a, b) => a - b);
+    ys.sort((a, b) => a - b);
+    const trim = Math.floor(xs.length * 0.015);
+    minX = xs[trim];
+    maxX = xs[xs.length - 1 - trim];
+    minY = ys[trim];
+    maxY = ys[ys.length - 1 - trim];
   }
-  if (!Number.isFinite(minX)) { minX = -20; maxX = 20; minY = -15; maxY = 15; }
-  const padX = Math.max(3, (maxX - minX) * 0.1);
-  const padY = Math.max(3, (maxY - minY) * 0.1);
+  const padX = Math.max(4, (maxX - minX) * 0.12);
+  const padY = Math.max(4, (maxY - minY) * 0.12);
   minX -= padX; maxX += padX; minY -= padY; maxY += padY;
 
   function matchesFloor(z) {
     if (state.replay.floor === 'all') return true;
     const b = floorBands.find((f) => f.id === state.replay.floor);
-    return !b || (z >= b.min && z <= b.max);
+    return !b || (z >= b.min && z < b.max);
   }
 
   function formatClock(t) {
@@ -208,7 +288,6 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       return `PREP · 0:${String(rem).padStart(2, '0')}`;
     }
     if (t >= endStart) return 'ROUND END';
-    // Check timer.csv anchor
     let rem = Math.max(0, Math.round(180 - (t - actionStart)));
     for (let i = round.timer.length - 1; i >= 0; i--) {
       if (round.timer[i].t <= t) {
@@ -237,29 +316,78 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     ctx.fillStyle = '#0b0e12';
     ctx.fillRect(0, 0, W, H);
 
-    const worldW = maxX - minX;
-    const worldH = maxY - minY;
-    const scale = Math.min((W - 44) / worldW, (H - 44) / worldH);
-    const offsetX = (W - worldW * scale) / 2 - minX * scale;
-    const offsetY = (H - worldH * scale) / 2 + maxY * scale;
+    const worldW = Math.max(10, maxX - minX);
+    const worldH = Math.max(10, maxY - minY);
+    const zoom = Math.max(0.5, Math.min(5, state.replay.zoom || 1));
+    const baseScale = Math.min((W - 36) / worldW, (H - 36) / worldH);
+    const scale = baseScale * zoom;
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+    const offsetX = W / 2 - midX * scale + (state.replay.panX || 0);
+    const offsetY = H / 2 + midY * scale + (state.replay.panY || 0);
     const toScreen = (x, y) => ({ sx: x * scale + offsetX, sy: -y * scale + offsetY });
 
-    // Subtle 10m metric reference lines
-    ctx.strokeStyle = 'rgba(216, 228, 242, 0.045)';
+    // Pre-sample alive player Z elevations so All Floors mode can auto-display the primary active floor blueprint
+    const sortedPlayers = [...round.players].sort((a, b) => (a.side === b.side ? a.player.localeCompare(b.player) : a.side === 'attack' ? -1 : 1));
+    const playerSnapshots = [];
+    const aliveZs = [];
+    for (const p of sortedPlayers) {
+      const dt = deathAt.get(p.player);
+      const isDead = dt !== undefined && t >= dt;
+      const sampleT = isDead ? dt : t;
+      const pos = getPositionAt(round, p.player, sampleT);
+      if (pos && !isDead && Number.isFinite(pos.z)) aliveZs.push(pos.z);
+      playerSnapshots.push({ p, dt, isDead, pos });
+    }
+
+    // Official calibrated Siege map floor blueprint backdrop
+    let drewBlueprint = false;
+    let activeBpFloor = null;
+    if (mapSpec && baseCal && state.replay.showMap !== false) {
+      activeBpFloor = pickBlueprintFloor(mapSpec, floorBands, state.replay.floor, aliveZs);
+      if (activeBpFloor) {
+        const img = getBlueprintImage(mapSpec.slug, activeBpFloor.file, () => requestAnimationFrame(drawFrame));
+        if (img) {
+          drewBlueprint = drawCalibratedBlueprint(ctx, img, {
+            cal: baseCal,
+            override: alignOv,
+            scale,
+            offsetX,
+            offsetY,
+            opacity: Number.isFinite(state.replay.mapOpacity) ? state.replay.mapOpacity : 0.78,
+          });
+        }
+      }
+    }
+
+    if (mapChip) {
+      const mapTitle = mapSpec ? mapSpec.name.toUpperCase() : String(round.info.map || '').replace(/Y\d+$/i, '').toUpperCase();
+      if (activeBpFloor && state.replay.showMap !== false) {
+        mapChip.textContent = `${mapTitle} · ${activeBpFloor.label.toUpperCase()}${state.replay.floor === 'all' ? ' (AUTO)' : ''}`;
+      } else {
+        const fl = floorBands.find((f) => f.id === state.replay.floor);
+        mapChip.textContent = `${mapTitle}${fl && fl.id !== 'all' ? ` · ${fl.short || fl.label}` : ''}`;
+      }
+    }
+
+    // Subtle 10m metric reference lines (lighter when map blueprint is active)
+    ctx.strokeStyle = drewBlueprint ? 'rgba(216, 228, 242, 0.03)' : 'rgba(216, 228, 242, 0.05)';
     ctx.lineWidth = 1;
     const stepM = worldW > 50 ? 10 : 5;
-    for (let x = Math.ceil(minX / stepM) * stepM; x <= maxX; x += stepM) {
+    for (let x = Math.ceil((minX - 40) / stepM) * stepM; x <= maxX + 40; x += stepM) {
       const p = toScreen(x, 0);
+      if (p.sx < -2 || p.sx > W + 2) continue;
       ctx.beginPath(); ctx.moveTo(p.sx, 0); ctx.lineTo(p.sx, H); ctx.stroke();
     }
-    for (let y = Math.ceil(minY / stepM) * stepM; y <= maxY; y += stepM) {
+    for (let y = Math.ceil((minY - 40) / stepM) * stepM; y <= maxY + 40; y += stepM) {
       const p = toScreen(0, y);
+      if (p.sy < -2 || p.sy > H + 2) continue;
       ctx.beginPath(); ctx.moveTo(0, p.sy); ctx.lineTo(W, p.sy); ctx.stroke();
     }
 
-    // Wall panels
-    ctx.strokeStyle = 'rgba(180, 198, 218, 0.3)';
-    ctx.lineWidth = 2.2;
+    // Wall panels (subtle when blueprint is visible, stronger when map is off)
+    ctx.strokeStyle = drewBlueprint ? 'rgba(236, 185, 72, 0.24)' : 'rgba(180, 198, 218, 0.34)';
+    ctx.lineWidth = drewBlueprint ? 1.5 : 2.2;
     for (const p of round.panels) {
       if (!matchesFloor(p.z)) continue;
       const c = toScreen(p.x, p.y);
@@ -276,7 +404,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     for (const h of round.hits) {
       if (h.t > t || !matchesFloor(h.z)) continue;
       const { sx, sy } = toScreen(h.x, h.y);
-      ctx.fillStyle = h.through ? 'rgba(236, 154, 41, 0.78)' : 'rgba(154, 168, 186, 0.45)';
+      ctx.fillStyle = h.through ? 'rgba(236, 154, 41, 0.85)' : 'rgba(190, 206, 224, 0.52)';
       ctx.beginPath();
       ctx.arc(sx, sy, h.through ? 4.5 : 2.2, 0, Math.PI * 2);
       ctx.fill();
@@ -288,12 +416,12 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       if (t < ef.t || t > tEnd || !matchesFloor(ef.z)) continue;
       const { sx, sy } = toScreen(ef.x, ef.y);
       const rPx = (ef.kind === 'smoke' ? 3.5 : ef.kind === 'gas' ? 3.2 : 2.2) * scale;
-      ctx.fillStyle = ef.kind === 'smoke' ? 'rgba(165, 178, 194, 0.34)'
-        : ef.kind === 'gas' ? 'rgba(230, 168, 23, 0.34)'
-        : 'rgba(226, 85, 85, 0.38)';
-      ctx.strokeStyle = ef.kind === 'smoke' ? 'rgba(200, 210, 224, 0.55)'
+      ctx.fillStyle = ef.kind === 'smoke' ? 'rgba(180, 195, 212, 0.42)'
+        : ef.kind === 'gas' ? 'rgba(230, 168, 23, 0.42)'
+        : 'rgba(226, 85, 85, 0.46)';
+      ctx.strokeStyle = ef.kind === 'smoke' ? 'rgba(215, 226, 238, 0.7)'
         : ef.kind === 'gas' ? '#e6a817' : '#e25555';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(sx, sy, Math.max(10, rPx), 0, Math.PI * 2);
       ctx.fill();
@@ -308,14 +436,14 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       const col = pg.kind === 'red' ? '#e25555' : pg.kind === 'smart' ? '#2fa0ea' : '#e6a817';
       ctx.strokeStyle = col;
       ctx.globalAlpha = 1 - age * 0.7;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(sx, sy, 6 + age * 10, 0, Math.PI * 2);
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
 
-    // Map cameras (active / broken / currently watched!)
+    // Map cameras (active / broken / currently watched)
     const activeWatchedObjs = new Set();
     const activeWatchByPlayer = new Map();
     for (const wi of watchIntervals) {
@@ -331,20 +459,23 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       const isBroken = t >= cm.brokenAt;
       const isWatched = !isBroken && activeWatchedObjs.has(cm.object);
       if (isWatched) {
-        ctx.fillStyle = 'rgba(47, 160, 234, 0.25)';
+        ctx.fillStyle = 'rgba(47, 160, 234, 0.32)';
         ctx.beginPath();
         ctx.arc(sx, sy, 12, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.fillStyle = isBroken ? 'rgba(226, 85, 85, 0.25)' : isWatched ? '#2fa0ea' : '#2ec27e';
-      ctx.strokeStyle = isBroken ? '#e25555' : '#0c0f13';
-      ctx.lineWidth = 1.4;
+      ctx.fillStyle = isBroken ? 'rgba(226, 85, 85, 0.35)' : isWatched ? '#2fa0ea' : '#2ec27e';
+      ctx.strokeStyle = isBroken ? '#e25555' : '#0b0e12';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = isBroken ? 'rgba(226,85,85,0.75)' : 'rgba(220,232,245,0.85)';
+      ctx.fillStyle = isBroken ? 'rgba(226,85,85,0.85)' : '#eef2f7';
       ctx.font = '600 9.5px JetBrains Mono, monospace';
+      ctx.strokeStyle = 'rgba(9, 12, 16, 0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.strokeText(cm.object, sx + 7, sy + 3);
       ctx.fillText(cm.object, sx + 7, sy + 3);
     }
 
@@ -355,23 +486,17 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       const a = toScreen(sh.x, sh.y);
       const b = toScreen(sh.end_x, sh.end_y);
       const fade = 1 - (t - sh.t) / 0.65;
-      ctx.strokeStyle = `rgba(255, 224, 118, ${(fade * 0.9).toFixed(2)})`;
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = `rgba(255, 224, 118, ${(fade * 0.95).toFixed(2)})`;
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(a.sx, a.sy);
       ctx.lineTo(b.sx, b.sy);
       ctx.stroke();
     }
 
-    // Players: trails, FOV cones, bodies, HP arcs, death markers
+    // Players: trails, FOV cones, bodies, HP arcs, crisp labels, death markers
     const rosterHtml = [];
-    const sortedPlayers = [...round.players].sort((a, b) => (a.side === b.side ? a.player.localeCompare(b.player) : a.side === 'attack' ? -1 : 1));
-
-    for (const p of sortedPlayers) {
-      const dt = deathAt.get(p.player);
-      const isDead = dt !== undefined && t >= dt;
-      const sampleT = isDead ? dt : t;
-      const pos = getPositionAt(round, p.player, sampleT);
+    for (const { p, isDead, pos } of playerSnapshots) {
       const hp = getHealthAt(round, p.player, t);
       const post = getPostureAt(round, p.player, t);
       const watchingObj = !isDead ? activeWatchByPlayer.get(p.player) : '';
@@ -379,14 +504,17 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       const hpVal = isDead ? 0 : (hp.health ?? 100);
       const hpMax = hp.max_health || 100;
       const floorStr = pos ? getFloorLabel(pos.z, floorBands) : '—';
+      const dispName = getDisplayName(p.player);
+
+      const opKnown = p.operator && !/^unknown$/i.test(p.operator);
 
       rosterHtml.push(`
         <div class="roster-item ${isDead ? 'dead' : ''}">
           <div class="roster-top">
             <div style="display:flex;align-items:center;gap:6px;min-width:0">
               <span class="team-dot" style="background:${color}"></span>
-              <strong style="overflow:hidden;text-overflow:ellipsis">${esc(getDisplayName(p.player))}</strong>
-              <span style="color:var(--text-muted)">${esc(p.operator)}</span>
+              <strong style="overflow:hidden;text-overflow:ellipsis">${esc(dispName)}</strong>
+              ${opKnown ? `<span style="color:var(--text-muted)">${esc(p.operator)}</span>` : ''}
             </div>
             <div class="mono" style="font-size:11px;color:${isDead ? 'var(--bad)' : 'var(--text-secondary)'}">
               ${isDead ? 'DEAD' : `${hpVal} HP`} · ${esc(floorStr)}
@@ -405,7 +533,7 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
 
       if (!pos) continue;
       const onFloor = matchesFloor(pos.z);
-      const alpha = onFloor ? 1.0 : 0.16;
+      const alpha = onFloor ? 1.0 : 0.2;
       const { sx, sy } = toScreen(pos.x, pos.y);
 
       ctx.save();
@@ -414,8 +542,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       // Movement trail (last 4.5s)
       if (!isDead && state.replay.showTrails) {
         const arr = round.posByPlayer.get(p.player) || [];
-        ctx.strokeStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.35)' : 'rgba(47, 160, 234, 0.35)';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.55)' : 'rgba(47, 160, 234, 0.55)';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         let started = false;
         for (const pt of arr) {
@@ -428,20 +556,23 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
       }
 
       if (isDead) {
-        // Draw death X
-        ctx.strokeStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.55)' : 'rgba(47, 160, 234, 0.55)';
-        ctx.lineWidth = 2;
+        // High-contrast death X
+        ctx.strokeStyle = 'rgba(10, 12, 16, 0.85)';
+        ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.moveTo(sx - 5, sy - 5); ctx.lineTo(sx + 5, sy + 5);
-        ctx.moveTo(sx + 5, sy - 5); ctx.lineTo(sx - 5, sy + 5);
+        ctx.moveTo(sx - 5.5, sy - 5.5); ctx.lineTo(sx + 5.5, sy + 5.5);
+        ctx.moveTo(sx + 5.5, sy - 5.5); ctx.lineTo(sx - 5.5, sy + 5.5);
+        ctx.stroke();
+        ctx.strokeStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.8)' : 'rgba(47, 160, 234, 0.8)';
+        ctx.lineWidth = 2;
         ctx.stroke();
       } else {
-        // FOV Aim Cone (note: screen Y is inverted so angle = -yaw)
+        // FOV Aim Cone
         if (state.replay.showCones && pos.yaw !== null) {
           const rad = (-pos.yaw * Math.PI) / 180;
           const halfFov = post.ads ? 0.22 : 0.45;
           const coneLen = post.ads ? 44 : 28;
-          ctx.fillStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.18)' : 'rgba(47, 160, 234, 0.18)';
+          ctx.fillStyle = p.side === 'attack' ? 'rgba(236, 154, 41, 0.28)' : 'rgba(47, 160, 234, 0.28)';
           ctx.beginPath();
           ctx.moveTo(sx, sy);
           ctx.arc(sx, sy, coneLen, rad - halfFov, rad + halfFov);
@@ -451,24 +582,32 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
 
         // Player disc + HP ring
         ctx.fillStyle = color;
-        ctx.strokeStyle = '#0c0f13';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#090c10';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.arc(sx, sy, 7.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
         // HP arc around player
-        ctx.strokeStyle = hp.state === 'dbno' ? '#e6a817' : '#eef2f7';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = hp.state === 'dbno' ? '#e6a817' : '#ffffff';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.arc(sx, sy, 10.2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hpVal / hpMax));
+        ctx.arc(sx, sy, 10.4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hpVal / hpMax));
         ctx.stroke();
 
-        // Label
-        ctx.fillStyle = '#eef2f7';
+        // High-contrast label pill (readable over detailed blueprints)
+        const lbl = opKnown ? `${p.operator} · ${dispName}` : dispName;
         ctx.font = '600 10.5px Inter, sans-serif';
-        ctx.fillText(`${p.operator} (${p.player})`, sx + 13, sy + 3.5);
+        const tw = ctx.measureText(lbl).width;
+        const lx = sx + 13;
+        const ly = sy - 7;
+        ctx.fillStyle = 'rgba(10, 13, 18, 0.78)';
+        ctx.beginPath();
+        ctx.roundRect(lx - 4, ly, tw + 8, 15, 4);
+        ctx.fill();
+        ctx.fillStyle = '#f2f5f9';
+        ctx.fillText(lbl, lx, sy + 3.5);
       }
       ctx.restore();
     }
@@ -492,7 +631,6 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     scrub.value = t.toFixed(1);
     timeReadout.textContent = `${t.toFixed(1)}s / ${round.duration.toFixed(0)}s`;
 
-    // Highlight nearest event row
     container.querySelectorAll('.feed-row').forEach((row) => {
       const et = Number(row.dataset.evT);
       row.classList.toggle('current', Math.abs(et - t) <= 1.6);
@@ -524,14 +662,109 @@ export function renderReplayView(container, { rounds, state, getDisplayName }) {
     state.replay.roundId = e.target.value;
     state.replay.t = null;
     state.replay.playing = false;
+    state.replay.zoom = 1;
+    state.replay.panX = 0;
+    state.replay.panY = 0;
     renderReplayView(container, { rounds, state, getDisplayName });
   });
-  container.querySelector('#rp-floor-sel').addEventListener('change', (e) => {
-    state.replay.floor = e.target.value;
-    drawFrame();
+
+  container.querySelectorAll('#rp-floor-pills button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.replay.floor = btn.dataset.floor;
+      container.querySelectorAll('#rp-floor-pills button').forEach((b) => b.classList.toggle('active-def', b === btn));
+      drawFrame();
+    });
   });
+
   container.querySelector('#rp-trails').addEventListener('change', (e) => { state.replay.showTrails = e.target.checked; drawFrame(); });
   container.querySelector('#rp-cones').addEventListener('change', (e) => { state.replay.showCones = e.target.checked; drawFrame(); });
+  container.querySelector('#rp-show-map')?.addEventListener('change', (e) => { state.replay.showMap = e.target.checked; drawFrame(); });
+  container.querySelector('#rp-map-opacity')?.addEventListener('input', (e) => {
+    state.replay.mapOpacity = Number(e.target.value) / 100;
+    drawFrame();
+  });
+
+  // Zoom & Pan controls
+  const applyZoom = (factor) => {
+    state.replay.zoom = Math.max(0.5, Math.min(5, (state.replay.zoom || 1) * factor));
+    drawFrame();
+  };
+  container.querySelector('#rp-zoom-in')?.addEventListener('click', () => applyZoom(1.25));
+  container.querySelector('#rp-zoom-out')?.addEventListener('click', () => applyZoom(0.8));
+  container.querySelector('#rp-zoom-fit')?.addEventListener('click', () => {
+    state.replay.zoom = 1;
+    state.replay.panX = 0;
+    state.replay.panY = 0;
+    drawFrame();
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    applyZoom(e.deltaY < 0 ? 1.15 : 0.87);
+  }, { passive: false });
+
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let panStartX = 0;
+  let panStartY = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    panStartX = state.replay.panX || 0;
+    panStartY = state.replay.panY || 0;
+    canvas.setPointerCapture?.(e.pointerId);
+    canvas.parentElement.style.cursor = 'grabbing';
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    state.replay.panX = panStartX + (e.clientX - dragStartX);
+    state.replay.panY = panStartY + (e.clientY - dragStartY);
+    drawFrame();
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    canvas.parentElement.style.cursor = 'grab';
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  // Alignment drawer controls (persisted per-map)
+  container.querySelector('#rp-align-toggle')?.addEventListener('click', () => {
+    state.replay.showAlign = !state.replay.showAlign;
+    container.querySelector('#rp-align-drawer')?.classList.toggle('open', state.replay.showAlign);
+    container.querySelector('#rp-align-toggle')?.classList.toggle('active', state.replay.showAlign);
+  });
+
+  const saveAndRedrawAlign = () => {
+    if (mapSpec) saveMapAlignmentOverride(round.info.map, alignOv);
+    drawFrame();
+  };
+  container.querySelector('#rp-al-scale')?.addEventListener('input', (e) => {
+    alignOv.scaleMul = Number(e.target.value);
+    const vEl = container.querySelector('#rp-al-scale-v');
+    if (vEl) vEl.textContent = `${alignOv.scaleMul.toFixed(2)}×`;
+    saveAndRedrawAlign();
+  });
+  container.querySelector('#rp-al-dx')?.addEventListener('input', (e) => { alignOv.dx = Number(e.target.value); saveAndRedrawAlign(); });
+  container.querySelector('#rp-al-dy')?.addEventListener('input', (e) => { alignOv.dy = Number(e.target.value); saveAndRedrawAlign(); });
+  container.querySelector('#rp-al-rot')?.addEventListener('click', (e) => {
+    alignOv.rotStep = (alignOv.rotStep + 1) % 4;
+    e.target.textContent = `Rot ${alignOv.rotStep * 90}°`;
+    saveAndRedrawAlign();
+  });
+  container.querySelector('#rp-al-reset')?.addEventListener('click', () => {
+    if (mapSpec) resetMapAlignmentOverride(round.info.map);
+    alignOv = { scaleMul: 1, dx: 0, dy: 0, rotStep: 0 };
+    const sEl = container.querySelector('#rp-al-scale'); if (sEl) sEl.value = '1.00';
+    const svEl = container.querySelector('#rp-al-scale-v'); if (svEl) svEl.textContent = '1.00×';
+    const dxEl = container.querySelector('#rp-al-dx'); if (dxEl) dxEl.value = '0';
+    const dyEl = container.querySelector('#rp-al-dy'); if (dyEl) dyEl.value = '0';
+    const rEl = container.querySelector('#rp-al-rot'); if (rEl) rEl.textContent = 'Rot 0°';
+    drawFrame();
+  });
 
   playBtn.addEventListener('click', () => {
     if (state.replay.t >= round.duration - 0.1) state.replay.t = actionStart;

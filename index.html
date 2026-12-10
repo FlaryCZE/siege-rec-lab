@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
-  <script src="./wasm/wasm_exec.js?v=4"></script>
+  <link rel="stylesheet" href="./styles.css?v=5" />
+  <script src="./wasm/wasm_exec.js?v=5"></script>
 </head>
 <body>
   <header class="topbar">
@@ -44,6 +44,9 @@
         <button class="btn btn-sm" id="btn-privacy" title="Toggle between P1-P10 anonymous labels and real player names">Names: Visible</button>
         <button class="btn btn-sm btn-ghost" id="btn-export-csv" title="Export filtered scoreboard as CSV">Export CSV</button>
         <button class="btn btn-sm btn-ghost" id="btn-clear-matches" style="display:none;color:var(--bad)" title="Clear all imported matches">Clear</button>
+        <button class="btn btn-sm" id="btn-cloud" title="Website Cloud Match Saving, Live Ubisoft Rank Sync &amp; Local Backup">
+          <span class="cloud-dot" id="cloud-dot"></span>Cloud &amp; Rank
+        </button>
         <button class="btn btn-primary btn-sm" id="btn-open-import">Import Folders</button>
       </div>
     </div>
@@ -86,9 +89,8 @@
 
   <footer class="footer">
     <div>
-      <strong>100% Local Processing</strong> — Zero servers, zero uploads. Built for
-      <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">SorrowXXX/r6-rec-reverse (recexport v0.1.2)</a>
-      with in-browser Go WebAssembly <code>.rec</code> decoding.
+      <strong>Local WASM Replay Processing</strong> + Optional Cloud Save &amp; Live Ubisoft Rank Sync. Built for
+      <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">SorrowXXX/r6-rec-reverse (recexport v0.1.2)</a>.
     </div>
     <div>Independent fan project, not affiliated with Ubisoft. Rainbow Six Siege is a trademark of Ubisoft.</div>
   </footer>
@@ -99,7 +101,7 @@
       <div class="panel-header">
         <div>
           <h2 class="panel-title" id="import-modal-title">Import Rainbow Six Siege Match Folders</h2>
-          <div class="panel-sub">All decoding happens strictly inside your browser — nothing leaves your PC</div>
+          <div class="panel-sub">All decoding happens strictly inside your browser — auto-saved to browser storage (and your Website Cloud when connected)</div>
         </div>
         <button class="btn btn-sm btn-ghost" id="btn-close-modal">Close</button>
       </div>
@@ -152,14 +154,83 @@
     </div>
   </div>
 
+  <!-- Cloud Sync, Live Ubisoft Rank & Backup Modal -->
+  <div class="modal-backdrop" id="cloud-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
+    <div class="modal" style="max-width:640px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title" id="cloud-modal-title">Website Cloud Save, Live Ubisoft Rank &amp; Backup</h2>
+          <div class="panel-sub">Save matches across devices on your free Cloudflare Worker + pull live Ranked 2.0 RP</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-cloud">Close</button>
+      </div>
+      <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+
+        <div class="cloud-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <div style="font-weight:600;font-size:13px">Local Browser Storage (IndexedDB)</div>
+              <div class="mono" id="cloud-local-status" style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">Checking local storage…</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" id="btn-export-backup">Export Backup (.json)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-import-backup">Restore Backup</button>
+              <input id="input-backup-file" type="file" accept=".json" style="display:none" />
+            </div>
+          </div>
+        </div>
+
+        <div class="cloud-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <div>
+              <div style="font-weight:600;font-size:13px">Website Cloud &amp; Ubisoft Rank Proxy (Cloudflare Worker)</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">
+                Free-tier Worker saves matches permanently to the site &amp; proxies live Ranked 2.0 RP.
+                <a href="https://github.com/FlaryCZE/siege-rec-lab/blob/main/worker/README.md" target="_blank" rel="noopener">3-min setup guide ↗</a>
+              </div>
+            </div>
+            <span class="tag tag-neutral" id="cloud-status-tag">NOT CONNECTED</span>
+          </div>
+
+          <div class="cloud-form-grid">
+            <label class="cloud-field">
+              <span>Worker API URL</span>
+              <input id="input-cloud-url" type="url" placeholder="https://siege-rec-lab-api.<you>.workers.dev" />
+            </label>
+            <label class="cloud-field">
+              <span>Write Sync Secret <span style="color:var(--text-muted);font-weight:400">(optional for read-only visitors)</span></span>
+              <input id="input-cloud-secret" type="password" placeholder="Your SYNC_SECRET passphrase" autocomplete="off" />
+            </label>
+          </div>
+
+          <label class="checkbox-row" style="font-size:12px;margin-top:8px">
+            <input type="checkbox" id="chk-cloud-autosync" checked />
+            Auto-save imported matches, profiles &amp; RP logs to website cloud
+          </label>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+            <button class="btn btn-primary btn-sm" id="btn-cloud-save">Test &amp; Connect</button>
+            <button class="btn btn-sm" id="btn-cloud-pull">Pull from Website</button>
+            <button class="btn btn-sm" id="btn-cloud-push">Push Local Matches</button>
+            <button class="btn btn-sm" id="btn-cloud-ranks" style="border-color:var(--def);color:var(--def)">Sync Live Ranks</button>
+            <button class="btn btn-sm btn-ghost" id="btn-cloud-disconnect" style="color:var(--text-muted)">Disconnect</button>
+          </div>
+
+          <div class="import-log" id="cloud-log"></div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
   <!-- Full-window drag overlay -->
   <div class="global-drag-overlay" id="global-drag-overlay">
     <div>
       <h2 style="font-family:var(--font-display);font-size:26px;margin:0 0 8px 0">Drop Match Folders or Replays to Import Locally</h2>
-      <p style="color:var(--text-secondary);margin:0">Entire <code>MatchReplay/</code> folder, multiple <code>Match-…</code> folders, raw <code>.rec</code> files, or <code>recexport</code> exports — zero upload</p>
+      <p style="color:var(--text-secondary);margin:0">Entire <code>MatchReplay/</code> folder, multiple <code>Match-…</code> folders, raw <code>.rec</code> files, or <code>recexport</code> exports</p>
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=4"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
 </body>
 </html>

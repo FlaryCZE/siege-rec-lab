@@ -2,3 +2,5 @@
 node_modules/
 *.rec
 identity.json
+.wrangler/
+.dev.vars

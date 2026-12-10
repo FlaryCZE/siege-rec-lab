@@ -185,9 +185,98 @@ export function seasonSortKey(season) {
   return Number(m[1]) * 10 + Number(m[2]);
 }
 
+const CLOUD_CONFIG_KEY = 'siege-rec-lab::cloud-config-v1';
+const LIVE_RANKS_KEY = 'siege-rec-lab::live-ranks-v1';
+
+export function loadCloudConfig() {
+  try {
+    const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        apiUrl: String(parsed?.apiUrl || '').trim().replace(/\/+$/, ''),
+        syncSecret: String(parsed?.syncSecret || ''),
+        autoSync: parsed?.autoSync !== false,
+      };
+    }
+  } catch {}
+  return { apiUrl: '', syncSecret: '', autoSync: true };
+}
+
+export function saveCloudConfig(cfg) {
+  const clean = {
+    apiUrl: String(cfg?.apiUrl || '').trim().replace(/\/+$/, ''),
+    syncSecret: String(cfg?.syncSecret || ''),
+    autoSync: cfg?.autoSync !== false,
+  };
+  try {
+    localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+export function loadLiveRanks() {
+  try {
+    const raw = localStorage.getItem(LIVE_RANKS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+export function saveLiveRanks(ranksMap) {
+  const clean = ranksMap && typeof ranksMap === 'object' ? ranksMap : {};
+  try {
+    localStorage.setItem(LIVE_RANKS_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+export function mergeTrackedProfiles(localList, remoteList) {
+  const byKey = new Map();
+  for (const list of [remoteList || [], localList || []]) {
+    for (const item of list) {
+      const norm = normalizeProfileEntry(item);
+      if (!norm) continue;
+      const key = norm.name.toLowerCase();
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, { name: norm.name, aliases: [...norm.aliases] });
+      } else {
+        const merged = normalizeProfileEntry({
+          name: prev.name,
+          aliases: [...prev.aliases, ...norm.aliases],
+        });
+        if (merged) byKey.set(key, merged);
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function mergeRpStores(localStore, remoteStore) {
+  return {
+    matchRp: { ...(remoteStore?.matchRp || {}), ...(localStore?.matchRp || {}) },
+    seasonStartRp: { ...(remoteStore?.seasonStartRp || {}), ...(localStore?.seasonStartRp || {}) },
+  };
+}
+
 // ---- IndexedDB persistence for parsed match rounds ----
 const DB_NAME = 'siege-rec-lab-db-v2';
 const STORE_NAME = 'rounds';
+let persistRequested = false;
+
+async function ensurePersistentStorage() {
+  if (persistRequested) return;
+  persistRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      await navigator.storage.persist();
+    }
+  } catch {}
+}
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -207,7 +296,7 @@ function openDB() {
   });
 }
 
-function dehydrateRound(r) {
+export function dehydrateRound(r) {
   const { playerMap, posByPlayer, ...plain } = r;
   return plain;
 }
@@ -230,6 +319,7 @@ export function hydrateRound(plain) {
 
 export async function saveRoundsToDB(rounds) {
   try {
+    await ensurePersistentStorage();
     const db = await openDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -237,10 +327,14 @@ export async function saveRoundsToDB(rounds) {
       store.clear();
       for (const r of rounds) store.put(dehydrateRound(r));
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
     db.close();
-  } catch {}
+    return { ok: true, count: rounds.length };
+  } catch (err) {
+    return { ok: false, count: 0, error: err?.message || String(err) };
+  }
 }
 
 export async function loadRoundsFromDB() {
@@ -269,5 +363,8 @@ export async function clearRoundsFromDB() {
       tx.onerror = () => reject(tx.error);
     });
     db.close();
-  } catch {}
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }

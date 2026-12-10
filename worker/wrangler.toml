@@ -1,0 +1,14 @@
+name = "siege-rec-lab-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Create the KV namespace once with:
+#   npx wrangler kv namespace create SIEGE_KV
+# Then paste the returned id below.
+[[kv_namespaces]]
+binding = "SIEGE_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[vars]
+# Comma-separated allowed browser origins (* allows your GitHub Pages + localhost)
+ALLOWED_ORIGIN = "*"

@@ -1,24 +1,31 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
-// (Flary.RJCT + UncleRemix/TotallyNotRemix), Manual Ranked 2.0 RP/Rank tracking, and bulk folder import.
+// (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=4';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=4';
-import { createDemoDataset } from './sample-data.js?v=4';
-import { computeAnalytics } from './analytics.js?v=4';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=5';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=5';
+import { createDemoDataset } from './sample-data.js?v=5';
+import { computeAnalytics } from './analytics.js?v=5';
 import {
-  loadTrackedProfiles, saveTrackedProfiles,
-  loadRpStore, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
+  allProfileHandles,
+  loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
+  loadRpStore, saveRpStore, mergeRpStores, setMatchRpDelta, setSeasonStartRp, seasonSortKey,
+  loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=4';
-import { resolveProfileLabelsInDataset } from './profiles.js?v=4';
-import { renderMatchLogView } from './render-matchlog.js?v=4';
-import { renderProfilesView } from './render-profiles.js?v=4';
-import { renderOverview } from './render-overview.js?v=4';
-import { renderHeatmapView } from './render-heatmap.js?v=4';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=4';
-import { renderWeaponsView } from './render-weapons.js?v=4';
-import { renderPacingView } from './render-pacing.js?v=4';
-import { renderIntelView } from './render-intel.js?v=4';
+} from './storage.js?v=5';
+import {
+  loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
+  pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
+  syncLiveRanks, downloadBackupJSON, parseBackupJSON,
+} from './cloud.js?v=5';
+import { resolveProfileLabelsInDataset } from './profiles.js?v=5';
+import { renderMatchLogView } from './render-matchlog.js?v=5';
+import { renderProfilesView } from './render-profiles.js?v=5';
+import { renderOverview } from './render-overview.js?v=5';
+import { renderHeatmapView } from './render-heatmap.js?v=5';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=5';
+import { renderWeaponsView } from './render-weapons.js?v=5';
+import { renderPacingView } from './render-pacing.js?v=5';
+import { renderIntelView } from './render-intel.js?v=5';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -36,6 +43,16 @@ const state = {
   anonymize: false,
   trackedProfiles: loadTrackedProfiles(), // Pre-seeded: Flary.RJCT + UncleRemix (aka TotallyNotRemix)
   rpStore: loadRpStore(),
+  cloudConfig: loadCloudConfig(),
+  siteConfigApiUrl: '',
+  effectiveApiUrl: '',
+  cloudConnected: false,
+  cloudHasUbisoft: false,
+  cloudSyncing: false,
+  rankSyncing: false,
+  liveRanks: loadLiveRanks(),
+  localSaveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
+  localSaveError: '',
   activeProfile: null,
   matchLog: {
     search: '',
@@ -70,6 +87,7 @@ const state = {
   importCancelRequested: false,
 };
 
+state.effectiveApiUrl = state.cloudConfig.apiUrl || '';
 state.activeProfile = state.trackedProfiles[0]?.name || 'Flary.RJCT';
 state.matchLog.perspective = state.trackedProfiles[0]?.name || 'Flary.RJCT';
 
@@ -144,6 +162,196 @@ function isTracked(name) {
   return Boolean(findTrackedProfile(name));
 }
 
+function getEffectiveApiUrl() {
+  const url = normalizeApiUrl(state.cloudConfig?.apiUrl || state.siteConfigApiUrl || '');
+  state.effectiveApiUrl = url;
+  return url;
+}
+
+function canAutoWriteCloud() {
+  return Boolean(getEffectiveApiUrl() && state.cloudConfig?.autoSync && !state.isDemo);
+}
+
+function appendCloudLog(msg) {
+  const el = document.getElementById('cloud-log');
+  if (!el) return;
+  el.classList.add('visible');
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+function updateCloudUI() {
+  const dot = document.getElementById('cloud-dot');
+  const tag = document.getElementById('cloud-status-tag');
+  const localEl = document.getElementById('cloud-local-status');
+  const apiUrl = getEffectiveApiUrl();
+
+  if (dot) {
+    dot.classList.toggle('syncing', state.cloudSyncing || state.rankSyncing);
+    dot.classList.toggle('connected', !state.cloudSyncing && !state.rankSyncing && state.cloudConnected);
+  }
+  if (tag) {
+    if (state.cloudSyncing || state.rankSyncing) {
+      tag.className = 'tag tag-warn';
+      tag.textContent = 'SYNCING…';
+    } else if (state.cloudConnected) {
+      tag.className = 'tag tag-good';
+      tag.textContent = state.cloudHasUbisoft ? 'CLOUD + UBI LIVE' : 'CLOUD CONNECTED';
+    } else if (apiUrl) {
+      tag.className = 'tag tag-warn';
+      tag.textContent = 'CONFIGURED';
+    } else {
+      tag.className = 'tag tag-neutral';
+      tag.textContent = 'NOT CONNECTED';
+    }
+  }
+  if (localEl) {
+    const mCount = state.dataset?.matches?.length || 0;
+    const rCount = state.dataset?.rounds?.length || 0;
+    if (state.isDemo) {
+      localEl.textContent = `Demo mode (${mCount}M · ${rCount}R — not written to storage)`;
+    } else if (state.localSaveState === 'saving') {
+      localEl.textContent = `Saving ${mCount} match(es) (${rCount} rounds) to browser IndexedDB…`;
+    } else if (state.localSaveState === 'error') {
+      localEl.textContent = `Browser IndexedDB error: ${state.localSaveError || 'Storage blocked'} — use Export Backup (.json)`;
+    } else if (mCount === 0) {
+      localEl.textContent = 'Empty — 0 matches saved locally';
+    } else {
+      localEl.textContent = `Saved in browser IndexedDB · ${mCount} match${mCount === 1 ? '' : 'es'} (${rCount} rounds)`;
+    }
+  }
+}
+
+let metaSyncTimer = null;
+function scheduleCloudMetaSync() {
+  if (!canAutoWriteCloud()) return;
+  clearTimeout(metaSyncTimer);
+  metaSyncTimer = setTimeout(async () => {
+    try {
+      await pushMetaToCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, {
+        trackedProfiles: state.trackedProfiles,
+        rpStore: state.rpStore,
+      });
+    } catch (err) {
+      appendCloudLog(`Meta sync skipped: ${err.message || err}`);
+    }
+  }, 500);
+}
+
+async function pushMatchesSequential(matches, { logFn = appendCloudLog } = {}) {
+  const apiUrl = getEffectiveApiUrl();
+  if (!apiUrl) throw new Error('No Worker API URL configured.');
+  state.cloudSyncing = true;
+  updateCloudUI();
+  syncSelectors();
+  let pushed = 0;
+  try {
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      logFn?.(`Saving to website cloud (${i + 1}/${matches.length}): ${m.map} (${m.rounds.length}R)…`);
+      await pushMatchToCloud(apiUrl, state.cloudConfig.syncSecret, m);
+      pushed++;
+    }
+    await pushMetaToCloud(apiUrl, state.cloudConfig.syncSecret, {
+      trackedProfiles: state.trackedProfiles,
+      rpStore: state.rpStore,
+    });
+    state.cloudConnected = true;
+    logFn?.(`Saved ${pushed} match(es) + tracked profiles to website cloud!`);
+    return { ok: true, pushed };
+  } finally {
+    state.cloudSyncing = false;
+    updateCloudUI();
+    syncSelectors();
+  }
+}
+
+async function pullWebsiteCloud({ logFn = appendCloudLog, silent = false } = {}) {
+  const apiUrl = getEffectiveApiUrl();
+  if (!apiUrl) return { ok: false, error: 'No Worker API URL configured.' };
+  state.cloudSyncing = true;
+  updateCloudUI();
+  try {
+    const health = await testConnection(apiUrl);
+    state.cloudConnected = Boolean(health.ok);
+    state.cloudHasUbisoft = Boolean(health.hasUbisoftAuth);
+
+    const remote = await pullFromCloud(apiUrl);
+    if (remote.trackedProfiles?.length) {
+      state.trackedProfiles = saveTrackedProfiles(mergeTrackedProfiles(state.trackedProfiles, remote.trackedProfiles));
+    }
+    if (remote.rpStore) {
+      state.rpStore = saveRpStore(mergeRpStores(state.rpStore, remote.rpStore));
+    }
+    if (remote.liveRanks && Object.keys(remote.liveRanks).length) {
+      state.liveRanks = saveLiveRanks({ ...state.liveRanks, ...remote.liveRanks });
+    }
+
+    if (remote.rounds.length > 0) {
+      const remoteDs = organizeDataset(remote.rounds);
+      const baseDs = state.isDemo ? emptyDataset() : state.dataset;
+      const merged = mergeDatasets(baseDs, remoteDs);
+      await setDataset(merged.dataset, false, true);
+      if (!silent) {
+        logFn?.(`Pulled ${remoteDs.matches.length} match(es) from website cloud (${merged.addedRounds} new round(s) merged).`);
+      }
+    } else if (!silent) {
+      logFn?.('Connected to website cloud (0 matches stored on server yet).');
+      syncSelectors();
+      renderActiveView();
+    } else {
+      syncSelectors();
+      renderActiveView();
+    }
+    return { ok: true, matchCount: remote.matchCount };
+  } catch (err) {
+    if (!silent) logFn?.(`Cloud pull failed: ${err.message || err}`);
+    return { ok: false, error: err.message || String(err) };
+  } finally {
+    state.cloudSyncing = false;
+    updateCloudUI();
+    syncSelectors();
+  }
+}
+
+async function handleSyncLiveRanks(targetNames = null, { logFn = appendCloudLog } = {}) {
+  const apiUrl = getEffectiveApiUrl();
+  if (!apiUrl) {
+    openCloudModal();
+    appendCloudLog('Connect your Cloudflare Worker URL first to pull live Ubisoft Ranked 2.0 ranks.');
+    return;
+  }
+  const names = Array.isArray(targetNames) && targetNames.length
+    ? targetNames
+    : state.trackedProfiles.flatMap((p) => allProfileHandles(p));
+  const uniqueNames = Array.from(new Set(names.map((n) => String(n || '').trim()).filter(Boolean)));
+  if (!uniqueNames.length) return;
+
+  state.rankSyncing = true;
+  updateCloudUI();
+  renderActiveView();
+  try {
+    logFn?.(`Fetching live Ubisoft Ranked 2.0 RP for: ${uniqueNames.join(', ')}…`);
+    const res = await syncLiveRanks(apiUrl, uniqueNames, 'uplay');
+    const nextMap = { ...state.liveRanks };
+    for (const r of res.ranks || []) {
+      if (r?.name) nextMap[r.name.toLowerCase()] = r;
+    }
+    state.liveRanks = saveLiveRanks(nextMap);
+    state.cloudConnected = true;
+    state.cloudHasUbisoft = true;
+    logFn?.(`Synced live Ranked 2.0 data for ${(res.ranks || []).length} account(s).`);
+  } catch (err) {
+    logFn?.(`Live rank sync failed: ${err.message || err}`);
+  } finally {
+    state.rankSyncing = false;
+    updateCloudUI();
+    renderActiveView();
+  }
+}
+
 function toggleTrackPlayer(name) {
   const clean = String(name || '').trim();
   if (!clean) return;
@@ -155,6 +363,7 @@ function toggleTrackPlayer(name) {
   } else {
     state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, { name: clean, aliases: [] }]);
   }
+  scheduleCloudMetaSync();
   syncSelectors();
   renderActiveView();
 }
@@ -166,6 +375,7 @@ function addProfileAlias(profileName, alias) {
     if (p.name.toLowerCase() !== profileName.toLowerCase()) return p;
     return { name: p.name, aliases: [...(p.aliases || []), cleanAlias] };
   }));
+  scheduleCloudMetaSync();
   syncSelectors();
   renderActiveView();
 }
@@ -175,6 +385,7 @@ function removeProfileAlias(profileName, alias) {
     if (p.name.toLowerCase() !== profileName.toLowerCase()) return p;
     return { name: p.name, aliases: (p.aliases || []).filter((a) => a.toLowerCase() !== alias.toLowerCase()) };
   }));
+  scheduleCloudMetaSync();
   syncSelectors();
   renderActiveView();
 }
@@ -271,15 +482,30 @@ function syncSelectors() {
 
   if (datasetPill) {
     if (allMatches.length === 0) {
-      datasetPill.innerHTML = `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
+      datasetPill.innerHTML = state.cloudConnected
+        ? `<span class="tag tag-good">CLOUD</span><span>0 matches</span>`
+        : `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
+      datasetPill.title = state.cloudConnected ? 'Connected to Website Cloud' : 'No matches imported yet';
     } else if (state.isDemo) {
       datasetPill.innerHTML = `<span class="tag tag-warn">SAMPLE DEMO</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Sample demo data (not saved)';
+    } else if (state.localSaveState === 'saving' || state.cloudSyncing) {
+      datasetPill.innerHTML = `<span class="tag tag-warn">SAVING…</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Saving matches…';
+    } else if (state.localSaveState === 'error') {
+      datasetPill.innerHTML = `<span class="tag tag-bad">SAVE ERR</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = `Browser IndexedDB error: ${state.localSaveError}. Open Cloud & Rank to export a backup.`;
+    } else if (state.cloudConnected) {
+      datasetPill.innerHTML = `<span class="tag tag-good">CLOUD SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Saved locally in IndexedDB and connected to Website Cloud';
     } else {
-      datasetPill.innerHTML = `<span class="tag tag-good">LOCAL LOG</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.innerHTML = `<span class="tag tag-good">SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Saved automatically in this browser (IndexedDB). Open Cloud & Rank for cross-device Website Cloud save.';
     }
   }
 
   if (banner) banner.style.display = state.isDemo && allMatches.length > 0 ? 'flex' : 'none';
+  updateCloudUI();
 }
 
 function renderActiveView() {
@@ -362,11 +588,19 @@ function renderActiveView() {
       onSetSeason: setSeasonFilter,
       onSetMatchRp: (profName, matchKey, delta) => {
         state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
+        scheduleCloudMetaSync();
         renderActiveView();
       },
       onDeleteMatch: async (matchKey) => {
         const next = removeMatchFromDataset(state.dataset, matchKey);
         await setDataset(next, state.isDemo && next.matches.length > 0, !state.isDemo);
+        if (canAutoWriteCloud()) {
+          try {
+            await deleteMatchFromCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, matchKey);
+          } catch (err) {
+            appendCloudLog(`Cloud delete skipped: ${err.message || err}`);
+          }
+        }
       },
       onOpenImport: openModal,
       onPickFolder: pickFolder,
@@ -386,6 +620,7 @@ function renderActiveView() {
         const existing = findTrackedProfile(name);
         if (!existing) {
           state.trackedProfiles = saveTrackedProfiles([...state.trackedProfiles, { name, aliases: [] }]);
+          scheduleCloudMetaSync();
         }
         state.activeProfile = existing ? existing.name : name;
         syncSelectors();
@@ -396,6 +631,7 @@ function renderActiveView() {
         if (state.activeProfile?.toLowerCase() === name.toLowerCase()) {
           state.activeProfile = state.trackedProfiles[0]?.name || '';
         }
+        scheduleCloudMetaSync();
         syncSelectors();
         renderActiveView();
       },
@@ -404,15 +640,19 @@ function renderActiveView() {
       onSetSeason: setSeasonFilter,
       onSetMatchRp: (profName, matchKey, delta) => {
         state.rpStore = setMatchRpDelta(state.rpStore, profName, matchKey, delta);
+        scheduleCloudMetaSync();
         renderActiveView();
       },
       onSetSeasonStartRp: (profName, season, startRp) => {
         state.rpStore = setSeasonStartRp(state.rpStore, profName, season, startRp);
+        scheduleCloudMetaSync();
         renderActiveView();
       },
       onInspectMatch: inspectMatch,
       onOpenPlayerHeatmap: openPlayerHeatmap,
       onPickFolder: pickFolder,
+      onSyncLiveRank: (handles) => handleSyncLiveRanks(handles),
+      onOpenCloud: openCloudModal,
     });
   } else if (state.activeTab === 'overview') {
     renderOverview(container, {
@@ -454,18 +694,40 @@ async function setDataset(dataset, isDemo = false, persist = true) {
   state.replay.playing = false;
   state.healthRoundId = dataset.rounds[0]?.id || null;
   state.anonymize = dataset.matches.length > 0 ? !dataset.hasIdentity : false;
+
+  if (persist && !isDemo) {
+    state.localSaveState = 'saving';
+    state.localSaveError = '';
+  } else if (isDemo) {
+    state.localSaveState = 'idle';
+  }
   syncSelectors();
   renderActiveView();
 
   if (persist && !isDemo) {
-    saveRoundsToDB(dataset.rounds);
+    const res = await saveRoundsToDB(dataset.rounds);
+    state.localSaveState = res.ok ? 'saved' : 'error';
+    state.localSaveError = res.error || '';
+    syncSelectors();
   }
 }
 
 async function clearAllMatches() {
+  const wasConnectedWithWrite = Boolean(getEffectiveApiUrl() && state.cloudConfig.syncSecret && !state.isDemo);
   await clearRoundsFromDB();
+  state.localSaveState = 'saved';
+  state.localSaveError = '';
   state.matchLog.expandedKey = null;
   await setDataset(emptyDataset(), false, false);
+
+  if (wasConnectedWithWrite && window.confirm('Also clear all saved matches from the Website Cloud?')) {
+    try {
+      await clearCloudMatches(getEffectiveApiUrl(), state.cloudConfig.syncSecret);
+      appendCloudLog('Cleared all matches from website cloud.');
+    } catch (err) {
+      appendCloudLog(`Could not clear website cloud: ${err.message || err}`);
+    }
+  }
 }
 
 function appendImportLog(msg) {
@@ -498,7 +760,7 @@ async function handleIncomingFiles(files) {
   state.importCancelRequested = false;
   openModal();
   updateProgressUI(true, 0, files.length, `Scanning ${files.length} file(s)…`);
-  appendImportLog(`Scanning ${files.length} file(s) locally (zero upload)...`);
+  appendImportLog(`Scanning ${files.length} file(s) locally...`);
 
   const includeRecNames = Boolean(document.getElementById('chk-rec-names')?.checked);
   const appendMode = Boolean(document.getElementById('chk-append')?.checked) && !state.isDemo && state.dataset.rounds.length > 0;
@@ -530,12 +792,28 @@ async function handleIncomingFiles(files) {
       appendImportLog(`Done! Imported ${finalDataset.matches.length} match(es), ${finalDataset.rounds.length} round(s).`);
     }
 
-    updateProgressUI(true, 1, 1, `Imported ${finalDataset.matches.length} match(es) · ${finalDataset.rounds.length} round(s)`);
+    updateProgressUI(true, 1, 1, `Saving ${finalDataset.matches.length} match(es) locally…`);
     await setDataset(finalDataset, false, true);
+    if (state.localSaveState === 'saved') {
+      appendImportLog(`Saved locally in browser storage (${finalDataset.matches.length} match(es)).`);
+    } else if (state.localSaveState === 'error') {
+      appendImportLog(`Warning: browser IndexedDB failed (${state.localSaveError}). Use Cloud & Rank -> Export Backup (.json).`);
+    }
+
+    if (canAutoWriteCloud() && incoming.matches.length > 0) {
+      updateProgressUI(true, 1, 1, `Syncing ${incoming.matches.length} match(es) to website cloud…`);
+      try {
+        await pushMatchesSequential(incoming.matches, { logFn: appendImportLog });
+      } catch (err) {
+        appendImportLog(`Website cloud save skipped: ${err.message || err}`);
+      }
+    }
+
+    updateProgressUI(true, 1, 1, `Imported ${finalDataset.matches.length} match(es) · ${finalDataset.rounds.length} round(s)`);
     setTimeout(() => {
       updateProgressUI(false);
       closeModal();
-    }, 700);
+    }, 750);
   } catch (err) {
     updateProgressUI(false);
     appendImportLog(`Error: ${err.message || err}`);
@@ -573,6 +851,31 @@ function openModal() {
 
 function closeModal() {
   document.getElementById('import-modal')?.classList.remove('open');
+}
+
+function openCloudModal() {
+  const urlInp = document.getElementById('input-cloud-url');
+  const secInp = document.getElementById('input-cloud-secret');
+  const autoChk = document.getElementById('chk-cloud-autosync');
+  if (urlInp) urlInp.value = state.cloudConfig.apiUrl || state.siteConfigApiUrl || '';
+  if (secInp) secInp.value = state.cloudConfig.syncSecret || '';
+  if (autoChk) autoChk.checked = state.cloudConfig.autoSync !== false;
+  updateCloudUI();
+  document.getElementById('cloud-modal')?.classList.add('open');
+}
+
+function closeCloudModal() {
+  document.getElementById('cloud-modal')?.classList.remove('open');
+}
+
+function readCloudFormIntoConfig() {
+  const apiUrl = normalizeApiUrl(document.getElementById('input-cloud-url')?.value || '');
+  const syncSecret = document.getElementById('input-cloud-secret')?.value || '';
+  const autoSync = Boolean(document.getElementById('chk-cloud-autosync')?.checked);
+  state.cloudConfig = saveCloudConfig({ apiUrl, syncSecret, autoSync });
+  getEffectiveApiUrl();
+  updateCloudUI();
+  return state.cloudConfig;
 }
 
 async function initUI() {
@@ -641,6 +944,113 @@ async function initUI() {
     closeModal();
   });
 
+  // Cloud & Live Rank modal events
+  document.getElementById('btn-cloud')?.addEventListener('click', openCloudModal);
+  document.getElementById('btn-close-cloud')?.addEventListener('click', closeCloudModal);
+  document.getElementById('cloud-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'cloud-modal') closeCloudModal();
+  });
+
+  document.getElementById('btn-export-backup')?.addEventListener('click', () => {
+    downloadBackupJSON({
+      rounds: state.dataset.rounds,
+      trackedProfiles: state.trackedProfiles,
+      rpStore: state.rpStore,
+      liveRanks: state.liveRanks,
+    });
+    appendCloudLog(`Downloaded JSON backup (${state.dataset.matches.length} match(es), ${state.dataset.rounds.length} round(s)).`);
+  });
+
+  const inputBackup = document.getElementById('input-backup-file');
+  document.getElementById('btn-import-backup')?.addEventListener('click', () => inputBackup?.click());
+  inputBackup?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const restored = parseBackupJSON(text);
+      if (restored.trackedProfiles) {
+        state.trackedProfiles = saveTrackedProfiles(mergeTrackedProfiles(state.trackedProfiles, restored.trackedProfiles));
+      }
+      if (restored.rpStore) {
+        state.rpStore = saveRpStore(mergeRpStores(state.rpStore, restored.rpStore));
+      }
+      if (restored.liveRanks) {
+        state.liveRanks = saveLiveRanks({ ...state.liveRanks, ...restored.liveRanks });
+      }
+      const incomingDs = organizeDataset(restored.rounds);
+      const baseDs = state.isDemo ? emptyDataset() : state.dataset;
+      const merged = mergeDatasets(baseDs, incomingDs);
+      await setDataset(merged.dataset, false, true);
+      appendCloudLog(`Restored backup: ${incomingDs.matches.length} match(es) (${merged.addedRounds} new round(s) added).`);
+    } catch (err) {
+      appendCloudLog(`Backup restore failed: ${err.message || err}`);
+    }
+  });
+
+  document.getElementById('btn-cloud-save')?.addEventListener('click', async () => {
+    const cfg = readCloudFormIntoConfig();
+    if (!cfg.apiUrl) {
+      appendCloudLog('Please paste your Cloudflare Worker API URL first.');
+      return;
+    }
+    appendCloudLog(`Testing connection to ${cfg.apiUrl}…`);
+    const res = await pullWebsiteCloud({ logFn: appendCloudLog, silent: false });
+    if (res.ok) {
+      renderActiveView();
+    }
+  });
+
+  document.getElementById('btn-cloud-pull')?.addEventListener('click', async () => {
+    readCloudFormIntoConfig();
+    await pullWebsiteCloud({ logFn: appendCloudLog, silent: false });
+  });
+
+  document.getElementById('btn-cloud-push')?.addEventListener('click', async () => {
+    readCloudFormIntoConfig();
+    if (!getEffectiveApiUrl()) {
+      appendCloudLog('Enter your Worker API URL first.');
+      return;
+    }
+    if (state.isDemo || state.dataset.matches.length === 0) {
+      try {
+        await pushMetaToCloud(getEffectiveApiUrl(), state.cloudConfig.syncSecret, {
+          trackedProfiles: state.trackedProfiles,
+          rpStore: state.rpStore,
+        });
+        appendCloudLog('Synced tracked profiles & RP log (no real local matches to upload).');
+      } catch (err) {
+        appendCloudLog(`Push failed: ${err.message || err}`);
+      }
+      return;
+    }
+    try {
+      await pushMatchesSequential(state.dataset.matches, { logFn: appendCloudLog });
+    } catch (err) {
+      appendCloudLog(`Push failed: ${err.message || err}`);
+    }
+  });
+
+  document.getElementById('btn-cloud-ranks')?.addEventListener('click', async () => {
+    readCloudFormIntoConfig();
+    await handleSyncLiveRanks(null, { logFn: appendCloudLog });
+  });
+
+  document.getElementById('btn-cloud-disconnect')?.addEventListener('click', () => {
+    state.cloudConfig = saveCloudConfig({ apiUrl: '', syncSecret: '', autoSync: true });
+    state.cloudConnected = false;
+    state.cloudHasUbisoft = false;
+    getEffectiveApiUrl();
+    const urlInp = document.getElementById('input-cloud-url');
+    const secInp = document.getElementById('input-cloud-secret');
+    if (urlInp) urlInp.value = state.siteConfigApiUrl || '';
+    if (secInp) secInp.value = '';
+    appendCloudLog('Disconnected custom cloud URL (local matches remain saved in browser).');
+    syncSelectors();
+    renderActiveView();
+  });
+
   const inputRec = document.getElementById('input-rec-files');
   const inputFolder = document.getElementById('input-export-folder');
   const inputLoose = document.getElementById('input-loose-files');
@@ -688,12 +1098,14 @@ async function initUI() {
   }
 
   const hasFilesDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
-  const isModalOpen = () => document.getElementById('import-modal')?.classList.contains('open');
+  const isImportModalOpen = () => document.getElementById('import-modal')?.classList.contains('open');
+  const isCloudModalOpen = () => document.getElementById('cloud-modal')?.classList.contains('open');
+  const isAnyModalOpen = () => isImportModalOpen() || isCloudModalOpen();
 
   window.addEventListener('dragenter', (e) => {
     if (hasFilesDrag(e)) {
       dragDepth++;
-      if (!isModalOpen()) overlay?.classList.add('active');
+      if (!isAnyModalOpen()) overlay?.classList.add('active');
     }
   });
   window.addEventListener('dragover', (e) => {
@@ -714,9 +1126,9 @@ async function initUI() {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isModalOpen()) {
-      closeModal();
-      return;
+    if (e.key === 'Escape') {
+      if (isCloudModalOpen()) { closeCloudModal(); return; }
+      if (isImportModalOpen()) { closeModal(); return; }
     }
     if (state.activeTab === 'replay' && e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       e.preventDefault();
@@ -724,14 +1136,25 @@ async function initUI() {
     }
   });
 
-  // Restore saved matches from IndexedDB (starts empty if none exist)
+  // 1. Restore locally saved matches from IndexedDB immediately
   const savedRounds = await loadRoundsFromDB();
   if (savedRounds.length > 0) {
+    state.localSaveState = 'saved';
     await setDataset(organizeDataset(savedRounds), false, false);
   } else {
     await setDataset(emptyDataset(), false, false);
   }
 
+  // 2. Load optional site-wide config.json and auto-pull Website Cloud matches if configured
+  const siteCfg = await loadSiteConfig();
+  state.siteConfigApiUrl = siteCfg.apiUrl || '';
+  if (getEffectiveApiUrl()) {
+    pullWebsiteCloud({ silent: true });
+  } else {
+    updateCloudUI();
+  }
+
+  // 3. Initialize Go WASM .rec decoder in background
   const badge = document.getElementById('wasm-badge');
   wasmBridge.init().then((ok) => {
     if (!badge) return;

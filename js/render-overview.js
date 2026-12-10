@@ -1,0 +1,256 @@
+// render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Operator Bans & Picks, Telemetry Confidence
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+export function renderOverview(container, { analytics, rounds, state, getDisplayName, isRecordedBy, onOpenReplay }) {
+  const { kpis, scoreboard, roundSummaries, operators, bans } = analytics;
+  const sortKey = state.scoreboardSort?.key || 'kostPct';
+  const sortDir = state.scoreboardSort?.dir || 'desc';
+
+  const sortedBoard = [...scoreboard].sort((a, b) => {
+    const av = a[sortKey] ?? 0;
+    const bv = b[sortKey] ?? 0;
+    if (typeof av === 'string') return sortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+    return sortDir === 'asc' ? av - bv : bv - av;
+  });
+
+  const fmtSec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}s`);
+  const fmtPct = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}%`);
+
+  // Aggregate warnings & confidence from loaded rounds
+  const allWarnings = [];
+  const confMap = new Map();
+  const seasons = new Set();
+  for (const r of rounds) {
+    if (r.info.season) seasons.add(r.info.season);
+    for (const [k, v] of Object.entries(r.info.confidence || {})) confMap.set(k, v);
+    for (const w of r.info.warnings || []) {
+      if (!allWarnings.includes(w)) allWarnings.push(w);
+    }
+  }
+
+  const arrow = (key) => (sortKey === key ? (sortDir === 'desc' ? ' ↓' : ' ↑') : '');
+
+  container.innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Rounds Analyzed</div>
+        <div class="kpi-value">${kpis.roundsCount}</div>
+        <div class="kpi-sub"><span style="color:var(--atk)">${kpis.atkWins} ATK</span> · <span style="color:var(--def)">${kpis.defWins} DEF</span> (${fmtPct(kpis.atkWinPct)} ATK)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Headshot Rate</div>
+        <div class="kpi-value">${fmtPct(kpis.hsPct)}</div>
+        <div class="kpi-sub">${kpis.totalKills} total kills tracked</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg Time to Plant</div>
+        <div class="kpi-value">${fmtSec(kpis.avgPlantSec)}</div>
+        <div class="kpi-sub">${kpis.plantCompleted} plants · Median ${fmtSec(kpis.medianPlantSec)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Post-Plant Win %</div>
+        <div class="kpi-value">${fmtPct(kpis.postPlantWinPct)}</div>
+        <div class="kpi-sub">${kpis.plantCompleted}/${Math.max(kpis.plantAttempts, kpis.plantCompleted)} attempts completed</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Opening Kill Conv.</div>
+        <div class="kpi-value">${fmtPct(kpis.openingConvPct)}</div>
+        <div class="kpi-sub">Round wins after First Blood</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Trade Rate (&le;5s)</div>
+        <div class="kpi-value">${fmtPct(kpis.tradeRatePct)}</div>
+        <div class="kpi-sub">Deaths avenged within 5s</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Round-by-Round Progression</h2>
+          <div class="panel-sub">Click any round to open it directly in the 2D Tactical Replay</div>
+        </div>
+        <div class="mono" style="font-size:12px;color:var(--text-secondary)">
+          ${Array.from(seasons).join(', ') || 'Unknown Season'}
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="round-strip">
+          ${roundSummaries.map((rs) => `
+            <button class="round-chip" data-open-round="${esc(rs.id)}" title="Open Round ${rs.roundNum} in 2D Replay">
+              <div class="round-chip-top">
+                <span>${esc(rs.map.replace(/Y\d+$/, ''))} R${rs.roundNum}</span>
+                <span class="tag ${rs.winnerSide === 'attack' ? 'tag-atk' : rs.winnerSide === 'defense' ? 'tag-def' : 'tag-neutral'}">
+                  ${rs.winnerSide === 'attack' ? 'ATK' : rs.winnerSide === 'defense' ? 'DEF' : '—'}
+                </span>
+              </div>
+              <div class="round-chip-score">${rs.scoreAfter ? `${rs.scoreAfter.team0} – ${rs.scoreAfter.team1}` : `R${rs.roundNum}`}</div>
+              <div class="round-chip-meta">${esc(rs.winCondition)}</div>
+              <div class="round-chip-meta mono">${rs.killsCount}K${rs.plantedSec !== null ? ` · Plant ${rs.plantedSec.toFixed(0)}s` : ''}</div>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Player Telemetry Scoreboard</h2>
+          <div class="panel-sub">KOST = Kill, Objective (plant/disable), Survived, or Traded (&le;5s) · Click column headers to sort</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="sortable" data-sort="player">Player${arrow('player')}</th>
+              <th>Top Operators</th>
+              <th class="num sortable" data-sort="rounds">Rnd${arrow('rounds')}</th>
+              <th class="num sortable" data-sort="kills">K${arrow('kills')}</th>
+              <th class="num sortable" data-sort="deaths">D${arrow('deaths')}</th>
+              <th class="num sortable" data-sort="kd">K/D${arrow('kd')}</th>
+              <th class="num sortable" data-sort="hsPct">HS%${arrow('hsPct')}</th>
+              <th class="num sortable" data-sort="kostPct">KOST${arrow('kostPct')}</th>
+              <th class="num sortable" data-sort="entryDiff">Entry${arrow('entryDiff')}</th>
+              <th class="num sortable" data-sort="trades">Trades${arrow('trades')}</th>
+              <th class="num sortable" data-sort="clutchesWon">1vX${arrow('clutchesWon')}</th>
+              <th class="num sortable" data-sort="plants">Obj${arrow('plants')}</th>
+              <th class="num sortable" data-sort="adsPct">ADS K%${arrow('adsPct')}</th>
+              <th class="num sortable" data-sort="reloadsPerRound">Rel/R${arrow('reloadsPerRound')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sortedBoard.map((p) => {
+              const isFocus = state.playerFilter === p.player || isRecordedBy(p.player);
+              return `
+                <tr class="${isFocus ? 'highlight-row' : ''}" data-focus-player="${esc(p.player)}" style="cursor:pointer">
+                  <td>
+                    <div class="player-cell">
+                      <span class="team-dot t${p.team}"></span>
+                      <strong>${esc(getDisplayName(p.player))}</strong>
+                      ${isRecordedBy(p.player) ? '<span class="you-pill">YOU</span>' : ''}
+                    </div>
+                  </td>
+                  <td style="color:var(--text-secondary)">${esc(p.topOps.join(', ') || '—')}</td>
+                  <td class="num">${p.rounds}</td>
+                  <td class="num"><strong>${p.kills}</strong></td>
+                  <td class="num">${p.deaths}</td>
+                  <td class="num" style="color:${p.kd >= 1.15 ? 'var(--good)' : p.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${p.kd.toFixed(2)}</td>
+                  <td class="num">${p.hsPct.toFixed(0)}%</td>
+                  <td class="num" style="color:${p.kostPct >= 70 ? 'var(--good)' : p.kostPct < 50 ? 'var(--warn)' : 'var(--text-primary)'}">${p.kostPct.toFixed(0)}%</td>
+                  <td class="num" style="color:${p.entryDiff > 0 ? 'var(--good)' : p.entryDiff < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${p.openingKills}/${p.openingDeaths}</td>
+                  <td class="num">${p.trades}</td>
+                  <td class="num">${p.clutchesWon > 0 ? `<span class="tag tag-good">${p.clutchesWon}W</span>` : p.clutchesAttempted > 0 ? `0/${p.clutchesAttempted}` : '—'}</td>
+                  <td class="num">${p.plants + p.disables > 0 ? `${p.plants}P/${p.disables}D` : '—'}</td>
+                  <td class="num">${p.adsPct.toFixed(0)}%</td>
+                  <td class="num">${p.reloadsPerRound.toFixed(1)}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Operator Pick &amp; Win Rates</h2>
+            <div class="panel-sub">From players.csv across filtered rounds</div>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:340px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Operator</th>
+                <th>Side</th>
+                <th class="num">Picks</th>
+                <th class="num">Win %</th>
+                <th class="num">K/D</th>
+                <th class="num">HS %</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${operators.slice(0, 16).map((op) => `
+                <tr>
+                  <td><strong>${esc(op.operator)}</strong></td>
+                  <td><span class="tag ${op.side === 'attack' ? 'tag-atk' : 'tag-def'}">${esc(op.side || '?')}</span></td>
+                  <td class="num">${op.picks}</td>
+                  <td class="num" style="color:${op.winRate >= 55 ? 'var(--good)' : op.winRate <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${op.winRate.toFixed(0)}%</td>
+                  <td class="num">${op.kd.toFixed(2)}</td>
+                  <td class="num">${op.hsPct.toFixed(0)}%</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Operator Bans &amp; Telemetry Provenance</h2>
+            <div class="panel-sub">round.json bans, confidence flags, and parser warnings</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div style="margin-bottom:16px">
+            <div class="kpi-label" style="margin-bottom:8px">Match Bans</div>
+            ${bans.length ? `
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                ${bans.map((b) => `
+                  <span class="tag ${b.side === 'attack' ? 'tag-atk' : b.side === 'defense' ? 'tag-def' : 'tag-neutral'}" style="padding:5px 10px;font-size:12px">
+                    ${esc(b.operator)} ${b.count > 1 ? `×${b.count}` : ''}
+                  </span>
+                `).join('')}
+              </div>
+            ` : '<div style="color:var(--text-muted);font-size:13px">No operator bans recorded in round.json.</div>'}
+          </div>
+
+          <div style="margin-bottom:16px">
+            <div class="kpi-label" style="margin-bottom:8px">recexport Field Confidence</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              ${Array.from(confMap.entries()).slice(0, 12).map(([k, v]) => `
+                <span class="tag ${v === 'confirmed' ? 'tag-good' : v === 'deduced' ? 'tag-warn' : 'tag-neutral'}">
+                  ${esc(k)}: ${esc(v)}
+                </span>
+              `).join('') || '<span style="color:var(--text-muted);font-size:12px">No confidence tags present</span>'}
+            </div>
+          </div>
+
+          ${allWarnings.length ? `
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;color:var(--warn)">Parser Warnings (${allWarnings.length})</div>
+              <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary)">
+                ${allWarnings.slice(0, 5).map((w) => `<li>${esc(w)}</li>`).join('')}
+              </ul>
+            </div>
+          ` : '<div style="font-size:12px;color:var(--good)">No parser warnings in active rounds.</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Wire sorting & round-click events
+  container.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (state.scoreboardSort?.key === key) {
+        state.scoreboardSort.dir = state.scoreboardSort.dir === 'desc' ? 'asc' : 'desc';
+      } else {
+        state.scoreboardSort = { key, dir: 'desc' };
+      }
+      renderOverview(container, { analytics, rounds, state, getDisplayName, isRecordedBy, onOpenReplay });
+    });
+  });
+
+  container.querySelectorAll('[data-open-round]').forEach((btn) => {
+    btn.addEventListener('click', () => onOpenReplay(btn.dataset.openRound));
+  });
+}

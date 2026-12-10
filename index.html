@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Siege Rec Lab — Rainbow Six Siege Replay Stats &amp; Heatmaps</title>
+  <meta name="description" content="100% local Rainbow Six Siege .rec replay and recexport CSV/JSON/XLSX analytics web app: death heatmaps, weapon headshot rates, 2D tactical replay, plant timing, and camera intel." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z' stroke='%23ec9a29' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%232fa0ea'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./wasm/wasm_exec.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#ec9a29" stroke-width="1.8" />
+            <circle cx="12" cy="12" r="3" fill="#2fa0ea" />
+            <path d="M12 6V9M12 15V18M6 12H9M15 12H18" stroke="#eef2f7" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">SIEGE REC LAB</h1>
+          <div class="brand-sub">
+            <span>Local R6 Replay Telemetry</span>
+            <span class="wasm-badge" id="wasm-badge">LOADING WASM…</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <select id="filter-match" aria-label="Filter by match"></select>
+        <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
+          <button data-side="all" class="active">All</button>
+          <button data-side="attack">ATK</button>
+          <button data-side="defense">DEF</button>
+        </div>
+        <select id="filter-player" aria-label="Focus player"></select>
+        <button class="btn btn-sm" id="btn-privacy" title="Toggle between P1-P10 anonymous labels and identity.json names">Privacy: P1–P10</button>
+        <button class="btn btn-sm btn-ghost" id="btn-export-csv" title="Export filtered scoreboard as CSV">Export CSV</button>
+        <button class="btn btn-primary btn-sm" id="btn-open-import">Import Replays</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="nav-bar" aria-label="Analytics sections">
+    <div class="nav-inner">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="overview">Overview &amp; Scoreboard</button>
+        <button class="tab-btn" data-tab="heatmap">Spatial Heatmaps</button>
+        <button class="tab-btn" data-tab="replay">2D Tactical Replay</button>
+        <button class="tab-btn" data-tab="weapons">Weapons &amp; Combat</button>
+        <button class="tab-btn" data-tab="pacing">Plant &amp; Round Pacing</button>
+        <button class="tab-btn" data-tab="intel">Cameras &amp; Utility Intel</button>
+      </div>
+      <div class="dataset-pill" id="dataset-pill"></div>
+    </div>
+  </nav>
+
+  <main class="main">
+    <section class="status-banner" id="status-banner">
+      <div class="status-banner-left">
+        <span class="tag tag-warn">DEMO DATASET</span>
+        <span>
+          Exploring sample <strong>ClubHouseY10 (8R, Y11S1)</strong> &amp; <strong>Oregon (4R, Y11S3)</strong> telemetry.
+          Drag your <code>MatchReplay</code> <code>.rec</code> files or <code>recexport</code> folder anywhere on this window — <strong>nothing is ever uploaded</strong>.
+        </span>
+      </div>
+      <button class="btn btn-sm" id="btn-banner-import">Import Your Replays</button>
+    </section>
+
+    <section class="view-section active" id="view-overview"></section>
+    <section class="view-section" id="view-heatmap"></section>
+    <section class="view-section" id="view-replay"></section>
+    <section class="view-section" id="view-weapons"></section>
+    <section class="view-section" id="view-pacing"></section>
+    <section class="view-section" id="view-intel"></section>
+  </main>
+
+  <footer class="footer">
+    <div>
+      <strong>100% Local Processing</strong> — Zero servers, zero uploads. Built for
+      <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">SorrowXXX/r6-rec-reverse (recexport v0.1.2)</a>
+      with in-browser Go WebAssembly <code>.rec</code> decoding.
+    </div>
+    <div>Independent fan project, not affiliated with Ubisoft. Rainbow Six Siege is a trademark of Ubisoft.</div>
+  </footer>
+
+  <!-- Import Replays Modal -->
+  <div class="modal-backdrop" id="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="modal">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title" id="import-modal-title">Import Rainbow Six Siege Replays</h2>
+          <div class="panel-sub">All parsing happens strictly inside your browser — nothing leaves your PC</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-modal">Close</button>
+      </div>
+      <div class="panel-body">
+        <div class="dropzone" id="modal-dropzone">
+          <h3>Drop .rec files or recexport folder here</h3>
+          <p>
+            Supports raw <code>Match-…-R01.rec</code> files (decoded locally via Go WASM),
+            <code>MatchReplay-export/</code> folders, <code>round-01/</code> CSV + <code>round.json</code>, optional <code>identity.json</code>, and <code>round.xlsx</code>.
+          </p>
+          <div class="dropzone-actions">
+            <button class="btn btn-primary btn-sm" id="pick-rec-btn">Select .rec Replay Files</button>
+            <button class="btn btn-sm" id="pick-folder-btn">Select recexport Folder</button>
+            <button class="btn btn-sm btn-ghost" id="pick-loose-btn">Select CSV / JSON / XLSX</button>
+          </div>
+          <input id="input-rec-files" type="file" accept=".rec" multiple style="display:none" />
+          <input id="input-export-folder" type="file" webkitdirectory directory multiple style="display:none" />
+          <input id="input-loose-files" type="file" accept=".csv,.json,.xlsx,.rec" multiple style="display:none" />
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px">
+          <label class="checkbox-row" style="font-size:12px">
+            <input type="checkbox" id="chk-rec-names" checked />
+            Read player names from local <code>.rec</code> headers (can be masked to P1–P10 anytime)
+          </label>
+          <button class="btn btn-sm btn-ghost" id="btn-load-demo">Reset to Demo Matches</button>
+        </div>
+
+        <div class="import-log" id="import-log"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-window drag overlay -->
+  <div class="global-drag-overlay" id="global-drag-overlay">
+    <div>
+      <h2 style="font-family:var(--font-display);font-size:26px;margin:0 0 8px 0">Drop Replays to Analyze Locally</h2>
+      <p style="color:var(--text-secondary);margin:0">Raw <code>.rec</code> files, <code>recexport</code> folders, or <code>round.xlsx</code> — zero data uploaded</p>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

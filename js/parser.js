@@ -1,0 +1,832 @@
+// parser.js — Parses recexport v0.1.1 / v0.1.2 CSV, round.json, identity.json,
+// pure-JS ZIP/XLSX workbooks, and raw .rec files (via wasm-bridge.js).
+
+export function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (i + 1 < len && text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += c;
+      }
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(field);
+      field = '';
+    } else if (c === '\r' || c === '\n') {
+      if (c === '\r' && i + 1 < len && text[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    } else {
+      field += c;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    if (row.length > 1 || row[0] !== '') rows.push(row);
+  }
+  return rows;
+}
+
+export function rowsToObjects(rows) {
+  if (!rows || rows.length < 2) return [];
+  const header = rows[0].map((h) => String(h || '').trim());
+  const out = new Array(rows.length - 1);
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const obj = {};
+    for (let j = 0; j < header.length; j++) {
+      obj[header[j]] = r[j] !== undefined ? r[j] : '';
+    }
+    out[i - 1] = obj;
+  }
+  return out;
+}
+
+function numOrNull(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function boolVal(v) {
+  if (typeof v === 'boolean') return v;
+  return String(v || '').toLowerCase() === 'true' || v === '1';
+}
+
+// Pure-JS ZIP + XLSX reader using browser DecompressionStream('deflate-raw').
+async function inflateRaw(bytes) {
+  if (typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const out = await new Response(ds.readable).arrayBuffer();
+    return new Uint8Array(out);
+  }
+  throw new Error('Browser does not support DecompressionStream for .xlsx files. Use CSV folder or .rec import.');
+}
+
+async function unzipEntries(arrayBuffer) {
+  const buf = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('Invalid ZIP/XLSX archive');
+  const cdEntries = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  const entries = new Map();
+  const td = new TextDecoder('utf-8');
+
+  for (let i = 0; i < cdEntries; i++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const compSize = view.getUint32(offset + 20, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localHeaderOff = view.getUint32(offset + 42, true);
+    const name = td.decode(buf.subarray(offset + 46, offset + 46 + nameLen));
+    offset += 46 + nameLen + extraLen + commentLen;
+
+    const lNameLen = view.getUint16(localHeaderOff + 26, true);
+    const lExtraLen = view.getUint16(localHeaderOff + 28, true);
+    const dataStart = localHeaderOff + 30 + lNameLen + lExtraLen;
+    const compBytes = buf.subarray(dataStart, dataStart + compSize);
+    entries.set(name, async () => {
+      if (method === 0) return compBytes;
+      if (method === 8) return inflateRaw(compBytes);
+      throw new Error(`Unsupported ZIP compression method ${method}`);
+    });
+  }
+  return entries;
+}
+
+function colRefToIndex(ref) {
+  const letters = ref.replace(/[0-9]/g, '');
+  let idx = 0;
+  for (let i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+export async function parseXLSXToTables(arrayBuffer) {
+  const entries = await unzipEntries(arrayBuffer);
+  const td = new TextDecoder('utf-8');
+  const parser = new DOMParser();
+
+  const readXml = async (path) => {
+    const fn = entries.get(path);
+    if (!fn) return null;
+    const bytes = await fn();
+    return parser.parseFromString(td.decode(bytes), 'application/xml');
+  };
+
+  const sharedStrings = [];
+  const ssDoc = await readXml('xl/sharedStrings.xml');
+  if (ssDoc) {
+    for (const si of ssDoc.getElementsByTagName('si')) {
+      const ts = si.getElementsByTagName('t');
+      let s = '';
+      for (const t of ts) s += t.textContent || '';
+      sharedStrings.push(s);
+    }
+  }
+
+  const wbDoc = await readXml('xl/workbook.xml');
+  const relsDoc = await readXml('xl/_rels/workbook.xml.rels');
+  if (!wbDoc) throw new Error('Missing xl/workbook.xml');
+
+  const relMap = new Map();
+  if (relsDoc) {
+    for (const rel of relsDoc.getElementsByTagName('Relationship')) {
+      relMap.set(rel.getAttribute('Id'), rel.getAttribute('Target'));
+    }
+  }
+
+  const tables = {};
+  const sheets = wbDoc.getElementsByTagName('sheet');
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sh = sheets[sIdx];
+    const name = sh.getAttribute('name') || `sheet${sIdx + 1}`;
+    const rid = sh.getAttribute('r:id') || sh.getAttribute('id');
+    let target = relMap.get(rid) || `worksheets/sheet${sIdx + 1}.xml`;
+    target = target.replace(/^\/+/, '');
+    if (!target.startsWith('xl/')) target = 'xl/' + target;
+    const doc = await readXml(target);
+    if (!doc) continue;
+
+    const rows = [];
+    for (const rowEl of doc.getElementsByTagName('row')) {
+      const cells = [];
+      for (const c of rowEl.getElementsByTagName('c')) {
+        const ref = c.getAttribute('r') || '';
+        const colIdx = ref ? colRefToIndex(ref) : cells.length;
+        const type = c.getAttribute('t') || '';
+        let val = '';
+        if (type === 'inlineStr') {
+          const isEl = c.getElementsByTagName('is')[0];
+          val = isEl ? isEl.textContent || '' : '';
+        } else {
+          const vEl = c.getElementsByTagName('v')[0];
+          const raw = vEl ? vEl.textContent || '' : '';
+          if (type === 's') val = sharedStrings[Number(raw)] ?? '';
+          else if (type === 'b') val = raw === '1' ? 'true' : 'false';
+          else val = raw;
+        }
+        while (cells.length < colIdx) cells.push('');
+        cells[colIdx] = val;
+      }
+      if (cells.length) rows.push(cells);
+    }
+    tables[name.toLowerCase()] = rows;
+  }
+  return tables;
+}
+
+// Normalize raw round data (roundInfo, identity, tables of string[][]) into typed Round object.
+export function normalizeRound({ matchKey, roundKey, roundInfo, identity, tables }) {
+  const info = roundInfo || {};
+  const getObjs = (name) => rowsToObjects(tables[name]);
+
+  const players = getObjs('players').map((p) => ({
+    player: p.player || '',
+    team: p.team !== '' ? Number(p.team) : null,
+    side: (p.side || '').toLowerCase(),
+    operator: p.operator || 'Unknown',
+    portrait_id: p.portrait_id || '',
+    primary_weapon: p.primary_weapon || '',
+    secondary_weapon: p.secondary_weapon || '',
+    primary_gadget: p.primary_gadget || '',
+    secondary_gadget: p.secondary_gadget || '',
+    primary_weapon_id: p.primary_weapon_id || '',
+    secondary_weapon_id: p.secondary_weapon_id || '',
+  }));
+
+  const events = getObjs('events').map((e) => ({
+    t: numOrNull(e.t) ?? 0,
+    type: e.type || '',
+    player: e.player || '',
+    target: e.target || '',
+    weapon: e.weapon || '',
+    weapon_id: e.weapon_id || '',
+    headshot: e.type === 'kill' ? boolVal(e.headshot) : false,
+    confidence: e.confidence || 'probable',
+  })).sort((a, b) => a.t - b.t);
+
+  const positions = getObjs('positions').map((p) => ({
+    t: numOrNull(p.t) ?? 0,
+    player: p.player || '',
+    x: numOrNull(p.x),
+    y: numOrNull(p.y),
+    z: numOrNull(p.z),
+    yaw: numOrNull(p.yaw),
+    pitch: numOrNull(p.pitch),
+  })).filter((p) => p.x !== null && p.y !== null && p.z !== null);
+
+  const health = getObjs('health').map((h) => ({
+    t: numOrNull(h.t) ?? 0,
+    player: h.player || '',
+    health: numOrNull(h.health),
+    max_health: numOrNull(h.max_health) ?? 100,
+    state: h.state || 'alive',
+    cause: h.cause || '',
+    by: h.by || '',
+  }));
+
+  const shots = getObjs('shots').map((s) => ({
+    t: numOrNull(s.t) ?? 0,
+    player: s.player || '',
+    weapon_object: s.weapon_object || '',
+    x: numOrNull(s.x),
+    y: numOrNull(s.y),
+    z: numOrNull(s.z),
+    end_x: numOrNull(s.end_x),
+    end_y: numOrNull(s.end_y),
+    end_z: numOrNull(s.end_z),
+  })).filter((s) => s.x !== null && s.y !== null);
+
+  const hits = getObjs('hits').map((h) => ({
+    hit: h.hit || '',
+    t: numOrNull(h.t) ?? 0,
+    x: numOrNull(h.x),
+    y: numOrNull(h.y),
+    z: numOrNull(h.z),
+    dir_x: numOrNull(h.dir_x),
+    dir_y: numOrNull(h.dir_y),
+    dir_z: numOrNull(h.dir_z),
+    surface: h.surface || '',
+    through: boolVal(h.through),
+    cause: h.cause || '',
+    holes: numOrNull(h.holes) ?? 1,
+    width: numOrNull(h.width) ?? 0,
+    on: h.on || '',
+    object: h.object || '',
+    source: h.source || '',
+  })).filter((h) => h.x !== null && h.y !== null);
+
+  const holes = getObjs('holes').map((h) => ({
+    t: numOrNull(h.t) ?? 0,
+    x: numOrNull(h.x),
+    y: numOrNull(h.y),
+    z: numOrNull(h.z),
+    on: h.on || '',
+    object: h.object || '',
+    panel: h.panel || '',
+    hit: h.hit || '',
+    source: h.source || '',
+  })).filter((h) => h.x !== null && h.y !== null);
+
+  const panels = getObjs('panels').map((p) => ({
+    panel: p.panel || '',
+    x: numOrNull(p.x),
+    y: numOrNull(p.y),
+    z: numOrNull(p.z),
+    normal_x: numOrNull(p.normal_x) ?? 0,
+    normal_y: numOrNull(p.normal_y) ?? 1,
+    normal_z: numOrNull(p.normal_z) ?? 0,
+  })).filter((p) => p.x !== null && p.y !== null);
+
+  const objects = getObjs('objects').map((o) => ({
+    t: numOrNull(o.t) ?? 0,
+    t_end: numOrNull(o.t_end),
+    object: o.object || '',
+    type_id: o.type_id || '',
+    kind: o.kind || '',
+    name: o.name || '',
+    owner: o.owner || '',
+    width: numOrNull(o.width),
+    follows: o.follows || '',
+    dropped_by: o.dropped_by || '',
+    end_cause: o.end_cause || '',
+    ended_by: o.ended_by || '',
+  }));
+
+  const object_states = getObjs('object_states').map((o) => ({
+    t: numOrNull(o.t) ?? 0,
+    object: o.object || '',
+    state: o.state || '',
+    placed: boolVal(o.placed),
+    x: numOrNull(o.x),
+    y: numOrNull(o.y),
+    z: numOrNull(o.z),
+    yaw: numOrNull(o.yaw),
+  }));
+
+  const watching = getObjs('watching').map((w) => ({
+    t: numOrNull(w.t) ?? 0,
+    player: w.player || '',
+    object: w.object || '',
+    x: numOrNull(w.x),
+    y: numOrNull(w.y),
+    z: numOrNull(w.z),
+  })).sort((a, b) => a.t - b.t);
+
+  const effects = getObjs('effects').map((e) => ({
+    t: numOrNull(e.t) ?? 0,
+    t_end: numOrNull(e.t_end),
+    effect: e.effect || '',
+    kind: e.kind || '',
+    x: numOrNull(e.x),
+    y: numOrNull(e.y),
+    z: numOrNull(e.z),
+    object: e.object || '',
+    player: e.player || '',
+  })).filter((e) => e.x !== null && e.y !== null);
+
+  const pings = getObjs('pings').map((p) => ({
+    t: numOrNull(p.t) ?? 0,
+    player: p.player || '',
+    kind: p.kind || 'yellow',
+    x: numOrNull(p.x),
+    y: numOrNull(p.y),
+    z: numOrNull(p.z),
+  })).filter((p) => p.x !== null && p.y !== null);
+
+  const posture = getObjs('posture').map((p) => ({
+    t: numOrNull(p.t) ?? 0,
+    player: p.player || '',
+    stance: p.stance || 'stand',
+    lean: numOrNull(p.lean) ?? 0,
+    ads: boolVal(p.ads),
+    gait: p.gait || '',
+    movement: p.movement || '',
+  }));
+
+  const reloads = getObjs('reloads').map((r) => ({
+    t: numOrNull(r.t) ?? 0,
+    t_end: numOrNull(r.t_end),
+    player: r.player || '',
+    slot: r.slot || '',
+  }));
+
+  const timer = getObjs('timer').map((x) => ({
+    t: numOrNull(x.t) ?? 0,
+    seconds: numOrNull(x.seconds) ?? 0,
+  })).sort((a, b) => a.t - b.t);
+
+  const impacts = getObjs('impacts').map((im) => ({
+    t: numOrNull(im.t) ?? 0,
+    x: numOrNull(im.x),
+    y: numOrNull(im.y),
+    z: numOrNull(im.z),
+    player_hit: im.player_hit || '',
+  })).filter((im) => im.x !== null && im.y !== null);
+
+  const actions = getObjs('actions').map((a) => ({
+    t: numOrNull(a.t) ?? 0,
+    player: a.player || '',
+    action: a.action || '',
+    phase: a.phase || '',
+    item: a.item || '',
+  }));
+
+  // Compute round max duration
+  let maxT = 0;
+  for (const e of events) if (e.t > maxT) maxT = e.t;
+  for (const p of positions) if (p.t > maxT) maxT = p.t;
+  for (const h of health) if (h.t > maxT) maxT = h.t;
+  if (maxT < 5) maxT = 180;
+
+  // Build player lookup and per-player sorted positions index
+  const playerMap = new Map();
+  for (const p of players) playerMap.set(p.player, p);
+
+  const posByPlayer = new Map();
+  for (const p of positions) {
+    let arr = posByPlayer.get(p.player);
+    if (!arr) {
+      arr = [];
+      posByPlayer.set(p.player, arr);
+    }
+    arr.push(p);
+  }
+  for (const arr of posByPlayer.values()) arr.sort((a, b) => a.t - b.t);
+
+  // Extract round number
+  let roundNum = Number(info.round) || 0;
+  if (!roundNum && roundKey) {
+    const m = roundKey.match(/(\d+)/);
+    if (m) roundNum = Number(m[1]);
+  }
+
+  return {
+    id: `${matchKey || 'match-01'}::${roundKey || `round-${String(roundNum || 1).padStart(2, '0')}`}`,
+    matchKey: matchKey || 'match-01',
+    roundKey: roundKey || `round-${String(roundNum || 1).padStart(2, '0')}`,
+    roundNum: roundNum || 1,
+    info: {
+      season: info.season || '',
+      game_version: info.game_version || '',
+      map: info.map || 'UnknownMap',
+      mode: info.mode || 'Bomb',
+      match_type: info.match_type || 'Ranked',
+      round: roundNum || 1,
+      score_before: info.score_before || null,
+      score_after: info.score_after || null,
+      winner_team: info.winner_team !== undefined ? info.winner_team : null,
+      phases: Array.isArray(info.phases) ? info.phases : [],
+      bans: Array.isArray(info.bans) ? info.bans : [],
+      confidence: info.confidence || {},
+      warnings: Array.isArray(info.warnings) ? info.warnings : [],
+    },
+    identity: identity || null,
+    duration: maxT,
+    players,
+    playerMap,
+    events,
+    positions,
+    posByPlayer,
+    health,
+    shots,
+    hits,
+    holes,
+    panels,
+    objects,
+    object_states,
+    watching,
+    effects,
+    pings,
+    posture,
+    reloads,
+    timer,
+    impacts,
+    actions,
+  };
+}
+
+// Collect files recursively from DataTransferItems (folder drag-and-drop)
+export async function collectDroppedFiles(dataTransfer) {
+  const files = [];
+  const items = Array.from(dataTransfer.items || []);
+
+  const walkEntry = async (entry, pathPrefix) => {
+    if (!entry) return;
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      Object.defineProperty(file, '_relPath', { value: pathPrefix + file.name, configurable: true });
+      files.push(file);
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const readAll = async () => {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) return;
+        for (const child of batch) {
+          await walkEntry(child, pathPrefix + entry.name + '/');
+        }
+        await readAll();
+      };
+      await readAll();
+    }
+  };
+
+  let usedEntries = false;
+  for (const item of items) {
+    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+    if (entry) {
+      usedEntries = true;
+      await walkEntry(entry, '');
+    }
+  }
+  if (!usedEntries) {
+    for (const f of Array.from(dataTransfer.files || [])) {
+      Object.defineProperty(f, '_relPath', { value: f.webkitRelativePath || f.name, configurable: true });
+      files.push(f);
+    }
+  }
+  return files;
+}
+
+const KNOWN_TABLES = new Set([
+  'events', 'players', 'positions', 'health', 'timer', 'spectating', 'objects',
+  'sounds', 'object_states', 'shots', 'holes', 'hits', 'owners', 'panels',
+  'map_states', 'posture', 'actions', 'watching', 'effects', 'effect_points',
+  'pings', 'impacts', 'inventory', 'reloads', 'equipped',
+]);
+
+// Group uploaded/dropped File objects into matches & rounds (supports CSV/JSON folders, XLSX, and .rec via WASM)
+export async function ingestFiles(fileList, { wasmBridge, includeRecNames = true, onLog = () => {} } = {}) {
+  const files = Array.from(fileList || []);
+  const recFiles = [];
+  const folderGroups = new Map(); // folderPath -> { json, identity, tables, xlsx }
+
+  for (const f of files) {
+    const rel = (f._relPath || f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+    const lower = rel.toLowerCase();
+    const base = rel.split('/').pop().toLowerCase();
+    const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : 'imported-round';
+
+    if (lower.endsWith('.rec')) {
+      recFiles.push({ file: f, rel, dir });
+      continue;
+    }
+
+    if (base === 'round.json' || base === 'identity.json' || base.endsWith('.csv') || base.endsWith('.xlsx')) {
+      if (!folderGroups.has(dir)) {
+        folderGroups.set(dir, { dir, roundJson: null, identity: null, tables: {}, xlsx: null });
+      }
+      const g = folderGroups.get(dir);
+      if (base === 'round.json') {
+        g.roundJson = f;
+      } else if (base === 'identity.json') {
+        g.identity = f;
+      } else if (base.endsWith('.xlsx')) {
+        g.xlsx = f;
+      } else if (base.endsWith('.csv')) {
+        const key = base.slice(0, -4);
+        if (KNOWN_TABLES.has(key)) g.tables[key] = f;
+      }
+    }
+  }
+
+  const rounds = [];
+
+  // 1. Parse recexport CSV/JSON/XLSX folders
+  for (const [dir, g] of folderGroups.entries()) {
+    const parts = dir.split('/').filter(Boolean);
+    let roundKey = parts[parts.length - 1] || 'round-01';
+    let matchKey = parts.length >= 2 ? parts[parts.length - 2] : 'match-01';
+
+    let roundInfo = null;
+    if (g.roundJson) {
+      try {
+        roundInfo = JSON.parse(await g.roundJson.text());
+      } catch (err) {
+        onLog(`Warning: could not parse ${dir}/round.json (${err.message})`);
+      }
+    }
+
+    let identity = null;
+    if (g.identity) {
+      try {
+        identity = JSON.parse(await g.identity.text());
+      } catch (err) {
+        onLog(`Warning: could not parse ${dir}/identity.json (${err.message})`);
+      }
+    }
+
+    const tables = {};
+    const csvKeys = Object.keys(g.tables);
+    if (csvKeys.length > 0) {
+      for (const k of csvKeys) {
+        const text = await g.tables[k].text();
+        tables[k] = parseCSV(text);
+      }
+    } else if (g.xlsx) {
+      try {
+        onLog(`Reading Excel workbook ${dir}/${g.xlsx.name}...`);
+        const xlsxTables = await parseXLSXToTables(await g.xlsx.arrayBuffer());
+        Object.assign(tables, xlsxTables);
+      } catch (err) {
+        onLog(`Error reading ${g.xlsx.name}: ${err.message}`);
+      }
+    }
+
+    if (Object.keys(tables).length > 0 || roundInfo) {
+      const rnd = normalizeRound({ matchKey, roundKey, roundInfo, identity, tables });
+      rounds.push(rnd);
+      onLog(`Loaded ${rnd.matchKey}/${rnd.roundKey} — ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events, ${rnd.positions.length} pos)`);
+    }
+  }
+
+  // 2. Parse raw .rec files directly via Go WASM engine
+  if (recFiles.length > 0) {
+    if (!wasmBridge || !wasmBridge.isReady()) {
+      onLog(`Found ${recFiles.length} .rec file(s). Loading in-browser Go WASM recexport decoder...`);
+      if (wasmBridge) await wasmBridge.init();
+    }
+    if (!wasmBridge || !wasmBridge.isReady()) {
+      onLog(`Error: WASM .rec decoder unavailable. Run recexport first and drop the exported CSV/JSON folder.`);
+    } else {
+      // Group .rec files by match name / match ID, sorted by round
+      const recRoundRe = /^(Match-.+)-R(\d{1,3})\.rec$/i;
+      const uuidRoundRe = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-(\d{1,3})\.rec$/i;
+
+      const prepared = [];
+      for (const item of recFiles) {
+        const buf = new Uint8Array(await item.file.arrayBuffer());
+        const base = item.file.name;
+        let matchGroup = item.dir || 'rec-match';
+        let roundOrder = 1;
+        const m1 = base.match(recRoundRe);
+        const m2 = base.match(uuidRoundRe);
+        if (m1) {
+          matchGroup = `${item.dir}/${m1[1].toLowerCase()}`;
+          roundOrder = Number(m1[2]);
+        } else if (m2) {
+          matchGroup = `${item.dir}/${m2[1].toLowerCase()}`;
+          roundOrder = Number(m2[2]) + 1;
+        } else {
+          const peek = wasmBridge.peek(buf);
+          if (peek.ok && peek.matchId) {
+            matchGroup = `id-${peek.matchId}`;
+            roundOrder = peek.round || 1;
+          }
+        }
+        prepared.push({ ...item, buf, matchGroup, roundOrder });
+      }
+
+      prepared.sort((a, b) => a.matchGroup.localeCompare(b.matchGroup) || a.roundOrder - b.roundOrder);
+      wasmBridge.resetMatch('*');
+
+      const matchAliases = new Map();
+      let matchCounter = 1;
+      for (const item of prepared) {
+        if (!matchAliases.has(item.matchGroup)) {
+          matchAliases.set(item.matchGroup, `match-${String(matchCounter++).padStart(2, '0')}`);
+        }
+        const matchKey = matchAliases.get(item.matchGroup);
+        onLog(`Decoding ${item.file.name} via WASM (100% local)...`);
+        const res = wasmBridge.decode(item.buf, item.matchGroup, 10, includeRecNames);
+        if (!res.ok) {
+          onLog(`SKIPPED ${item.file.name}: ${res.error}`);
+          continue;
+        }
+        const rn = (res.roundInfo && res.roundInfo.round) || item.roundOrder;
+        const rnd = normalizeRound({
+          matchKey,
+          roundKey: `round-${String(rn).padStart(2, '0')}`,
+          roundInfo: res.roundInfo,
+          identity: res.identity || null,
+          tables: res.tables || {},
+        });
+        rounds.push(rnd);
+        onLog(`Decoded ${item.file.name} → ${rnd.info.map} R${rnd.roundNum} (${rnd.events.length} events, ${rnd.positions.length} pos)`);
+      }
+    }
+  }
+
+  return organizeDataset(rounds);
+}
+
+function unifyIdentitiesAcrossMatches(rounds) {
+  const matchKeys = new Set(rounds.map((r) => r.matchKey));
+  if (matchKeys.size < 2) return;
+  if (!rounds.some((r) => r.identity && Array.isArray(r.identity.players) && r.identity.players.length)) return;
+
+  // Assign canonical P1..PN labels per real account/profile/name, putting recorded_by first.
+  const globalIdToLabel = new Map();
+  let nextIdx = 1;
+  const getCanonical = (uid) => {
+    let lb = globalIdToLabel.get(uid);
+    if (!lb) {
+      lb = `P${nextIdx++}`;
+      globalIdToLabel.set(uid, lb);
+    }
+    return lb;
+  };
+
+  // Pass 1: reserve P1 for recorded_by if present
+  for (const r of rounds) {
+    const rec = r.identity?.recorded_by;
+    if (!rec) continue;
+    const recUid = rec.account_id || rec.profile_id || '';
+    if (recUid) getCanonical(`acc:${recUid}`);
+  }
+
+  // Pass 2: build per-match oldLabel -> canonicalLabel map
+  const matchRemap = new Map(); // matchKey -> Map(oldP -> newP)
+  for (const r of rounds) {
+    if (!matchRemap.has(r.matchKey)) matchRemap.set(r.matchKey, new Map());
+    const rm = matchRemap.get(r.matchKey);
+    if (r.identity && Array.isArray(r.identity.players)) {
+      for (const ip of r.identity.players) {
+        if (!ip.player || rm.has(ip.player)) continue;
+        const uid = ip.account_id ? `acc:${ip.account_id}`
+          : ip.profile_id ? `acc:${ip.profile_id}`
+          : ip.name ? `name:${ip.name.toLowerCase()}`
+          : `anon:${r.matchKey}:${ip.player}`;
+        rm.set(ip.player, getCanonical(uid));
+      }
+    }
+    for (const p of r.players) {
+      if (p.player && !rm.has(p.player)) {
+        rm.set(p.player, getCanonical(`anon:${r.matchKey}:${p.player}`));
+      }
+    }
+  }
+
+  // Pass 3: remap all player references in each round
+  for (const r of rounds) {
+    const rm = matchRemap.get(r.matchKey);
+    if (!rm || rm.size === 0) continue;
+    const mapP = (s) => (s && rm.has(s) ? rm.get(s) : s);
+
+    for (const p of r.players) p.player = mapP(p.player);
+    r.playerMap = new Map(r.players.map((p) => [p.player, p]));
+
+    for (const e of r.events) {
+      if (e.player) e.player = mapP(e.player);
+      if (e.type === 'kill' || e.type === 'dbno' || e.type === 'revive') e.target = mapP(e.target);
+    }
+    for (const p of r.positions) p.player = mapP(p.player);
+    const newPosByPlayer = new Map();
+    for (const [k, arr] of r.posByPlayer.entries()) newPosByPlayer.set(mapP(k), arr);
+    r.posByPlayer = newPosByPlayer;
+
+    for (const h of r.health) { h.player = mapP(h.player); if (h.by) h.by = mapP(h.by); }
+    for (const s of r.shots) s.player = mapP(s.player);
+    for (const o of r.objects) {
+      if (o.owner) o.owner = mapP(o.owner);
+      if (o.dropped_by) o.dropped_by = mapP(o.dropped_by);
+      if (o.ended_by) o.ended_by = mapP(o.ended_by);
+    }
+    for (const w of r.watching) w.player = mapP(w.player);
+    for (const ef of r.effects) if (ef.player) ef.player = mapP(ef.player);
+    for (const pg of r.pings) pg.player = mapP(pg.player);
+    for (const pt of r.posture) pt.player = mapP(pt.player);
+    for (const rl of r.reloads) rl.player = mapP(rl.player);
+    for (const im of r.impacts) if (im.player_hit) im.player_hit = mapP(im.player_hit);
+    for (const ac of r.actions) ac.player = mapP(ac.player);
+
+    if (r.identity) {
+      if (r.identity.recorded_by?.player) r.identity.recorded_by.player = mapP(r.identity.recorded_by.player);
+      for (const ip of r.identity.players || []) ip.player = mapP(ip.player);
+    }
+  }
+}
+
+// Organize rounds into structured Matches map + sorted list
+export function organizeDataset(rounds) {
+  unifyIdentitiesAcrossMatches(rounds);
+  const matchMap = new Map();
+  for (const r of rounds) {
+    if (!matchMap.has(r.matchKey)) {
+      matchMap.set(r.matchKey, {
+        key: r.matchKey,
+        map: r.info.map || 'UnknownMap',
+        season: r.info.season || '',
+        mode: r.info.mode || 'Bomb',
+        matchType: r.info.match_type || 'Ranked',
+        rounds: [],
+        identities: new Map(), // P1 -> name
+        recordedBy: '',
+        teamNames: ['', ''],
+        datetime: '',
+        bans: [],
+      });
+    }
+    const m = matchMap.get(r.matchKey);
+    m.rounds.push(r);
+    if (r.info.map && m.map === 'UnknownMap') m.map = r.info.map;
+    if (r.info.season && !m.season) m.season = r.info.season;
+    if (r.info.bans && r.info.bans.length && m.bans.length === 0) m.bans = r.info.bans;
+    if (r.identity) {
+      if (r.identity.recorded_by && r.identity.recorded_by.player && !m.recordedBy) {
+        m.recordedBy = r.identity.recorded_by.player;
+      }
+      if (r.identity.datetime && !m.datetime) m.datetime = r.identity.datetime;
+      if (Array.isArray(r.identity.team_names)) {
+        if (r.identity.team_names[0] && !m.teamNames[0]) m.teamNames[0] = r.identity.team_names[0];
+        if (r.identity.team_names[1] && !m.teamNames[1]) m.teamNames[1] = r.identity.team_names[1];
+      }
+      for (const ip of r.identity.players || []) {
+        if (ip.player && ip.name) m.identities.set(ip.player, ip.name);
+      }
+    }
+  }
+
+  const matches = Array.from(matchMap.values()).map((m) => {
+    m.rounds.sort((a, b) => a.roundNum - b.roundNum || a.roundKey.localeCompare(b.roundKey));
+    const last = m.rounds[m.rounds.length - 1];
+    m.finalScore = (last && last.info.score_after) || computeScoreFromWinners(m.rounds);
+    return m;
+  });
+
+  matches.sort((a, b) => a.key.localeCompare(b.key));
+  return {
+    matches,
+    rounds: matches.flatMap((m) => m.rounds),
+    hasIdentity: matches.some((m) => m.identities.size > 0),
+  };
+}
+
+function computeScoreFromWinners(rounds) {
+  let t0 = 0;
+  let t1 = 0;
+  for (const r of rounds) {
+    if (r.info.winner_team === 0) t0++;
+    else if (r.info.winner_team === 1) t1++;
+  }
+  return { team0: t0, team1: t1 };
+}

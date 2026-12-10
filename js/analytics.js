@@ -1,0 +1,967 @@
+// analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
+// Works on normalized recexport v0.1.1 / v0.1.2 rounds.
+
+export function getPhaseBounds(round) {
+  let prepStart = 0;
+  let actionStart = null;
+  let endStart = null;
+
+  for (const ph of round.info.phases || []) {
+    if (ph.name === 'prep') prepStart = ph.t;
+    if (ph.name === 'action' && actionStart === null) actionStart = ph.t;
+    if (ph.name === 'end' && endStart === null) endStart = ph.t;
+  }
+  for (const ev of round.events || []) {
+    if (ev.type === 'phase') {
+      if (ev.target === 'prep' && prepStart === 0) prepStart = ev.t;
+      if (ev.target === 'action' && actionStart === null) actionStart = ev.t;
+      if (ev.target === 'end' && endStart === null) endStart = ev.t;
+    }
+  }
+  if (actionStart === null) actionStart = Math.min(45, round.duration * 0.25);
+  if (endStart === null) endStart = round.duration;
+  return { prepStart, actionStart, endStart };
+}
+
+export function getPositionAt(round, player, t) {
+  const arr = round.posByPlayer.get(player);
+  if (!arr || !arr.length) return null;
+  // Binary search for largest index with arr[i].t <= t
+  let lo = 0;
+  let hi = arr.length - 1;
+  if (t <= arr[0].t) return arr[0];
+  if (t >= arr[hi].t) return arr[hi];
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].t <= t) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const a = arr[hi];
+  const b = arr[hi + 1];
+  if (!b || b.t === a.t || b.t - a.t > 2.0) return a;
+  const f = (t - a.t) / (b.t - a.t);
+  let yaw = a.yaw;
+  if (a.yaw !== null && b.yaw !== null) {
+    let diff = ((b.yaw - a.yaw + 540) % 360) - 180;
+    yaw = a.yaw + diff * f;
+  }
+  return {
+    t,
+    player,
+    x: a.x + (b.x - a.x) * f,
+    y: a.y + (b.y - a.y) * f,
+    z: a.z + (b.z - a.z) * f,
+    yaw,
+    pitch: a.pitch !== null && b.pitch !== null ? a.pitch + (b.pitch - a.pitch) * f : a.pitch,
+  };
+}
+
+export function getPostureAt(round, player, t) {
+  let latest = { stance: 'stand', lean: 0, ads: false, gait: 'walk' };
+  for (const p of round.posture || []) {
+    if (p.player !== player) continue;
+    if (p.t > t) break;
+    latest = p;
+  }
+  return latest;
+}
+
+export function getHealthAt(round, player, t) {
+  let latest = { health: 100, max_health: 100, state: 'alive', cause: '', by: '' };
+  for (const h of round.health || []) {
+    if (h.player !== player) continue;
+    if (h.t > t) break;
+    latest = h;
+  }
+  return latest;
+}
+
+export function dist3D(a, b) {
+  if (!a || !b) return null;
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = (a.z ?? 0) - (b.z ?? 0);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Automatically cluster Z heights into discrete map floor elevation bands (e.g., B / 1F / 2F).
+export function detectFloorBands(rounds) {
+  const zs = [];
+  for (const r of rounds) {
+    const step = Math.max(1, Math.floor(r.positions.length / 800));
+    for (let i = 0; i < r.positions.length; i += step) {
+      const z = r.positions[i].z;
+      if (Number.isFinite(z) && z > -40 && z < 80) zs.push(z);
+    }
+  }
+  if (!zs.length) return [{ id: 'all', label: 'All Floors', min: -999, max: 999, center: 0 }];
+
+  // Histogram with 0.5m bins, find local density peaks >= 2.2m apart
+  const binSize = 0.5;
+  const hist = new Map();
+  for (const z of zs) {
+    const b = Math.round(z / binSize);
+    hist.set(b, (hist.get(b) || 0) + 1);
+  }
+  const bins = Array.from(hist.entries())
+    .map(([b, count]) => ({ z: b * binSize, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const peaks = [];
+  const minThreshold = zs.length * 0.03;
+  for (const b of bins) {
+    if (b.count < minThreshold && peaks.length >= 1) continue;
+    if (peaks.every((p) => Math.abs(p.z - b.z) >= 2.3)) {
+      peaks.push(b);
+    }
+    if (peaks.length >= 4) break;
+  }
+  peaks.sort((a, b) => a.z - b.z);
+
+  if (peaks.length <= 1) {
+    const c = peaks[0] ? peaks[0].z : 0;
+    return [
+      { id: 'all', label: 'All Floors', min: -999, max: 999, center: c },
+      { id: 'f0', label: `Main (${c.toFixed(1)}m)`, min: c - 2.5, max: c + 2.5, center: c },
+    ];
+  }
+
+  // Name floors smartly: if lowest peak is <= -2m call it Basement, then 1F, 2F, 3F/Roof
+  const hasBasement = peaks[0].z <= -2.0;
+  const floorNames = peaks.map((p, idx) => {
+    if (hasBasement) {
+      if (idx === 0) return 'Basement';
+      return `${idx}F`;
+    }
+    return `${idx + 1}F`;
+  });
+
+  const bands = [{ id: 'all', label: 'All Floors', min: -999, max: 999, center: 0 }];
+  for (let i = 0; i < peaks.length; i++) {
+    const prevMid = i === 0 ? peaks[i].z - 2.4 : (peaks[i - 1].z + peaks[i].z) / 2;
+    const nextMid = i === peaks.length - 1 ? peaks[i].z + 2.8 : (peaks[i].z + peaks[i + 1].z) / 2;
+    bands.push({
+      id: `f${i}`,
+      label: `${floorNames[i]} (${peaks[i].z >= 0 ? '+' : ''}${peaks[i].z.toFixed(1)}m)`,
+      shortLabel: floorNames[i],
+      min: prevMid,
+      max: nextMid,
+      center: peaks[i].z,
+    });
+  }
+  return bands;
+}
+
+export function getFloorLabel(z, bands) {
+  if (z === null || z === undefined) return '?';
+  for (let i = 1; i < bands.length; i++) {
+    if (z >= bands[i].min && z <= bands[i].max) return bands[i].shortLabel || bands[i].label;
+  }
+  return `${z.toFixed(1)}m`;
+}
+
+// Compute full analytical metrics across a filtered set of rounds.
+export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'all' } = {}) {
+  const playerStats = new Map();
+  const weaponStats = new Map();
+  const operatorStats = new Map();
+  const banCounts = new Map();
+  const roundSummaries = [];
+  const killRecords = [];
+  const deathPoints = [];
+  const killPoints = [];
+  const plantTimings = [];
+  const plantCoords = [];
+  const cameraMap = new Map(); // camKey -> stats
+  const droneWatchStats = { totalSec: 0, checks: 0, bySide: { attack: 0, defense: 0 } };
+  const gadgetUsage = new Map();
+  const destructionCauses = new Map();
+  const effectCounts = new Map();
+  const pingCounts = { yellow: 0, red: 0, smart: 0, byPlayer: new Map() };
+  const rangeBrackets = [
+    { label: '0–5m', min: 0, max: 5, kills: 0, headshots: 0 },
+    { label: '5–10m', min: 5, max: 10, kills: 0, headshots: 0 },
+    { label: '10–15m', min: 10, max: 15, kills: 0, headshots: 0 },
+    { label: '15–25m', min: 15, max: 25, kills: 0, headshots: 0 },
+    { label: '25m+', min: 25, max: 9999, kills: 0, headshots: 0 },
+  ];
+  const combatPosture = {
+    adsKills: 0,
+    hipKills: 0,
+    leanLeft: 0,
+    leanCenter: 0,
+    leanRight: 0,
+    stanceStand: 0,
+    stanceCrouch: 0,
+    stanceProne: 0,
+  };
+  let reinforcePlaced = 0;
+  let reinforceStopped = 0;
+  let reinforceTimeSum = 0;
+  let reinforceTimeCount = 0;
+
+  let atkWins = 0;
+  let defWins = 0;
+  let openingKillWins = 0;
+  let openingKillTotal = 0;
+  let totalKillsFiltered = 0;
+  let totalHSFiltered = 0;
+  let totalDeathsFiltered = 0;
+  let tradedDeathsFiltered = 0;
+  let postPlantAtkWins = 0;
+  let postPlantTotal = 0;
+  let plantAttempts = 0;
+  let plantCompleted = 0;
+
+  const ensurePlayer = (label, team) => {
+    if (!playerStats.has(label)) {
+      playerStats.set(label, {
+        player: label,
+        team: team ?? 0,
+        rounds: 0,
+        kills: 0,
+        deaths: 0,
+        headshots: 0,
+        dbnos: 0,
+        revives: 0,
+        openingKills: 0,
+        openingDeaths: 0,
+        trades: 0,
+        tradedDeaths: 0,
+        kostRounds: 0,
+        survivedRounds: 0,
+        clutchesWon: 0,
+        clutchesAttempted: 0,
+        plants: 0,
+        disables: 0,
+        reloads: 0,
+        shots: 0,
+        adsKills: 0,
+        pings: 0,
+        camWatchSec: 0,
+        operators: new Map(),
+        surviveHpSum: 0,
+        surviveHpCount: 0,
+      });
+    }
+    return playerStats.get(label);
+  };
+
+  const floorBands = detectFloorBands(rounds);
+
+  // Track unique matches for bans
+  const seenBanMatches = new Set();
+
+  for (const r of rounds) {
+    const { prepStart, actionStart, endStart } = getPhaseBounds(r);
+
+    // Operator bans (counted once per match)
+    if (!seenBanMatches.has(r.matchKey)) {
+      seenBanMatches.add(r.matchKey);
+      for (const b of r.info.bans || []) {
+        if (!b.operator) continue;
+        const key = `${b.operator}|${b.side || ''}`;
+        const cur = banCounts.get(key) || { operator: b.operator, side: b.side || '', count: 0 };
+        cur.count++;
+        banCounts.set(key, cur);
+      }
+    }
+
+    // Determine attacker/defender teams for this round
+    let atkTeam = null;
+    let defTeam = null;
+    for (const p of r.players) {
+      if (p.side === 'attack') atkTeam = p.team;
+      if (p.side === 'defense') defTeam = p.team;
+    }
+
+    const winnerTeam = r.info.winner_team;
+    const winnerSide = winnerTeam === atkTeam ? 'attack' : winnerTeam === defTeam ? 'defense' : 'unknown';
+    if (winnerSide === 'attack') atkWins++;
+    if (winnerSide === 'defense') defWins++;
+
+    // Players participating (matching sideFilter)
+    const activePlayers = r.players.filter((p) => {
+      if (sideFilter !== 'all' && p.side !== sideFilter) return false;
+      return true;
+    });
+
+    const roundKills = r.events.filter((e) => e.type === 'kill' && e.target);
+    const roundDeaths = r.events.filter((e) => e.type === 'death' && e.player);
+    const roundDefuser = r.events.filter((e) => e.type === 'defuser');
+    const roundDbnos = r.events.filter((e) => e.type === 'dbno');
+    const roundRevives = r.events.filter((e) => e.type === 'revive');
+
+    // Identify deaths set & death timestamps
+    const deathTimeByPlayer = new Map();
+    for (const d of roundDeaths) deathTimeByPlayer.set(d.player, d.t);
+    for (const k of roundKills) {
+      if (!deathTimeByPlayer.has(k.target)) deathTimeByPlayer.set(k.target, k.t);
+    }
+
+    // Identify objective events (plant_started, planted, disable_started, disabled)
+    const plantStartedEv = roundDefuser.find((e) => e.target === 'plant_started');
+    const plantedEv = roundDefuser.find((e) => e.target === 'planted');
+    const disabledEv = roundDefuser.find((e) => e.target === 'disabled');
+    if (plantStartedEv) plantAttempts++;
+    if (plantedEv) {
+      plantCompleted++;
+      postPlantTotal++;
+      if (winnerSide === 'attack') postPlantAtkWins++;
+      const secFromAction = Math.max(0, plantedEv.t - actionStart);
+      const planterPos = plantedEv.player ? getPositionAt(r, plantedEv.player, plantedEv.t) : null;
+      plantTimings.push({
+        roundId: r.id,
+        matchKey: r.matchKey,
+        map: r.info.map,
+        roundNum: r.roundNum,
+        player: plantedEv.player || 'Unknown',
+        t: plantedEv.t,
+        secFromAction,
+        winnerSide,
+        disabled: Boolean(disabledEv),
+      });
+      if (planterPos) {
+        plantCoords.push({
+          ...planterPos,
+          roundNum: r.roundNum,
+          map: r.info.map,
+          winnerSide,
+        });
+      }
+    }
+
+    // Determine win condition
+    let winCondition = 'Elimination';
+    if (disabledEv) winCondition = 'Defuser Disabled';
+    else if (plantedEv && winnerSide === 'attack') winCondition = 'Defuser Detonated';
+    else if (!plantedEv && winnerSide === 'defense') {
+      const atkAliveAtEnd = r.players.some((p) => p.side === 'attack' && !deathTimeByPlayer.has(p.player));
+      if (atkAliveAtEnd) winCondition = 'Time Expired';
+    }
+
+    // Track KOST per player in this round
+    const kostFlags = new Map();
+    for (const p of r.players) kostFlags.set(p.player, { k: false, o: false, s: false, t: false });
+
+    if (plantedEv && plantedEv.player && kostFlags.has(plantedEv.player)) {
+      kostFlags.get(plantedEv.player).o = true;
+    }
+    if (disabledEv && disabledEv.player && kostFlags.has(disabledEv.player)) {
+      kostFlags.get(disabledEv.player).o = true;
+    }
+
+    // Opening kill
+    let firstBlood = null;
+    if (roundKills.length > 0) {
+      firstBlood = roundKills[0];
+      const killerInfo = r.playerMap.get(firstBlood.player);
+      if (killerInfo) {
+        openingKillTotal++;
+        if (killerInfo.team === winnerTeam) openingKillWins++;
+      }
+    }
+
+    // Detect clutch situations (1vX where X >= 1 and teammates all dead)
+    const clutchState = detectClutches(r, roundKills, deathTimeByPlayer, winnerTeam);
+
+    // Process kills & trades (within 5.0 seconds)
+    const tradedVictimSet = new Set();
+    for (let i = 0; i < roundKills.length; i++) {
+      const k = roundKills[i];
+      const killerObj = r.playerMap.get(k.player);
+      const victimObj = r.playerMap.get(k.target);
+      if (k.player && kostFlags.has(k.player)) kostFlags.get(k.player).k = true;
+
+      // Check if this kill traded a teammate killed within 5s by k.target
+      let isTrade = false;
+      for (let j = i - 1; j >= 0; j--) {
+        const prev = roundKills[j];
+        if (k.t - prev.t > 5.0) break;
+        if (prev.player === k.target && prev.target !== k.player) {
+          const prevVictim = r.playerMap.get(prev.target);
+          if (prevVictim && killerObj && prevVictim.team === killerObj.team) {
+            isTrade = true;
+            tradedVictimSet.add(prev.target);
+            if (kostFlags.has(prev.target)) kostFlags.get(prev.target).t = true;
+          }
+        }
+      }
+
+      const killerPos = k.player ? getPositionAt(r, k.player, k.t) : null;
+      const victimPos = k.target ? getPositionAt(r, k.target, k.t) : null;
+      const distance = dist3D(killerPos, victimPos);
+      const kPosture = k.player ? getPostureAt(r, k.player, k.t) : null;
+
+      // Determine whether this kill passes active global side/player filters for combat/weapon metrics
+      const matchesKillerFilter =
+        (sideFilter === 'all' || (killerObj && killerObj.side === sideFilter)) &&
+        (playerFilter === 'all' || k.player === playerFilter);
+      const matchesVictimFilter =
+        (sideFilter === 'all' || (victimObj && victimObj.side === sideFilter)) &&
+        (playerFilter === 'all' || k.target === playerFilter);
+
+      killRecords.push({
+        roundId: r.id,
+        roundNum: r.roundNum,
+        map: r.info.map,
+        t: k.t,
+        secFromAction: k.t - actionStart,
+        killer: k.player,
+        killerSide: killerObj?.side || '',
+        killerOp: killerObj?.operator || '',
+        victim: k.target,
+        victimSide: victimObj?.side || '',
+        victimOp: victimObj?.operator || '',
+        weapon: k.weapon || killerObj?.primary_weapon || 'Unknown',
+        headshot: k.headshot,
+        confidence: k.confidence,
+        distance,
+        killerPos,
+        victimPos,
+        posture: kPosture,
+        isOpening: i === 0,
+        isTrade,
+      });
+
+      if (victimPos) {
+        deathPoints.push({
+          ...victimPos,
+          player: k.target,
+          side: victimObj?.side || '',
+          operator: victimObj?.operator || '',
+          killer: k.player,
+          weapon: k.weapon || 'Unknown',
+          headshot: k.headshot,
+          roundId: r.id,
+          roundNum: r.roundNum,
+          map: r.info.map,
+          killerPos,
+        });
+      }
+      if (killerPos) {
+        killPoints.push({
+          ...killerPos,
+          player: k.player,
+          side: killerObj?.side || '',
+          operator: killerObj?.operator || '',
+          victim: k.target,
+          weapon: k.weapon || 'Unknown',
+          headshot: k.headshot,
+          roundId: r.id,
+          roundNum: r.roundNum,
+          map: r.info.map,
+          victimPos,
+        });
+      }
+
+      if (matchesKillerFilter) {
+        totalKillsFiltered++;
+        if (k.headshot) totalHSFiltered++;
+        const wName = k.weapon || 'Unknown';
+        const ws = weaponStats.get(wName) || {
+          weapon: wName,
+          kills: 0,
+          headshots: 0,
+          distSum: 0,
+          distCount: 0,
+          adsKills: 0,
+          openingKills: 0,
+        };
+        ws.kills++;
+        if (k.headshot) ws.headshots++;
+        if (distance !== null) {
+          ws.distSum += distance;
+          ws.distCount++;
+          for (const br of rangeBrackets) {
+            if (distance >= br.min && distance < br.max) {
+              br.kills++;
+              if (k.headshot) br.headshots++;
+              break;
+            }
+          }
+        }
+        if (kPosture) {
+          if (kPosture.ads) {
+            ws.adsKills++;
+            combatPosture.adsKills++;
+          } else {
+            combatPosture.hipKills++;
+          }
+          if (kPosture.lean < 0) combatPosture.leanLeft++;
+          else if (kPosture.lean > 0) combatPosture.leanRight++;
+          else combatPosture.leanCenter++;
+
+          if (kPosture.stance === 'crouch') combatPosture.stanceCrouch++;
+          else if (kPosture.stance === 'prone') combatPosture.stanceProne++;
+          else combatPosture.stanceStand++;
+        }
+        if (i === 0) ws.openingKills++;
+        weaponStats.set(wName, ws);
+      }
+
+      if (matchesVictimFilter) {
+        totalDeathsFiltered++;
+      }
+
+      // Per-player stats (respecting sideFilter)
+      if (k.player && killerObj && (sideFilter === 'all' || killerObj.side === sideFilter)) {
+        const ps = ensurePlayer(k.player, killerObj.team);
+        ps.kills++;
+        if (k.headshot) ps.headshots++;
+        if (i === 0) ps.openingKills++;
+        if (isTrade) ps.trades++;
+        if (kPosture && kPosture.ads) ps.adsKills++;
+      }
+      if (k.target && victimObj && (sideFilter === 'all' || victimObj.side === sideFilter)) {
+        const ps = ensurePlayer(k.target, victimObj.team);
+        ps.deaths++;
+        if (i === 0) ps.openingDeaths++;
+      }
+    }
+
+    // Apply traded deaths
+    for (const tv of tradedVictimSet) {
+      const pObj = r.playerMap.get(tv);
+      if (pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
+        ensurePlayer(tv, pObj.team).tradedDeaths++;
+        if (playerFilter === 'all' || tv === playerFilter) tradedDeathsFiltered++;
+      }
+    }
+
+    // DBNOs & Revives
+    for (const d of roundDbnos) {
+      const pObj = r.playerMap.get(d.player);
+      if (d.player && pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
+        ensurePlayer(d.player, pObj.team).dbnos++;
+      }
+    }
+    for (const rv of roundRevives) {
+      const pObj = r.playerMap.get(rv.player);
+      if (rv.player && pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
+        ensurePlayer(rv.player, pObj.team).revives++;
+      }
+    }
+
+    // Per-player participation, survival, KOST, operator pick/win rates, reloads, shots, pings
+    for (const p of activePlayers) {
+      const ps = ensurePlayer(p.player, p.team);
+      ps.rounds++;
+      ps.operators.set(p.operator, (ps.operators.get(p.operator) || 0) + 1);
+
+      const died = deathTimeByPlayer.has(p.player);
+      if (!died) {
+        ps.survivedRounds++;
+        kostFlags.get(p.player).s = true;
+        const hpEnd = getHealthAt(r, p.player, endStart);
+        if (hpEnd && hpEnd.health !== null) {
+          ps.surviveHpSum += hpEnd.health;
+          ps.surviveHpCount++;
+        }
+      }
+      const kf = kostFlags.get(p.player);
+      if (kf && (kf.k || kf.o || kf.s || kf.t)) ps.kostRounds++;
+
+      if (plantedEv && plantedEv.player === p.player) ps.plants++;
+      if (disabledEv && disabledEv.player === p.player) ps.disables++;
+
+      if (clutchState.attempted.has(p.player)) ps.clutchesAttempted++;
+      if (clutchState.won.has(p.player)) ps.clutchesWon++;
+
+      // Operator stats
+      const opKey = `${p.operator}|${p.side}`;
+      const os = operatorStats.get(opKey) || {
+        operator: p.operator,
+        side: p.side,
+        picks: 0,
+        wins: 0,
+        kills: 0,
+        deaths: 0,
+        headshots: 0,
+      };
+      os.picks++;
+      if (p.team === winnerTeam) os.wins++;
+      for (const k of roundKills) {
+        if (k.player === p.player) {
+          os.kills++;
+          if (k.headshot) os.headshots++;
+        }
+        if (k.target === p.player) os.deaths++;
+      }
+      operatorStats.set(opKey, os);
+    }
+
+    for (const rel of r.reloads) {
+      const pObj = r.playerMap.get(rel.player);
+      if (pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
+        ensurePlayer(rel.player, pObj.team).reloads++;
+      }
+    }
+    for (const sh of r.shots) {
+      const pObj = r.playerMap.get(sh.player);
+      if (pObj && (sideFilter === 'all' || pObj.side === sideFilter)) {
+        ensurePlayer(sh.player, pObj.team).shots++;
+      }
+    }
+
+    // Pings
+    for (const pg of r.pings) {
+      const pObj = r.playerMap.get(pg.player);
+      if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
+      if (playerFilter !== 'all' && pg.player !== playerFilter) continue;
+      if (pg.kind === 'red') pingCounts.red++;
+      else if (pg.kind === 'smart') pingCounts.smart++;
+      else pingCounts.yellow++;
+      pingCounts.byPlayer.set(pg.player, (pingCounts.byPlayer.get(pg.player) || 0) + 1);
+      if (pObj) ensurePlayer(pg.player, pObj.team).pings++;
+    }
+
+    // Camera & Drone watching analytics (watching.csv + objects.csv + object_states.csv)
+    const objById = new Map();
+    for (const o of r.objects) objById.set(o.object, o);
+
+    // Track map camera positions & broken state
+    const camPosInRound = new Map();
+    const camBrokenAt = new Map();
+    for (const st of r.object_states) {
+      const o = objById.get(st.object);
+      if (o && o.kind === 'map_camera') {
+        if (st.x !== null && st.y !== null && !camPosInRound.has(st.object)) {
+          camPosInRound.set(st.object, { x: st.x, y: st.y, z: st.z ?? 0 });
+        }
+        if (st.state === 'broken' && !camBrokenAt.has(st.object)) {
+          camBrokenAt.set(st.object, st.t);
+        }
+      }
+      // Reinforcement timing
+      if (o && o.kind === 'reinforcement') {
+        if (st.placed) {
+          reinforcePlaced++;
+        }
+      }
+    }
+
+    // Compute reinforcement duration properly per object
+    const reinfStart = new Map();
+    const reinfDone = new Set();
+    for (const st of r.object_states) {
+      const o = objById.get(st.object);
+      if (!o || o.kind !== 'reinforcement') continue;
+      if (st.state === 'world' && !st.placed && !reinfStart.has(st.object)) {
+        reinfStart.set(st.object, st.t);
+      } else if (st.placed && !reinfDone.has(st.object)) {
+        reinfDone.add(st.object);
+        const t0 = reinfStart.get(st.object);
+        if (t0 !== undefined && st.t >= t0 && st.t - t0 < 12) {
+          reinforceTimeSum += st.t - t0;
+          reinforceTimeCount++;
+        }
+      } else if (st.state === 'reserve' && reinfStart.has(st.object) && !reinfDone.has(st.object)) {
+        reinforceStopped++;
+        reinfStart.delete(st.object);
+      }
+    }
+
+    // Ensure every map camera exists in cameraMap
+    for (const o of r.objects) {
+      if (o.kind !== 'map_camera') continue;
+      const key = `${r.info.map}::${o.object}`;
+      const pos = camPosInRound.get(o.object) || { x: 0, y: 0, z: 0 };
+      const cm = cameraMap.get(key) || {
+        key,
+        map: r.info.map,
+        object: o.object,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        floor: getFloorLabel(pos.z, floorBands),
+        roundsSeen: 0,
+        roundsBroken: 0,
+        brokenTimeSum: 0,
+        watchSecTotal: 0,
+        watchSecAtk: 0,
+        watchSecDef: 0,
+        checksTotal: 0,
+        checksByPlayer: new Map(),
+      };
+      cm.roundsSeen++;
+      if (camBrokenAt.has(o.object)) {
+        cm.roundsBroken++;
+        cm.brokenTimeSum += Math.max(0, camBrokenAt.get(o.object) - actionStart);
+      }
+      cameraMap.set(key, cm);
+    }
+
+    // Compute watching intervals per player
+    const watchByPlayer = new Map();
+    for (const w of r.watching) {
+      let arr = watchByPlayer.get(w.player);
+      if (!arr) {
+        arr = [];
+        watchByPlayer.set(w.player, arr);
+      }
+      arr.push(w);
+    }
+    for (const [pl, arr] of watchByPlayer.entries()) {
+      const pObj = r.playerMap.get(pl);
+      if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
+      if (playerFilter !== 'all' && pl !== playerFilter) continue;
+      const deathT = deathTimeByPlayer.get(pl) ?? endStart;
+      for (let i = 0; i < arr.length; i++) {
+        const cur = arr[i];
+        if (!cur.object) continue;
+        const nextT = i + 1 < arr.length ? arr[i + 1].t : deathT;
+        const dur = Math.max(0, Math.min(nextT, deathT) - cur.t);
+        if (dur <= 0 || dur > 180) continue;
+
+        if (pObj) ensurePlayer(pl, pObj.team).camWatchSec += dur;
+
+        const obj = objById.get(cur.object);
+        const isMapCam = (obj && obj.kind === 'map_camera') || cur.object.startsWith('CAM');
+        if (isMapCam) {
+          const key = `${r.info.map}::${cur.object}`;
+          const cm = cameraMap.get(key) || {
+            key,
+            map: r.info.map,
+            object: cur.object,
+            x: cur.x ?? 0,
+            y: cur.y ?? 0,
+            z: cur.z ?? 0,
+            floor: getFloorLabel(cur.z ?? 0, floorBands),
+            roundsSeen: 1,
+            roundsBroken: 0,
+            brokenTimeSum: 0,
+            watchSecTotal: 0,
+            watchSecAtk: 0,
+            watchSecDef: 0,
+            checksTotal: 0,
+            checksByPlayer: new Map(),
+          };
+          cm.watchSecTotal += dur;
+          if (pObj?.side === 'attack') cm.watchSecAtk += dur;
+          else cm.watchSecDef += dur;
+          cm.checksTotal++;
+          cm.checksByPlayer.set(pl, (cm.checksByPlayer.get(pl) || 0) + dur);
+          cameraMap.set(key, cm);
+        } else {
+          droneWatchStats.totalSec += dur;
+          droneWatchStats.checks++;
+          if (pObj?.side === 'attack') droneWatchStats.bySide.attack += dur;
+          else droneWatchStats.bySide.defense += dur;
+        }
+      }
+    }
+
+    // Gadgets & Utility objects
+    for (const o of r.objects) {
+      if (!o.kind || o.kind === 'weapon' || o.kind === 'map_camera' || o.kind === 'defuser') continue;
+      const ownerObj = o.owner ? r.playerMap.get(o.owner) : null;
+      if (sideFilter !== 'all' && ownerObj && ownerObj.side !== sideFilter) continue;
+      if (playerFilter !== 'all' && o.owner && o.owner !== playerFilter) continue;
+      const gName = o.name || o.kind;
+      const cur = gadgetUsage.get(gName) || { name: gName, kind: o.kind, count: 0, destroyed: 0 };
+      cur.count++;
+      if (o.end_cause) cur.destroyed++;
+      gadgetUsage.set(gName, cur);
+    }
+
+    // Destruction hits
+    for (const h of r.hits) {
+      const cause = h.cause || h.source || 'other';
+      const cur = destructionCauses.get(cause) || { cause, hits: 0, through: 0, holes: 0 };
+      cur.hits++;
+      if (h.through) cur.through++;
+      cur.holes += h.holes || 1;
+      destructionCauses.set(cause, cur);
+    }
+
+    // Effects
+    for (const ef of r.effects) {
+      const pObj = ef.player ? r.playerMap.get(ef.player) : null;
+      if (sideFilter !== 'all' && pObj && pObj.side !== sideFilter) continue;
+      if (playerFilter !== 'all' && ef.player && ef.player !== playerFilter) continue;
+      const k = ef.kind || 'unknown';
+      effectCounts.set(k, (effectCounts.get(k) || 0) + 1);
+    }
+
+    roundSummaries.push({
+      id: r.id,
+      matchKey: r.matchKey,
+      roundNum: r.roundNum,
+      map: r.info.map,
+      season: r.info.season,
+      scoreAfter: r.info.score_after,
+      winnerTeam,
+      winnerSide,
+      winCondition,
+      prepDuration: Math.max(0, actionStart - prepStart),
+      actionDuration: Math.max(0, endStart - actionStart),
+      totalDuration: r.duration,
+      firstBloodSec: firstBlood ? Math.max(0, firstBlood.t - actionStart) : null,
+      firstBloodPlayer: firstBlood ? firstBlood.player : '',
+      plantedSec: plantedEv ? Math.max(0, plantedEv.t - actionStart) : null,
+      killsCount: roundKills.length,
+      headshotsCount: roundKills.filter((k) => k.headshot).length,
+      warnings: r.info.warnings || [],
+    });
+  }
+
+  // Finalize scoreboard rows
+  const scoreboard = Array.from(playerStats.values()).map((p) => {
+    const topOps = Array.from(p.operators.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([op]) => op);
+    return {
+      ...p,
+      topOps,
+      kd: p.deaths > 0 ? p.kills / p.deaths : p.kills,
+      kpr: p.rounds > 0 ? p.kills / p.rounds : 0,
+      hsPct: p.kills > 0 ? (p.headshots / p.kills) * 100 : 0,
+      kostPct: p.rounds > 0 ? (p.kostRounds / p.rounds) * 100 : 0,
+      srvPct: p.rounds > 0 ? (p.survivedRounds / p.rounds) * 100 : 0,
+      adsPct: p.kills > 0 ? (p.adsKills / p.kills) * 100 : 0,
+      entryDiff: p.openingKills - p.openingDeaths,
+      reloadsPerRound: p.rounds > 0 ? p.reloads / p.rounds : 0,
+      avgSurviveHp: p.surviveHpCount > 0 ? p.surviveHpSum / p.surviveHpCount : null,
+    };
+  }).sort((a, b) => b.kostPct - a.kostPct || b.kd - a.kd);
+
+  const weapons = Array.from(weaponStats.values())
+    .map((w) => ({
+      ...w,
+      hsPct: w.kills > 0 ? (w.headshots / w.kills) * 100 : 0,
+      avgDist: w.distCount > 0 ? w.distSum / w.distCount : null,
+      adsPct: w.kills > 0 ? (w.adsKills / w.kills) * 100 : 0,
+    }))
+    .sort((a, b) => b.kills - a.kills || b.hsPct - a.hsPct);
+
+  const operators = Array.from(operatorStats.values())
+    .map((o) => ({
+      ...o,
+      winRate: o.picks > 0 ? (o.wins / o.picks) * 100 : 0,
+      kd: o.deaths > 0 ? o.kills / o.deaths : o.kills,
+      hsPct: o.kills > 0 ? (o.headshots / o.kills) * 100 : 0,
+    }))
+    .sort((a, b) => b.picks - a.picks || b.winRate - a.winRate);
+
+  const bans = Array.from(banCounts.values()).sort((a, b) => b.count - a.count);
+
+  const cameras = Array.from(cameraMap.values())
+    .map((c) => ({
+      ...c,
+      destroyedPct: c.roundsSeen > 0 ? (c.roundsBroken / c.roundsSeen) * 100 : 0,
+      avgSurvivalSec: c.roundsBroken > 0 ? c.brokenTimeSum / c.roundsBroken : null,
+      topWatchers: Array.from(c.checksByPlayer.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3),
+    }))
+    .sort((a, b) => b.watchSecTotal - a.watchSecTotal);
+
+  const plantSecs = plantTimings.map((p) => p.secFromAction).sort((a, b) => a - b);
+  const avgPlantSec = plantSecs.length ? plantSecs.reduce((a, b) => a + b, 0) / plantSecs.length : null;
+  const medianPlantSec = plantSecs.length
+    ? plantSecs.length % 2 === 1
+      ? plantSecs[(plantSecs.length - 1) / 2]
+      : (plantSecs[plantSecs.length / 2 - 1] + plantSecs[plantSecs.length / 2]) / 2
+    : null;
+
+  // Cluster plant coordinates into bombsites (radius <= 6m & same floor)
+  const siteClusters = [];
+  for (const pc of plantCoords) {
+    let found = null;
+    for (const cl of siteClusters) {
+      if (Math.hypot(cl.x - pc.x, cl.y - pc.y) <= 7.0 && Math.abs(cl.z - pc.z) <= 2.2 && cl.map === pc.map) {
+        found = cl;
+        break;
+      }
+    }
+    if (found) {
+      found.count++;
+      if (pc.winnerSide === 'attack') found.atkWins++;
+      found.x = (found.x * (found.count - 1) + pc.x) / found.count;
+      found.y = (found.y * (found.count - 1) + pc.y) / found.count;
+      found.z = (found.z * (found.count - 1) + pc.z) / found.count;
+    } else {
+      siteClusters.push({
+        label: `Site Cluster ${String.fromCharCode(65 + siteClusters.length)}`,
+        map: pc.map,
+        x: pc.x,
+        y: pc.y,
+        z: pc.z,
+        floor: getFloorLabel(pc.z, floorBands),
+        count: 1,
+        atkWins: pc.winnerSide === 'attack' ? 1 : 0,
+      });
+    }
+  }
+
+  return {
+    kpis: {
+      roundsCount: rounds.length,
+      atkWins,
+      defWins,
+      atkWinPct: rounds.length ? (atkWins / rounds.length) * 100 : 0,
+      totalKills: totalKillsFiltered,
+      hsPct: totalKillsFiltered ? (totalHSFiltered / totalKillsFiltered) * 100 : 0,
+      avgPlantSec,
+      medianPlantSec,
+      fastestPlantSec: plantSecs.length ? plantSecs[0] : null,
+      plantAttempts,
+      plantCompleted,
+      postPlantWinPct: postPlantTotal ? (postPlantAtkWins / postPlantTotal) * 100 : null,
+      openingConvPct: openingKillTotal ? (openingKillWins / openingKillTotal) * 100 : null,
+      tradeRatePct: totalDeathsFiltered ? (tradedDeathsFiltered / totalDeathsFiltered) * 100 : 0,
+    },
+    floorBands,
+    scoreboard,
+    roundSummaries,
+    killRecords,
+    deathPoints,
+    killPoints,
+    weapons,
+    rangeBrackets,
+    combatPosture,
+    operators,
+    bans,
+    plantTimings,
+    siteClusters,
+    cameras,
+    droneWatchStats,
+    gadgets: Array.from(gadgetUsage.values()).sort((a, b) => b.count - a.count),
+    destruction: Array.from(destructionCauses.values()).sort((a, b) => b.hits - a.hits),
+    effects: Array.from(effectCounts.entries())
+      .map(([kind, count]) => ({ kind, count }))
+      .sort((a, b) => b.count - a.count),
+    pings: pingCounts,
+    reinforcements: {
+      placed: reinforcePlaced,
+      stopped: reinforceStopped,
+      avgTimeSec: reinforceTimeCount ? reinforceTimeSum / reinforceTimeCount : null,
+    },
+  };
+}
+
+function detectClutches(round, roundKills, deathTimeByPlayer, winnerTeam) {
+  const attempted = new Set();
+  const won = new Set();
+  const aliveByTeam = { 0: new Set(), 1: new Set() };
+  for (const p of round.players) {
+    if (p.team === 0 || p.team === 1) aliveByTeam[p.team].add(p.player);
+  }
+  const deathsSorted = Array.from(deathTimeByPlayer.entries()).sort((a, b) => a[1] - b[1]);
+  for (const [victim] of deathsSorted) {
+    const pObj = round.playerMap.get(victim);
+    if (!pObj || (pObj.team !== 0 && pObj.team !== 1)) continue;
+    aliveByTeam[pObj.team].delete(victim);
+    for (const tm of [0, 1]) {
+      const opp = 1 - tm;
+      if (aliveByTeam[tm].size === 1 && aliveByTeam[opp].size >= 2) {
+        const last = Array.from(aliveByTeam[tm])[0];
+        attempted.add(last);
+        if (winnerTeam === tm) won.add(last);
+      }
+    }
+  }
+  return { attempted, won };
+}

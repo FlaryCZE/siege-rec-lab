@@ -2,8 +2,8 @@
 // Renders crisp 1200x630 tactical Siege cards directly on HTML5 Canvas with Rank 3.0 emblems,
 // Operator SVGs, round pips, and 1-click Copy Image / Download PNG.
 
-import { rankLabelToIconUrl } from './storage.js?v=21';
-import { operatorIconUrl } from './operators.js?v=21';
+import { rankLabelToIconUrl } from './storage.js?v=22';
+import { operatorIconUrl } from './operators.js?v=22';
 
 function loadImageSafe(url) {
   return new Promise((resolve) => {

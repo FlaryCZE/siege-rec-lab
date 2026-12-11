@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=21';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=21';
-import { createDemoDataset } from './sample-data.js?v=21';
-import { computeAnalytics } from './analytics.js?v=21';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=22';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=22';
+import { createDemoDataset } from './sample-data.js?v=22';
+import { computeAnalytics } from './analytics.js?v=22';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -13,31 +13,31 @@ import {
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
   loadAccentTheme, saveAccentTheme,
-} from './storage.js?v=21';
+} from './storage.js?v=22';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
   syncLiveRanks, fetchStatsCcMatch, getAllCachedStatsCcMatches,
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
-  autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=21';
-import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=21';
-import { renderHomeView } from './render-home.js?v=21';
-import { renderMatchLogView } from './render-matchlog.js?v=21';
-import { renderProfilesView } from './render-profiles.js?v=21';
-import { renderOverview } from './render-overview.js?v=21';
-import { renderHeatmapView } from './render-heatmap.js?v=21';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=21';
-import { renderWeaponsView } from './render-weapons.js?v=21';
-import { renderPacingView } from './render-pacing.js?v=21';
-import { renderIntelView } from './render-intel.js?v=21';
-import { renderInfoView } from './render-info.js?v=21';
-import { renderCompareView } from './render-compare.js?v=21';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=21';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=21';
-import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=21';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=21';
+  autoMatchStatsCcRp, enrichDatasetWithStatsCc, computeLobbyRanksFromCcMatch,
+} from './cloud.js?v=22';
+import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=22';
+import { renderHomeView } from './render-home.js?v=22';
+import { renderMatchLogView } from './render-matchlog.js?v=22';
+import { renderProfilesView } from './render-profiles.js?v=22';
+import { renderOverview } from './render-overview.js?v=22';
+import { renderHeatmapView } from './render-heatmap.js?v=22';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=22';
+import { renderWeaponsView } from './render-weapons.js?v=22';
+import { renderPacingView } from './render-pacing.js?v=22';
+import { renderIntelView } from './render-intel.js?v=22';
+import { renderInfoView } from './render-info.js?v=22';
+import { renderCompareView } from './render-compare.js?v=22';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=22';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=22';
+import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=22';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=22';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -45,7 +45,7 @@ const emptyDataset = () => ({ matches: [], rounds: [], hasIdentity: false });
 
 const state = {
   rawDataset: emptyDataset(), // Pure .rec rounds (saved locally & synced to cloud)
-  dataset: emptyDataset(),    // Enriched dataset (with missing disconnected rounds filled from stats.cc)
+  dataset: emptyDataset(),    // Enriched dataset (with missing disconnected rounds & lobby ranks from stats.cc)
   isDemo: false,
   activeTab: 'home',
   seasonFilter: 'all',
@@ -58,7 +58,7 @@ const state = {
   rpStore: loadRpStore(),
   matchMetaMap: {}, // Read-only verified stats.cc match meta (queue, ±RP, rankAfter) per .rec matchKey
   ccToRecKey: {},   // stats.cc match UUID -> local .rec matchKey
-  ccMatchDetails: {}, // statsCcMatchId -> compacted stats.cc MatchDetails (for missing-round backfill)
+  ccMatchDetails: getAllCachedStatsCcMatches(), // statsCcMatchId -> compacted stats.cc MatchDetails (backfill + lobby ranks)
   ccBackfillAttempted: new Set(),
   cloudConfig: loadCloudConfig(),
   siteConfigApiUrl: '',
@@ -192,7 +192,23 @@ function closeOverlaySilently() {
   overlayPushedInSession = false;
 }
 
+function syncCachedCcIntoState() {
+  const cached = getAllCachedStatsCcMatches();
+  let added = false;
+  for (const [id, m] of Object.entries(cached)) {
+    if (!state.ccMatchDetails[id]) {
+      state.ccMatchDetails[id] = m;
+      added = true;
+    }
+  }
+  if (added && !state.isDemo) {
+    state.dataset = enrichDatasetWithStatsCc(state.rawDataset, state.ccMatchDetails, state.matchMetaMap);
+    renderActiveView();
+  }
+}
+
 function requestCloseOverlay(expectedType = null) {
+  if (expectedType === 'scoreboard') syncCachedCcIntoState();
   if (expectedType && activeOverlay?.type !== expectedType) {
     closeOverlayDomOnly();
     return;
@@ -489,29 +505,49 @@ function isUuidStr(s) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
 }
 
+// Automatically fetch cached stats.cc match details for logged matches (missing-round stitching + 10-player lobby ranks)
 async function backfillIncompleteMatchesFromStatsCc() {
   if (state.isDemo) return;
   const apiUrl = getEffectiveApiUrl();
   if (!apiUrl) return;
-  const incomplete = (state.rawDataset?.matches || []).filter((m) => {
-    if (m.missingRoundNums && m.missingRoundNums.length > 0) return true;
-    const meta = state.matchMetaMap[m.key];
-    if (meta?.byProfile) {
-      for (const pm of Object.values(meta.byProfile)) {
-        if (Array.isArray(pm.ccScores) && pm.ccScores.length >= 2) {
-          const ccTotal = Number(pm.ccScores[0] || 0) + Number(pm.ccScores[1] || 0);
-          if (ccTotal > m.rounds.length) return true;
+
+  // Hydrate any newly cached match details from localStorage first
+  const localCached = getAllCachedStatsCcMatches();
+  for (const [id, m] of Object.entries(localCached)) {
+    if (!state.ccMatchDetails[id]) state.ccMatchDetails[id] = m;
+  }
+
+  // Collect stats.cc match IDs to fetch: prioritize logged .rec matches, then recent stats.cc-only matches
+  const toFetch = [];
+  const queuedIds = new Set();
+  const enqueue = (ccId) => {
+    if (!ccId || queuedIds.has(ccId) || state.ccMatchDetails[ccId] || state.ccBackfillAttempted.has(ccId)) return;
+    queuedIds.add(ccId);
+    toFetch.push(ccId);
+  };
+
+  for (const m of state.rawDataset?.matches || []) {
+    const ccId = state.matchMetaMap[m.key]?.statsCcMatchId || (isUuidStr(m.matchId) ? m.matchId : null);
+    if (ccId) enqueue(ccId);
+  }
+
+  // Also include up to 8 most recent stats.cc-only matches across tracked profiles so their rows show avg lobby rank too
+  const ccOnlyCandidates = [];
+  for (const tp of state.trackedProfiles || []) {
+    for (const h of allProfileHandles(tp)) {
+      const lr = state.liveRanks?.[h.toLowerCase()];
+      for (const rm of lr?.recentMatches || []) {
+        if (rm?.id && !state.ccToRecKey[rm.id]) {
+          ccOnlyCandidates.push({ id: rm.id, ts: Date.parse(rm.startedAt || rm.endedAt || '') || 0 });
         }
       }
     }
-    return false;
-  });
-  if (!incomplete.length) return;
+  }
+  ccOnlyCandidates.sort((a, b) => b.ts - a.ts);
+  for (const c of ccOnlyCandidates.slice(0, 8)) enqueue(c.id);
 
   let fetchedAny = false;
-  for (const m of incomplete) {
-    const ccId = state.matchMetaMap[m.key]?.statsCcMatchId || (isUuidStr(m.matchId) ? m.matchId : null);
-    if (!ccId || state.ccMatchDetails[ccId] || state.ccBackfillAttempted.has(ccId)) continue;
+  for (const ccId of toFetch.slice(0, 14)) {
     state.ccBackfillAttempted.add(ccId);
     try {
       const res = await fetchStatsCcMatch(apiUrl, ccId);
@@ -520,11 +556,30 @@ async function backfillIncompleteMatchesFromStatsCc() {
         fetchedAny = true;
       }
     } catch {
-      // Silently ignore if Worker hasn't deployed match endpoint yet or match unavailable
+      // Silently ignore if match unavailable or offline
     }
   }
-  if (fetchedAny) {
+
+  // Log compact lobbyRanks snapshot directly onto the match info (round[0].info.lobbyRanks) so it persists locally
+  let loggedNewLobbyRanks = false;
+  for (const m of state.rawDataset?.matches || []) {
+    const firstR = m.rounds?.[0];
+    if (!firstR || firstR.info?.lobbyRanks) continue;
+    const ccId = state.matchMetaMap[m.key]?.statsCcMatchId || (isUuidStr(m.matchId) ? m.matchId : null);
+    const ccMatch = ccId ? state.ccMatchDetails[ccId] : null;
+    if (!ccMatch) continue;
+    const lr = computeLobbyRanksFromCcMatch(ccMatch, m);
+    if (lr) {
+      firstR.info.lobbyRanks = lr;
+      loggedNewLobbyRanks = true;
+    }
+  }
+
+  if (fetchedAny || loggedNewLobbyRanks) {
     state.dataset = enrichDatasetWithStatsCc(state.rawDataset, state.ccMatchDetails, state.matchMetaMap);
+    if (loggedNewLobbyRanks && !state.isDemo) {
+      saveRoundsToDB(state.rawDataset.rounds).catch(() => {});
+    }
     syncSelectors();
     renderActiveView();
   }
@@ -536,6 +591,10 @@ function applyAutoMatchedRp({ syncMeta = false } = {}) {
     state.ccToRecKey = {};
     state.dataset = state.rawDataset;
     return 0;
+  }
+  const cached = getAllCachedStatsCcMatches();
+  for (const [id, cm] of Object.entries(cached)) {
+    if (!state.ccMatchDetails[id]) state.ccMatchDetails[id] = cm;
   }
   const { matchedCount, rpStore, matchMetaMap, ccToRecKey } = autoMatchStatsCcRp({
     dataset: state.rawDataset,
@@ -1181,9 +1240,12 @@ function renderActiveView() {
       onOpenProfile: openProfile,
     });
   } else if (state.activeTab === 'overview') {
+    const seasonMatches = getSeasonFilteredMatches();
     renderOverview(container, {
       analytics,
       rounds,
+      activeMatch: state.matchFilter !== 'all' ? getActiveMatchObj() : (seasonMatches.length === 1 ? seasonMatches[0] : null),
+      matches: seasonMatches,
       state,
       getDisplayName,
       getRawName,

@@ -1,12 +1,22 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=21';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=21';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=21';
-import { renderOperatorIcon } from './operators.js?v=21';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=21';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=21';
+import { computeAnalytics } from './analytics.js?v=22';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=22';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=22';
+import { renderOperatorIcon } from './operators.js?v=22';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=22';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=22';
+
+function renderLobbyAvgInline(lr) {
+  if (!lr?.avgRank) return '';
+  const parts = [`Lobby Avg: ${lr.avgRank.label} (${lr.avgRp} RP · ${lr.rankedCount}/${lr.totalPlayers} ranked)`];
+  if (lr.peakRank) parts.push(`Peak: ${lr.peakRank.label} (${lr.peakRp} RP)`);
+  if (lr.teamAvg?.[0] && lr.teamAvg?.[1]) {
+    parts.push(`Teams: ${lr.teamAvg[0].shortLabel} (${lr.teamAvg[0].avgRp}) vs ${lr.teamAvg[1].shortLabel} (${lr.teamAvg[1].avgRp})`);
+  }
+  return `<span class="lobby-avg-inline" title="${esc(parts.join(' · '))}">${renderRankIcon(lr.avgRank.label, 14)}<span style="color:${lr.avgRank.color}">Avg ${esc(lr.avgRank.shortLabel || lr.avgRank.label)}</span></span>`;
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -385,6 +395,8 @@ export function renderMatchLogView(container, args) {
     state.banCache?.byProfileId || {},
   ).affectedMatchKeys;
 
+  const cachedCcMap = { ...getAllCachedStatsCcMatches(), ...(state.ccMatchDetails || {}) };
+
   const renderCcOnlyCard = (item) => {
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH';
@@ -393,6 +405,8 @@ export function renderMatchLogView(container, args) {
     const queueCls = item.queue === 'solo' ? 'meta-def' : 'meta-atk';
     const kdColor = item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
     const mapThumb = getMapThumbnailUrl(item.ccMatch?.map || item.mapLabel);
+    const ccDetails = cachedCcMap[item.statsCcMatchId] || null;
+    const lobbyRanks = ccDetails ? computeLobbyRanksFromCcMatch(ccDetails) : null;
     return `
       <div class="match-card cc-only-card ${resClass} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
@@ -414,8 +428,7 @@ export function renderMatchLogView(container, args) {
             <div class="match-meta-row">
               <span>${esc(item.dateLabel)}</span>
               ${item.roundCount ? `<span>·</span><span>${item.roundCount}R</span>` : ''}
-              <span>·</span>
-              <span>Synced via stats.cc</span>
+              ${lobbyRanks?.avgRank ? `<span>·</span>${renderLobbyAvgInline(lobbyRanks)}` : '<span>·</span><span>Synced via stats.cc</span>'}
             </div>
           </div>
 
@@ -470,6 +483,7 @@ export function renderMatchLogView(container, args) {
       ? (item.perspStats.kd >= 1.1 ? 'var(--good)' : item.perspStats.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)')
       : 'var(--text-primary)';
     const mapThumb = getMapThumbnailUrl(m.map || item.mapLabel);
+    const lobbyRanks = m.lobbyRanks || (item.statsCcMatchId && cachedCcMap[item.statsCcMatchId] ? computeLobbyRanksFromCcMatch(cachedCcMap[item.statsCcMatchId], m) : null);
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
@@ -501,6 +515,7 @@ export function renderMatchLogView(container, args) {
               <span>·</span>
               <span>${item.an.kpis.totalKills}K</span>
               ${item.an.kpis.plantCompleted ? `<span>· ${item.an.kpis.plantCompleted}P</span>` : ''}
+              ${lobbyRanks?.avgRank ? `<span>·</span>${renderLobbyAvgInline(lobbyRanks)}` : ''}
             </div>
             <div class="round-pips" title="Round winners (Amber = ATK, Cyan = DEF · Dashed = filled via stats.cc)">
               ${item.an.roundSummaries.map((rs) => {
@@ -550,7 +565,7 @@ export function renderMatchLogView(container, args) {
           </div>
         </div>
 
-        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked, statsCcMatchId: item.statsCcMatchId, queue: item.queue }) : ''}
+        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked, statsCcMatchId: item.statsCcMatchId, queue: item.queue, lobbyRanks }) : ''}
       </div>
     `;
   };
@@ -785,13 +800,23 @@ export function renderMatchLogView(container, args) {
   });
 }
 
-function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null }) {
+function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null, lobbyRanks = null }) {
   const team0 = an.scoreboard.filter((p) => p.team === 0);
   const team1 = an.scoreboard.filter((p) => p.team === 1);
+  const hasLobbyRanks = Boolean(lobbyRanks && (Object.keys(lobbyRanks.byLabel || {}).length > 0 || Object.keys(lobbyRanks.byName || {}).length > 0));
+  const lookupRank = (p) => {
+    if (!lobbyRanks) return null;
+    const rawName = match.identities.get(p.player) || p.player;
+    return lobbyRanks.byLabel?.[p.player]
+      || lobbyRanks.byName?.[String(rawName).toLowerCase()]
+      || null;
+  };
+  const colSpan = hasLobbyRanks ? 10 : 9;
   const renderTeamRows = (list, teamIdx) => list.map((p) => {
     const rawName = match.identities.get(p.player) || p.player;
     const shown = getDisplayName(p.player);
     const tracked = isTracked(rawName);
+    const rk = lookupRank(p);
     return `
       <tr>
         <td>
@@ -801,6 +826,13 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
             <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(shown)}</strong>
           </div>
         </td>
+        ${hasLobbyRanks ? `
+          <td>
+            ${rk?.rankLabel
+              ? `<span class="rank-inline mono" style="font-size:11.5px;color:${rk.color}" title="${esc(rk.rankLabel)}${rk.rpAfter ? ` (${rk.rpAfter} RP)` : ''}">${renderRankIcon(rk.rankLabel, 17)}<span>${esc(rk.shortLabel || rk.rankLabel)}</span>${rk.rpAfter ? `<span style="color:var(--text-muted);font-size:10.5px">${rk.rpAfter}</span>` : ''}</span>`
+              : '<span class="mono" style="font-size:11px;color:var(--text-muted)">Unranked</span>'}
+          </td>
+        ` : ''}
         <td style="color:var(--text-secondary)">
           <div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('') || '—'}</div>
         </td>
@@ -818,13 +850,24 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
   return `
     <div class="match-drawer">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-        <span class="mono" style="font-size:11px;color:var(--text-muted)">
-          ${match.ccFillRoundCount > 0
-            ? `Stitched ${match.recRoundCount} .rec round(s) + ${match.ccFillRoundCount} missing round(s) backfilled from stats.cc`
-            : statsCcMatchId
-              ? 'Verified & paired with official stats.cc Ranked match'
-              : `${match.rounds.length} decoded .rec round(s)`}
-        </span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">
+            ${match.ccFillRoundCount > 0
+              ? `Stitched ${match.recRoundCount} .rec round(s) + ${match.ccFillRoundCount} missing round(s) backfilled from stats.cc`
+              : statsCcMatchId
+                ? 'Verified & paired with official stats.cc Ranked match'
+                : `${match.rounds.length} decoded .rec round(s)`}
+          </span>
+          ${lobbyRanks?.avgRank ? `
+            <span class="lobby-rank-chip mono">
+              <span style="color:var(--text-muted)">Lobby Avg</span>
+              ${renderRankIcon(lobbyRanks.avgRank.label, 16)}
+              <strong style="color:${lobbyRanks.avgRank.color}">${esc(lobbyRanks.avgRank.label)}</strong>
+              <span style="color:var(--text-muted)">(${lobbyRanks.avgRp} RP)</span>
+              ${lobbyRanks.peakRank ? `<span style="color:var(--text-muted)">· Peak</span> ${renderRankIcon(lobbyRanks.peakRank.label, 15)} <span style="color:${lobbyRanks.peakRank.color}">${esc(lobbyRanks.peakRank.shortLabel || lobbyRanks.peakRank.label)}</span>` : ''}
+            </span>
+          ` : ''}
+        </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn btn-xs btn-atk-soft" data-share-rec-match="${esc(match.key)}" title="Generate Discord-ready Match Recap PNG">Share Recap Card</button>
           ${statsCcMatchId ? `<button class="btn btn-xs" data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}">Full stats.cc Scoreboard ↗</button>` : ''}
@@ -854,6 +897,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
           <thead>
             <tr>
               <th>Player</th>
+              ${hasLobbyRanks ? '<th>Rank</th>' : ''}
               <th>Operators</th>
               <th class="num">K</th>
               <th class="num">D</th>
@@ -866,7 +910,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
           </thead>
           <tbody>
             ${renderTeamRows(team0, 0)}
-            ${team1.length ? `<tr><td colspan="9" style="padding:3px 12px;background:var(--bg-base);font-size:11px;color:var(--text-muted)" class="mono">OPPOSING TEAM</td></tr>` : ''}
+            ${team1.length ? `<tr><td colspan="${colSpan}" style="padding:3px 12px;background:var(--bg-base);font-size:11px;color:var(--text-muted)" class="mono">OPPOSING TEAM</td></tr>` : ''}
             ${renderTeamRows(team1, 1)}
           </tbody>
         </table>

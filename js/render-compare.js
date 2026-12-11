@@ -6,10 +6,10 @@ import {
   getAllKnownPlayers,
   computeMapBanPool,
   canonicalMapName,
-} from './profiles.js?v=21';
-import { renderOperatorIcon } from './operators.js?v=21';
-import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=21';
-import { compareSubtabHref } from './router.js?v=21';
+} from './profiles.js?v=22';
+import { renderOperatorIcon } from './operators.js?v=22';
+import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=22';
+import { compareSubtabHref } from './router.js?v=22';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

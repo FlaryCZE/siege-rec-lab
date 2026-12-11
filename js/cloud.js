@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound } from './storage.js?v=21';
+import { allProfileHandles, dehydrateRound, hydrateRound, rpToRank } from './storage.js?v=22';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,7 +9,7 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=21', { cache: 'no-store' });
+    const resp = await fetch('./config.json?v=22', { cache: 'no-store' });
     if (!resp.ok) return { apiUrl: '' };
     const data = await resp.json();
     return {
@@ -694,24 +694,186 @@ export function buildStatsCcFillRounds(recMatch, ccMatch) {
   return filled;
 }
 
-// Create a non-destructive enriched dataset with stats.cc-filled missing rounds spliced into any disconnected replays
+function rankColorForSlugLabel(label) {
+  const s = String(label || '').toLowerCase();
+  if (s.includes('champion') || s.includes('legend')) return '#e24b75';
+  if (s.includes('diamond')) return '#7f8ff4';
+  if (s.includes('emerald')) return '#2ec27e';
+  if (s.includes('platinum')) return '#45c5d4';
+  if (s.includes('gold')) return '#e6b83a';
+  if (s.includes('silver')) return '#aeb8c4';
+  if (s.includes('bronze')) return '#c4864b';
+  if (s.includes('copper')) return '#b86842';
+  return '#8a98a9';
+}
+
+export function shortRankLabel(label) {
+  const s = String(label || '').trim();
+  if (!s) return '';
+  return s
+    .replace(/^Champion\b/i, 'Champ')
+    .replace(/^Diamond\b/i, 'Dia')
+    .replace(/^Emerald\b/i, 'Em')
+    .replace(/^Platinum\b/i, 'Plat')
+    .replace(/^Bronze\b/i, 'Brz')
+    .replace(/^Silver\b/i, 'Sil')
+    .replace(/^Copper\b/i, 'Cop');
+}
+
+// Extract all 10 lobby players' logged ranks + average/peak lobby rank from a stats.cc match details object
+export function computeLobbyRanksFromCcMatch(ccMatch, matchObj = null) {
+  const ccPlayers = Array.isArray(ccMatch?.players) ? ccMatch.players : [];
+  if (!ccPlayers.length) return null;
+
+  const entries = [];
+  const byProfileId = {};
+  const byName = {};
+  const byLabel = {};
+
+  let rpSum = 0;
+  let rankedCount = 0;
+  let peakRp = 0;
+  let peakLabel = null;
+  const teamSums = { 0: { sum: 0, count: 0 }, 1: { sum: 0, count: 0 } };
+
+  for (const p of ccPlayers) {
+    const rpAfter = p.rpAfter !== null && p.rpAfter !== undefined && Number.isFinite(Number(p.rpAfter))
+      ? Math.round(Number(p.rpAfter))
+      : null;
+    const rawLabel = p.rankLabel && !/^no rank$/i.test(p.rankLabel) ? p.rankLabel : null;
+    const derived = rpAfter && rpAfter > 0 ? rpToRank(rpAfter) : null;
+    const rankLabel = rawLabel || derived?.label || null;
+    const color = rankLabel ? rankColorForSlugLabel(rankLabel) : '#8a98a9';
+    const entry = {
+      profileId: p.profileId || '',
+      username: p.username || '',
+      team: Number.isFinite(Number(p.team)) ? Number(p.team) : 0,
+      rankLabel,
+      shortLabel: shortRankLabel(rankLabel),
+      rpAfter,
+      rpDelta: p.rpDelta !== null && p.rpDelta !== undefined && Number.isFinite(Number(p.rpDelta))
+        ? Math.round(Number(p.rpDelta))
+        : null,
+      isPlacement: Boolean(p.isPlacement),
+      color,
+    };
+    entries.push(entry);
+    if (entry.profileId) byProfileId[entry.profileId.toLowerCase()] = entry;
+    if (entry.username) byName[entry.username.toLowerCase()] = entry;
+
+    if (rpAfter && rpAfter > 0) {
+      rpSum += rpAfter;
+      rankedCount++;
+      if (rpAfter > peakRp) {
+        peakRp = rpAfter;
+        peakLabel = rankLabel;
+      }
+      if (entry.team === 0 || entry.team === 1) {
+        teamSums[entry.team].sum += rpAfter;
+        teamSums[entry.team].count++;
+      }
+    }
+  }
+
+  // Also map local .rec player labels ("P1".."P10") via profile_id first, then username
+  if (matchObj) {
+    const labelToPid = new Map();
+    for (const r of matchObj.rounds || []) {
+      for (const ip of r.identity?.players || []) {
+        if (ip.player && ip.profile_id && !labelToPid.has(ip.player)) {
+          labelToPid.set(ip.player, String(ip.profile_id).toLowerCase());
+        }
+      }
+      for (const pl of r.players || []) {
+        if (pl.player && pl.profile_id && !labelToPid.has(pl.player)) {
+          labelToPid.set(pl.player, String(pl.profile_id).toLowerCase());
+        }
+      }
+    }
+    const allLabels = new Set([
+      ...labelToPid.keys(),
+      ...(matchObj.identities ? matchObj.identities.keys() : []),
+    ]);
+    for (const lbl of allLabels) {
+      const pid = labelToPid.get(lbl);
+      const rawName = matchObj.identities?.get(lbl) || '';
+      const hit = (pid && byProfileId[pid]) || (rawName && byName[rawName.toLowerCase()]) || null;
+      if (hit) byLabel[lbl] = hit;
+    }
+  }
+
+  if (rankedCount === 0 && !entries.some((e) => e.rankLabel)) return null;
+
+  const avgRp = rankedCount > 0 ? Math.round(rpSum / rankedCount) : null;
+  const avgRankObj = avgRp ? rpToRank(avgRp) : null;
+  const peakRankObj = peakRp > 0
+    ? { ...(rpToRank(peakRp) || {}), label: peakLabel || rpToRank(peakRp)?.label, rp: peakRp, color: rankColorForSlugLabel(peakLabel || rpToRank(peakRp)?.label) }
+    : null;
+
+  const buildTeamAvg = (tIdx) => {
+    const b = teamSums[tIdx];
+    if (!b || b.count === 0) return null;
+    const rp = Math.round(b.sum / b.count);
+    const rk = rpToRank(rp);
+    return { avgRp: rp, label: rk?.label || '', shortLabel: shortRankLabel(rk?.label), color: rk?.color || '#8a98a9', count: b.count };
+  };
+
+  return {
+    avgRp,
+    avgRank: avgRankObj ? { ...avgRankObj, shortLabel: shortRankLabel(avgRankObj.label) } : null,
+    peakRp: peakRp || null,
+    peakRank: peakRankObj ? { ...peakRankObj, shortLabel: shortRankLabel(peakRankObj.label) } : null,
+    rankedCount,
+    totalPlayers: entries.length,
+    teamAvg: { 0: buildTeamAvg(0), 1: buildTeamAvg(1) },
+    byLabel,
+    byName,
+    byProfileId,
+    entries,
+  };
+}
+
+// Create a non-destructive enriched dataset with stats.cc-filled missing rounds and logged lobby ranks
 export function enrichDatasetWithStatsCc(baseDataset, ccMatchDetailsMap, matchMetaMap = {}) {
   if (!baseDataset || !Array.isArray(baseDataset.matches) || !baseDataset.matches.length) return baseDataset;
-  if (!ccMatchDetailsMap || Object.keys(ccMatchDetailsMap).length === 0) return baseDataset;
+  const hasCcMap = Boolean(ccMatchDetailsMap && Object.keys(ccMatchDetailsMap).length > 0);
 
-  let anyFilled = false;
+  let anyChanged = false;
   const enrichedMatches = baseDataset.matches.map((m) => {
     const ccId = matchMetaMap[m.key]?.statsCcMatchId || m.matchId;
-    const ccMatch = ccId ? ccMatchDetailsMap[ccId] : null;
-    if (!ccMatch) return m;
+    const ccMatch = hasCcMap && ccId ? ccMatchDetailsMap[ccId] : null;
+    const savedLobbyRanks = m.lobbyRanks || m.rounds?.[0]?.info?.lobbyRanks || null;
+
+    if (!ccMatch) {
+      if (savedLobbyRanks && !m.lobbyRanks) {
+        anyChanged = true;
+        return { ...m, lobbyRanks: savedLobbyRanks };
+      }
+      return m;
+    }
+
+    const lobbyRanks = computeLobbyRanksFromCcMatch(ccMatch, m) || savedLobbyRanks;
     const hasMissing = (m.missingRoundNums && m.missingRoundNums.length > 0)
       || (Array.isArray(ccMatch.rounds) && ccMatch.rounds.length > m.rounds.length);
-    if (!hasMissing) return m;
+
+    if (!hasMissing) {
+      if (lobbyRanks) {
+        anyChanged = true;
+        return { ...m, lobbyRanks };
+      }
+      return m;
+    }
 
     const fillRounds = buildStatsCcFillRounds(m, ccMatch);
-    if (!fillRounds.length) return m;
+    if (!fillRounds.length) {
+      if (lobbyRanks) {
+        anyChanged = true;
+        return { ...m, lobbyRanks };
+      }
+      return m;
+    }
 
-    anyFilled = true;
+    anyChanged = true;
     const combinedRounds = [...m.rounds, ...fillRounds].sort((a, b) => a.roundNum - b.roundNum);
     const identities = new Map(m.identities);
     for (const fr of fillRounds) {
@@ -732,7 +894,7 @@ export function enrichDatasetWithStatsCc(baseDataset, ccMatchDetailsMap, matchMe
       }
     }
 
-    return {
+    const enrichedMatch = {
       ...m,
       rounds: combinedRounds,
       identities,
@@ -741,9 +903,11 @@ export function enrichDatasetWithStatsCc(baseDataset, ccMatchDetailsMap, matchMe
       ccFillRoundCount: combinedRounds.filter((r) => r.isStatsCcFill).length,
       recRoundCount: combinedRounds.filter((r) => !r.isStatsCcFill).length,
     };
+    const finalLobbyRanks = computeLobbyRanksFromCcMatch(ccMatch, enrichedMatch) || lobbyRanks;
+    return finalLobbyRanks ? { ...enrichedMatch, lobbyRanks: finalLobbyRanks } : enrichedMatch;
   });
 
-  if (!anyFilled) return baseDataset;
+  if (!anyChanged) return baseDataset;
   return {
     matches: enrichedMatches,
     rounds: enrichedMatches.flatMap((m) => m.rounds),

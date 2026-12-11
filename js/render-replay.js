@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=21';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=22';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -14,8 +14,8 @@ import {
   getBlueprintImage,
   drawCalibratedBlueprint,
   detectBombSite,
-} from './map-blueprints.js?v=21';
-import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=21';
+} from './map-blueprints.js?v=22';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=22';
 
 let animHandle = null;
 let activeKeyHandler = null;

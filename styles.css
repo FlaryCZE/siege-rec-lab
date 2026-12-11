@@ -5339,6 +5339,29 @@ button.scrubber-tick.tick-plant:hover {
   border-radius: 12px;
 }
 
+/* --- Logged Lobby Rank Indicators (Match Log, Home, Overview) --- */
+.lobby-avg-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.lobby-rank-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgba(7, 8, 11, 0.48);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-wrap: wrap;
+}
+
 /* --- Responsive Breakpoints --- */
 @media (max-width: 1120px) {
   .home-grid { grid-template-columns: 1fr; }

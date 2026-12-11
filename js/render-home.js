@@ -3,11 +3,12 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics } from './analytics.js?v=21';
-import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=21';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=21';
-import { renderOperatorIcon } from './operators.js?v=21';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=21';
+import { computeAnalytics } from './analytics.js?v=22';
+import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=22';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=22';
+import { renderOperatorIcon } from './operators.js?v=22';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=22';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=22';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -625,42 +626,51 @@ export function renderHomeView(container, args) {
             <a class="home-more-link" href="#/matchlog" data-home-nav="matchlog">All Matches →</a>
           </div>
           <div class="home-match-list">
-            ${allTimeline.slice(0, 6).map((item) => {
-              const resCls = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
-              const qLabel = item.queue === 'solo' ? 'Solo/Duo' : item.queue === 'flex' ? 'Flex' : 'Ranked';
-              const kdCol = item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
-              const rpText = item.rpDelta !== null
-                ? `<span class="mono rp-delta ${item.rpDelta > 0 ? 'rp-delta-pos' : item.rpDelta < 0 ? 'rp-delta-neg' : 'rp-delta-neutral'}">${item.rpDelta > 0 ? '+' : ''}${item.rpDelta} RP</span>`
-                : '<span class="mono rp-delta rp-delta-neutral">—</span>';
-              return `
-                <div class="home-match-row ${resCls}" ${item.isStatsCcOnly ? `data-home-cc="${esc(item.statsCcMatchId)}"` : `data-home-inspect="${esc(item.match.key)}"`}>
-                  <div class="hmr-res">
-                    <span class="res-label ${resCls}">${item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH'}</span>
-                    <span class="hmr-score">${esc(item.scoreText)}</span>
-                  </div>
-                  <div class="hmr-map">
-                    <div class="hmr-map-top">
-                      <strong>${esc(item.mapLabel)}</strong>
-                      <span class="hmr-queue ${item.queue === 'solo' ? 'meta-def' : item.queue === 'flex' ? 'meta-atk' : ''}">${qLabel}</span>
-                      ${item.isStatsCcOnly ? '<span class="match-flag flag-muted">No .rec</span>' : ''}
+            ${(() => {
+              const cachedCc = { ...getAllCachedStatsCcMatches(), ...(state.ccMatchDetails || {}) };
+              return allTimeline.slice(0, 6).map((item) => {
+                const resCls = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
+                const qLabel = item.queue === 'solo' ? 'Solo/Duo' : item.queue === 'flex' ? 'Flex' : 'Ranked';
+                const kdCol = item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
+                const rpText = item.rpDelta !== null
+                  ? `<span class="mono rp-delta ${item.rpDelta > 0 ? 'rp-delta-pos' : item.rpDelta < 0 ? 'rp-delta-neg' : 'rp-delta-neutral'}">${item.rpDelta > 0 ? '+' : ''}${item.rpDelta} RP</span>`
+                  : '<span class="mono rp-delta rp-delta-neutral">—</span>';
+                const lr = item.isStatsCcOnly
+                  ? (cachedCc[item.statsCcMatchId] ? computeLobbyRanksFromCcMatch(cachedCc[item.statsCcMatchId]) : null)
+                  : (item.match?.lobbyRanks || (item.statsCcMatchId && cachedCc[item.statsCcMatchId] ? computeLobbyRanksFromCcMatch(cachedCc[item.statsCcMatchId], item.match) : null));
+                return `
+                  <div class="home-match-row ${resCls}" ${item.isStatsCcOnly ? `data-home-cc="${esc(item.statsCcMatchId)}"` : `data-home-inspect="${esc(item.match.key)}"`}>
+                    <div class="hmr-res">
+                      <span class="res-label ${resCls}">${item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH'}</span>
+                      <span class="hmr-score">${esc(item.scoreText)}</span>
                     </div>
-                    <div class="hmr-date">${esc(item.dateLabel)}</div>
+                    <div class="hmr-map">
+                      <div class="hmr-map-top">
+                        <strong>${esc(item.mapLabel)}</strong>
+                        <span class="hmr-queue ${item.queue === 'solo' ? 'meta-def' : item.queue === 'flex' ? 'meta-atk' : ''}">${qLabel}</span>
+                        ${item.isStatsCcOnly ? '<span class="match-flag flag-muted">No .rec</span>' : ''}
+                      </div>
+                      <div class="hmr-date">
+                        <span>${esc(item.dateLabel)}</span>
+                        ${lr?.avgRank ? ` <span>·</span> <span class="lobby-avg-inline" title="Lobby Avg: ${esc(lr.avgRank.label)} (${lr.avgRp} RP)">${renderRankIcon(lr.avgRank.label, 13)}<span style="color:${lr.avgRank.color}">Avg ${esc(lr.avgRank.shortLabel || lr.avgRank.label)}</span></span>` : ''}
+                      </div>
+                    </div>
+                    <div class="hmr-perf">
+                      ${item.topOps.length ? `<div class="match-op-icons">${item.topOps.slice(0, 3).map((op) => `<span class="match-op-dot" title="${esc(op)}">${renderOperatorIcon(op, 16)}</span>`).join('')}</div>` : ''}
+                      ${item.hasStats ? `<span class="mono hmr-kd" style="color:${kdCol}">${item.kills}–${item.deaths} <span style="opacity:0.75">(${item.kd.toFixed(2)})</span></span>` : '<span class="mono" style="color:var(--text-muted)">—</span>'}
+                    </div>
+                    <div class="hmr-right">
+                      ${rpText}
+                      ${item.isStatsCcOnly
+                        ? `<button class="btn btn-xs btn-atk-soft" data-home-upload="${esc(item.statsCcMatchId)}">Upload</button>`
+                        : item.firstPlayableRoundId
+                          ? `<button class="btn btn-xs" data-home-replay="${esc(item.firstPlayableRoundId)}">Replay</button>`
+                          : ''}
+                    </div>
                   </div>
-                  <div class="hmr-perf">
-                    ${item.topOps.length ? `<div class="match-op-icons">${item.topOps.slice(0, 3).map((op) => `<span class="match-op-dot" title="${esc(op)}">${renderOperatorIcon(op, 16)}</span>`).join('')}</div>` : ''}
-                    ${item.hasStats ? `<span class="mono hmr-kd" style="color:${kdCol}">${item.kills}–${item.deaths} <span style="opacity:0.75">(${item.kd.toFixed(2)})</span></span>` : '<span class="mono" style="color:var(--text-muted)">—</span>'}
-                  </div>
-                  <div class="hmr-right">
-                    ${rpText}
-                    ${item.isStatsCcOnly
-                      ? `<button class="btn btn-xs btn-atk-soft" data-home-upload="${esc(item.statsCcMatchId)}">Upload</button>`
-                      : item.firstPlayableRoundId
-                        ? `<button class="btn btn-xs" data-home-replay="${esc(item.firstPlayableRoundId)}">Replay</button>`
-                        : ''}
-                  </div>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('');
+            })()}
           </div>
         </div>
       </div>

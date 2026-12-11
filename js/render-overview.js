@@ -1,6 +1,7 @@
 // render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
 
-import { renderOperatorIcon } from './operators.js?v=21';
+import { renderOperatorIcon } from './operators.js?v=22';
+import { renderRankIcon } from './storage.js?v=22';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -9,6 +10,8 @@ function esc(s) {
 export function renderOverview(container, {
   analytics,
   rounds,
+  activeMatch = null,
+  matches = [],
   state,
   getDisplayName,
   getRawName,
@@ -36,6 +39,29 @@ export function renderOverview(container, {
   const { kpis, scoreboard, roundSummaries, operators, bans, bombSites = [] } = analytics;
   const sortKey = state.scoreboardSort?.key || 'kostPct';
   const sortDir = state.scoreboardSort?.dir || 'desc';
+
+  // Resolve logged lobby ranks (from single active match, or latest known rank per player across scoped matches)
+  const activeLobbyRanks = activeMatch?.lobbyRanks || null;
+  const multiRankByName = new Map();
+  if (!activeLobbyRanks) {
+    for (const m of matches || []) {
+      const lr = m?.lobbyRanks;
+      if (!lr?.byName) continue;
+      for (const [k, v] of Object.entries(lr.byName)) {
+        if (!multiRankByName.has(k) && v?.rankLabel) multiRankByName.set(k, v);
+      }
+    }
+  }
+  const lookupPlayerRank = (p) => {
+    const rawName = getRawName ? getRawName(p.player) : p.player;
+    if (activeLobbyRanks) {
+      return activeLobbyRanks.byLabel?.[p.player]
+        || activeLobbyRanks.byName?.[String(rawName).toLowerCase()]
+        || null;
+    }
+    return multiRankByName.get(String(rawName).toLowerCase()) || null;
+  };
+  const hasAnyLobbyRank = scoreboard.some((p) => Boolean(lookupPlayerRank(p)?.rankLabel));
 
   const sortedBoard = [...scoreboard].sort((a, b) => {
     const av = a[sortKey] ?? 0;
@@ -129,12 +155,22 @@ export function renderOverview(container, {
           <h2 class="panel-title">Player Telemetry Scoreboard</h2>
           <div class="panel-sub">Click any player name to open their Profile · ★ Pin to Tracked Profiles · Click headers to sort</div>
         </div>
+        ${activeLobbyRanks?.avgRank ? `
+          <div class="lobby-rank-chip mono">
+            <span style="color:var(--text-muted)">Lobby Avg</span>
+            ${renderRankIcon(activeLobbyRanks.avgRank.label, 17)}
+            <strong style="color:${activeLobbyRanks.avgRank.color}">${esc(activeLobbyRanks.avgRank.label)}</strong>
+            <span style="color:var(--text-muted)">(${activeLobbyRanks.avgRp} RP)</span>
+            ${activeLobbyRanks.peakRank ? `<span style="color:var(--text-muted)">· Peak</span> ${renderRankIcon(activeLobbyRanks.peakRank.label, 16)} <span style="color:${activeLobbyRanks.peakRank.color}">${esc(activeLobbyRanks.peakRank.shortLabel || activeLobbyRanks.peakRank.label)}</span>` : ''}
+          </div>
+        ` : ''}
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th class="sortable ${sortKey === 'player' ? 'sorted' : ''}" data-sort="player">Player${arrow('player')}</th>
+              ${hasAnyLobbyRank ? '<th>Rank</th>' : ''}
               <th>Top Operators</th>
               <th class="num sortable ${sortKey === 'rounds' ? 'sorted' : ''}" data-sort="rounds">Rnd${arrow('rounds')}</th>
               <th class="num sortable ${sortKey === 'kills' ? 'sorted' : ''}" data-sort="kills">K${arrow('kills')}</th>
@@ -155,6 +191,7 @@ export function renderOverview(container, {
               const rawName = getRawName ? getRawName(p.player) : p.player;
               const tracked = isTracked && isTracked(rawName);
               const isFocus = state.playerFilter === p.player || isRecordedBy(p.player) || tracked;
+              const rk = hasAnyLobbyRank ? lookupPlayerRank(p) : null;
               const opsHtml = p.topOps.length
                 ? `<div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 18)}<span>${esc(op)}</span></span>`).join('')}</div>`
                 : '—';
@@ -168,6 +205,13 @@ export function renderOverview(container, {
                       ${isRecordedBy(p.player) ? '<span class="you-pill">YOU</span>' : ''}
                     </div>
                   </td>
+                  ${hasAnyLobbyRank ? `
+                    <td>
+                      ${rk?.rankLabel
+                        ? `<span class="rank-inline mono" style="font-size:11.5px;color:${rk.color}" title="${esc(rk.rankLabel)}${rk.rpAfter ? ` (${rk.rpAfter} RP)` : ''}">${renderRankIcon(rk.rankLabel, 18)}<span>${esc(rk.shortLabel || rk.rankLabel)}</span>${rk.rpAfter ? `<span style="color:var(--text-muted);font-size:10.5px">${rk.rpAfter}</span>` : ''}</span>`
+                        : '<span class="mono" style="font-size:11px;color:var(--text-muted)">—</span>'}
+                    </td>
+                  ` : ''}
                   <td style="color:var(--text-secondary)">${opsHtml}</td>
                   <td class="num">${p.rounds}</td>
                   <td class="num"><strong>${p.kills}</strong></td>

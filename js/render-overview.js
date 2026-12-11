@@ -1,7 +1,8 @@
 // render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
 
-import { renderOperatorIcon } from './operators.js?v=22';
-import { renderRankIcon } from './storage.js?v=22';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { renderRankIcon } from './storage.js?v=23';
+import { renderRatingPill } from './analytics.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -37,7 +38,7 @@ export function renderOverview(container, {
   }
 
   const { kpis, scoreboard, roundSummaries, operators, bans, bombSites = [] } = analytics;
-  const sortKey = state.scoreboardSort?.key || 'kostPct';
+  const sortKey = state.scoreboardSort?.key || 'rating';
   const sortDir = state.scoreboardSort?.dir || 'desc';
 
   // Resolve logged lobby ranks (from single active match, or latest known rank per player across scoped matches)
@@ -172,6 +173,7 @@ export function renderOverview(container, {
               <th class="sortable ${sortKey === 'player' ? 'sorted' : ''}" data-sort="player">Player${arrow('player')}</th>
               ${hasAnyLobbyRank ? '<th>Rank</th>' : ''}
               <th>Top Operators</th>
+              <th class="num sortable ${sortKey === 'rating' ? 'sorted' : ''}" data-sort="rating" title="SiegeGG-style 9-factor Rating 2.0 (1.00 = average)">Rating${arrow('rating')}</th>
               <th class="num sortable ${sortKey === 'rounds' ? 'sorted' : ''}" data-sort="rounds">Rnd${arrow('rounds')}</th>
               <th class="num sortable ${sortKey === 'kills' ? 'sorted' : ''}" data-sort="kills">K${arrow('kills')}</th>
               <th class="num sortable ${sortKey === 'deaths' ? 'sorted' : ''}" data-sort="deaths">D${arrow('deaths')}</th>
@@ -213,6 +215,7 @@ export function renderOverview(container, {
                     </td>
                   ` : ''}
                   <td style="color:var(--text-secondary)">${opsHtml}</td>
+                  <td class="num">${renderRatingPill(p.ratingDetail)}</td>
                   <td class="num">${p.rounds}</td>
                   <td class="num"><strong>${p.kills}</strong></td>
                   <td class="num">${p.deaths}</td>
@@ -369,7 +372,7 @@ export function renderOverview(container, {
   `;
 
   // Wire sorting, round-click, profile, and track events
-  const argsObj = { analytics, rounds, state, getDisplayName, getRawName, isRecordedBy, isTracked, onToggleTrack, onOpenProfile, onOpenReplay, onPickFolder };
+  const argsObj = { analytics, rounds, activeMatch, matches, state, getDisplayName, getRawName, isRecordedBy, isTracked, onToggleTrack, onOpenProfile, onOpenReplay, onPickFolder };
   container.querySelectorAll('th.sortable').forEach((th) => {
     th.addEventListener('click', () => {
       const key = th.dataset.sort;

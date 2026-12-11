@@ -104,6 +104,42 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
       </div>
     </div>
 
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Siege Rating 2.0 Methodology</h3>
+          <div class="panel-sub">Transparent 9-factor composite rating modeled on SiegeGG's Rating 2.0 architecture (centered at 1.00)</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap" class="mono">
+          <span class="rating-pill rating-elite rating-compact">1.25+ MVP</span>
+          <span class="rating-pill rating-good rating-compact">1.08+ Strong</span>
+          <span class="rating-pill rating-avg rating-compact">1.00 Avg</span>
+          <span class="rating-pill rating-below rating-compact">0.78 Below</span>
+          <span class="rating-pill rating-poor rating-compact">&lt;0.78 Rough</span>
+        </div>
+      </div>
+      <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.55">
+        <p style="margin:0 0 12px 0">
+          Every player's performance is standardized as a z-score against Rainbow Six Siege round baselines, weighted across
+          <strong>9 tactical factors</strong>, and centered at <code>1.00</code>. Hover over any rating pill anywhere in the app to inspect its exact factor-by-factor breakdown.
+        </p>
+        <div class="info-rating-grid mono">
+          <div class="info-rating-item"><strong>1. Kills / Round (KPR)</strong><span>Baseline 0.70 · Weight 0.140</span></div>
+          <div class="info-rating-item"><strong>2. KOST %</strong><span>Kill, Obj, Survive, or Traded · Baseline 65% · Weight 0.105</span></div>
+          <div class="info-rating-item"><strong>3. Survival (SRV %)</strong><span>Rounds survived · Baseline 31% · Weight 0.065</span></div>
+          <div class="info-rating-item"><strong>4. Untraded Entry</strong><span>Opening kills/deaths NOT traded within 5s · Weight 0.060</span></div>
+          <div class="info-rating-item"><strong>5. Multikills</strong><span>Weighted 2K / 3K / 4K / 5K rounds · Weight 0.055</span></div>
+          <div class="info-rating-item"><strong>6. Clutches (1vX)</strong><span>1vX clutch rounds won · Weight 0.045</span></div>
+          <div class="info-rating-item"><strong>7. Objectives</strong><span>Defuser plants &amp; disables · Weight 0.045</span></div>
+          <div class="info-rating-item"><strong>8. Trade Differential</strong><span>Your deaths traded minus your kills traded away · Weight 0.035</span></div>
+          <div class="info-rating-item"><strong>9. Teamkills</strong><span>Direct penalty (−0.55 × TK/round)</span></div>
+        </div>
+        <p style="margin:10px 0 0 0;font-size:12px;color:var(--text-muted)">
+          For <code>stats.cc</code>-only matches without an uploaded <code>.rec</code> replay, ratings are marked with a <code>~</code> prefix and omit plant/disable telemetry so support players are never penalized for missing objective data.
+        </p>
+      </div>
+    </div>
+
     <div class="grid-2">
       <div class="panel">
         <div class="panel-header">

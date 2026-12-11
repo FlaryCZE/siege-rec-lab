@@ -1,9 +1,10 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=22';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=22';
-import { renderOperatorIcon } from './operators.js?v=22';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=23';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { computeStatsCcPlayerRating, renderRatingPill } from './analytics.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -202,7 +203,10 @@ function renderScoreboardContent(match, {
   const scores = Array.isArray(match.scores) && match.scores.length >= 2 ? match.scores : [0, 0];
 
   const renderTeamBlock = (teamIdx) => {
-    const roster = players.filter((p) => p.team === teamIdx);
+    const roster = players
+      .filter((p) => p.team === teamIdx)
+      .map((pl) => ({ ...pl, _ratingDetail: computeStatsCcPlayerRating(pl, rounds) }))
+      .sort((a, b) => (b._ratingDetail.rating ?? 0) - (a._ratingDetail.rating ?? 0) || b.kills - a.kills || a.deaths - b.deaths);
     const otherIdx = teamIdx === 0 ? 1 : 0;
     const teamScore = scores[teamIdx] ?? 0;
     const oppScore = scores[otherIdx] ?? 0;
@@ -234,6 +238,7 @@ function renderScoreboardContent(match, {
                 <th>Ops</th>
                 <th>Rank</th>
                 <th class="num">RP Δ</th>
+                <th class="num" title="SiegeGG-style Rating 2.0 estimate from stats.cc telemetry (~ omits plant/disable telemetry)">Rating</th>
                 <th class="num">K–D</th>
                 <th class="num">A</th>
                 <th class="num">K/D</th>
@@ -288,6 +293,7 @@ function renderScoreboardContent(match, {
                         : '<span style="color:var(--text-muted)">—</span>'}
                     </td>
                     <td class="num">${formatVerifiedRpBadge(pl.rpDelta, pl.rpAfter, pl.isPlacement)}</td>
+                    <td class="num">${renderRatingPill(pl._ratingDetail, { compact: true })}</td>
                     <td class="num">
                       <strong>${pl.kills}–${pl.deaths}</strong>
                       ${multiTitle ? `<span class="sb-multi-pill mono" title="${esc(multiTitle)}">${pl.multikills.k5 ? '5K' : pl.multikills.k4 ? '4K' : '3K'}</span>` : ''}
@@ -301,7 +307,7 @@ function renderScoreboardContent(match, {
                     <td class="num" style="color:var(--text-secondary)">${pl.rounds > 0 ? `${srvPct.toFixed(0)}%` : '—'}</td>
                   </tr>
                 `;
-              }).join('') || '<tr><td colspan="12" class="empty-state">No players listed for this team.</td></tr>'}
+              }).join('') || '<tr><td colspan="13" class="empty-state">No players listed for this team.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -511,6 +517,7 @@ export async function openStatsCcMatchModal({
         const kd = fp && fp.deaths > 0 ? fp.kills / fp.deaths : (fp?.kills || 0);
         const hsPct = fp && fp.kills > 0 ? (fp.headshots / fp.kills) * 100 : null;
         const badge = fp ? resolveRankBadge(fp.rpAfter, fp.rankLabel) : null;
+        const fpRating = fp ? computeStatsCcPlayerRating(fp, loadedMatch.rounds || []).rating : null;
         onShareMatchCard({
           map: mapLabel,
           result: res,
@@ -523,6 +530,7 @@ export async function openStatsCcMatchModal({
           deaths: fp?.deaths ?? 0,
           assists: fp?.assists ?? 0,
           kd,
+          rating: fpRating,
           hsPct,
           kostPct: null,
           fkFd: fp ? `${fp.openingKills || 0}/${fp.openingDeaths || 0}` : '',

@@ -9,11 +9,12 @@ import {
   computeSquadChemistry,
   evaluateCheaterRadar,
   computeTradeAndComboSynergy,
-} from './profiles.js?v=22';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=22';
-import { renderOperatorIcon } from './operators.js?v=22';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=22';
-import { profileSubtabHref } from './router.js?v=22';
+} from './profiles.js?v=23';
+import { formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=23';
+import { profileSubtabHref } from './router.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -646,15 +647,15 @@ function renderOverviewSubTab(p, activeLiveRanks) {
 
   return `
     <div class="stat-ribbon stat-ribbon-5">
+      <div class="stat-cell" title="${esc(formatRatingTooltip(ov.ratingDetail))}">
+        <div class="stat-label">Siege Rating</div>
+        <div class="stat-value" style="color:${ov.ratingDetail.tier.color}">${ov.rating.toFixed(2)}</div>
+        <div class="stat-sub">${ov.ratingDetail.tier.label} · ${ov.multikillsTotal || 0} MK · ${ov.kpr.toFixed(2)} KPR</div>
+      </div>
       <div class="stat-cell">
         <div class="stat-label">Replay K/D</div>
         <div class="stat-value" style="color:${ov.kd >= 1.15 ? 'var(--good)' : ov.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.kd.toFixed(2)}</div>
-        <div class="stat-sub">${ov.kills}K / ${ov.deaths}D · ${ov.kpr.toFixed(2)} KPR</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">Headshot %</div>
-        <div class="stat-value" style="color:var(--atk)">${ov.hsPct.toFixed(1)}%</div>
-        <div class="stat-sub">${ov.headshots} headshots</div>
+        <div class="stat-sub">${ov.kills}K / ${ov.deaths}D · ${ov.hsPct.toFixed(0)}% HS</div>
       </div>
       <div class="stat-cell">
         <div class="stat-label">KOST</div>
@@ -726,7 +727,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Season-by-Season Breakdown</h2>
-          <div class="panel-sub">Replay stats paired with verified read-only stats.cc seasonal ranks</div>
+          <div class="panel-sub">Replay stats &amp; Siege Rating 2.0 paired with verified read-only stats.cc seasonal ranks</div>
         </div>
       </div>
       <div class="table-wrap">
@@ -737,6 +738,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
               <th class="num">Matches</th>
               <th class="num">W–L</th>
               <th class="num">Win %</th>
+              <th class="num" title="SiegeGG-style 9-factor Rating 2.0 (1.00 = average)">Rating</th>
               <th class="num">K/D</th>
               <th class="num">HS %</th>
               <th class="num">KOST</th>
@@ -754,6 +756,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
                   <td class="num">${s.matches}</td>
                   <td class="num">${s.wins}–${s.losses}</td>
                   <td class="num" style="color:${s.winPct >= 55 ? 'var(--good)' : s.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${s.winPct.toFixed(0)}%</td>
+                  <td class="num">${renderRatingPill(s.ratingDetail)}</td>
                   <td class="num" style="color:${s.kd >= 1.1 ? 'var(--good)' : s.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${s.kd.toFixed(2)}</td>
                   <td class="num">${s.hsPct.toFixed(0)}%</td>
                   <td class="num">${s.kostPct.toFixed(0)}%</td>
@@ -785,7 +788,10 @@ function renderOverviewSubTab(p, activeLiveRanks) {
         <div class="panel-body">
           <div class="split-grid">
             <div class="split-box atk">
-              <div class="split-box-head"><span class="tag tag-atk">ATTACK</span><span class="mono">${atk.rounds}R · ${atk.roundWinPct.toFixed(0)}% W</span></div>
+              <div class="split-box-head">
+                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-atk">ATTACK</span>${atk.rounds ? renderRatingPill(atk.ratingDetail, { compact: true }) : ''}</div>
+                <span class="mono">${atk.rounds}R · ${atk.roundWinPct.toFixed(0)}% W</span>
+              </div>
               <div class="split-metrics">
                 <div><span>K/D</span><strong class="mono">${atk.kd.toFixed(2)}</strong></div>
                 <div><span>HS %</span><strong class="mono">${atk.hsPct.toFixed(0)}%</strong></div>
@@ -796,7 +802,10 @@ function renderOverviewSubTab(p, activeLiveRanks) {
               </div>
             </div>
             <div class="split-box def">
-              <div class="split-box-head"><span class="tag tag-def">DEFENSE</span><span class="mono">${def.rounds}R · ${def.roundWinPct.toFixed(0)}% W</span></div>
+              <div class="split-box-head">
+                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-def">DEFENSE</span>${def.rounds ? renderRatingPill(def.ratingDetail, { compact: true }) : ''}</div>
+                <span class="mono">${def.rounds}R · ${def.roundWinPct.toFixed(0)}% W</span>
+              </div>
               <div class="split-metrics">
                 <div><span>K/D</span><strong class="mono">${def.kd.toFixed(2)}</strong></div>
                 <div><span>HS %</span><strong class="mono">${def.hsPct.toFixed(0)}%</strong></div>
@@ -814,7 +823,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Match-by-Match Trend</h2>
-            <div class="panel-sub">Amber = K/D · Cyan = KOST%</div>
+            <div class="panel-sub">Amber = Siege Rating (1.00 baseline) · Cyan = KOST%</div>
           </div>
         </div>
         <div class="panel-body">${renderTrendSVG(p.matchHistory)}</div>
@@ -825,13 +834,13 @@ function renderOverviewSubTab(p, activeLiveRanks) {
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Map Performance</h2>
-          <div class="panel-sub">Record, K/D, HS%, and KOST% per map</div>
+          <div class="panel-sub">Record, Siege Rating 2.0, K/D, HS%, and KOST% per map</div>
         </div>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Map</th><th class="num">W–L</th><th class="num">Rnd W%</th><th class="num">K/D</th><th class="num">HS %</th><th class="num">KOST</th></tr>
+            <tr><th>Map</th><th class="num">W–L</th><th class="num">Rnd W%</th><th class="num" title="SiegeGG-style 9-factor Rating 2.0 (1.00 = average)">Rating</th><th class="num">K/D</th><th class="num">HS %</th><th class="num">KOST</th></tr>
           </thead>
           <tbody>
             ${p.maps.map((m) => `
@@ -839,6 +848,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
                 <td><strong>${esc(m.map.replace(/Y\d+$/, ''))}</strong></td>
                 <td class="num">${m.wins}–${m.losses}</td>
                 <td class="num">${m.roundWinPct.toFixed(0)}%</td>
+                <td class="num">${renderRatingPill(m.ratingDetail)}</td>
                 <td class="num" style="color:${m.kd >= 1.1 ? 'var(--good)' : m.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${m.kd.toFixed(2)}</td>
                 <td class="num">${m.hsPct.toFixed(0)}%</td>
                 <td class="num">${m.kostPct.toFixed(0)}%</td>
@@ -1599,27 +1609,27 @@ function renderTrendSVG(history) {
   if (!history.length) return '<div class="empty-state">No matches to plot.</div>';
   const W = 520, H = 178, padL = 34, padR = 36, padT = 16, padB = 28;
   const pw = W - padL - padR, ph = H - padT - padB;
-  const maxKd = Math.max(2.5, ...history.map((h) => h.kd));
+  const maxRtg = Math.max(2.0, ...history.map((h) => h.rating || 1.0));
   const xAt = (i) => history.length === 1 ? padL + pw / 2 : padL + (i / (history.length - 1)) * pw;
-  const yKd = (v) => padT + (1 - Math.min(maxKd, v) / maxKd) * ph;
+  const yRtg = (v) => padT + (1 - Math.min(maxRtg, Math.max(0, v)) / maxRtg) * ph;
   const yKost = (v) => padT + (1 - Math.min(100, v) / 100) * ph;
 
-  const kdPath = history.map((h, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(1)} ${yKd(h.kd).toFixed(1)}`).join(' ');
+  const rtgPath = history.map((h, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(1)} ${yRtg(h.rating || 0).toFixed(1)}`).join(' ');
   const kostPath = history.map((h, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(1)} ${yKost(h.kostPct).toFixed(1)}`).join(' ');
 
   return `
     <svg class="svg-chart" viewBox="0 0 ${W} ${H}">
-      ${[0, 1, 2].map((v) => v <= maxKd ? `
-        <line x1="${padL}" y1="${yKd(v)}" x2="${W - padR}" y2="${yKd(v)}" stroke="rgba(216,228,242,0.08)" stroke-dasharray="${v === 1 ? '' : '3 3'}" />
-        <text x="${padL - 6}" y="${yKd(v) + 4}" text-anchor="end" fill="#68778a" font-size="10" font-family="JetBrains Mono, monospace">${v.toFixed(1)}</text>
+      ${[0, 0.5, 1.0, 1.5, 2.0].map((v) => v <= maxRtg ? `
+        <line x1="${padL}" y1="${yRtg(v)}" x2="${W - padR}" y2="${yRtg(v)}" stroke="${v === 1.0 ? 'rgba(236,154,41,0.28)' : 'rgba(216,228,242,0.08)'}" stroke-dasharray="${v === 1.0 ? '' : '3 3'}" />
+        <text x="${padL - 6}" y="${yRtg(v) + 4}" text-anchor="end" fill="${v === 1.0 ? '#ec9a29' : '#68778a'}" font-size="10" font-family="JetBrains Mono, monospace">${v.toFixed(1)}</text>
       ` : '').join('')}
       <text x="${W - padR + 6}" y="${yKost(100) + 4}" fill="#2fa0ea" font-size="9.5" font-family="JetBrains Mono, monospace">100%</text>
       <text x="${W - padR + 6}" y="${yKost(50) + 4}" fill="#2fa0ea" font-size="9.5" font-family="JetBrains Mono, monospace">50%</text>
-      ${history.length > 1 ? `<path d="${kostPath}" fill="none" stroke="#2fa0ea" stroke-width="2" stroke-opacity="0.75" />` : ''}
-      ${history.length > 1 ? `<path d="${kdPath}" fill="none" stroke="#ec9a29" stroke-width="2.2" />` : ''}
+      ${history.length > 1 ? `<path d="${kostPath}" fill="none" stroke="#2fa0ea" stroke-width="2" stroke-opacity="0.72" />` : ''}
+      ${history.length > 1 ? `<path d="${rtgPath}" fill="none" stroke="#ec9a29" stroke-width="2.2" />` : ''}
       ${history.map((h, i) => `
-        <circle cx="${xAt(i).toFixed(1)}" cy="${yKd(h.kd).toFixed(1)}" r="4.5" fill="${h.result === 'W' ? '#2ec27e' : h.result === 'L' ? '#e25555' : '#9aa8ba'}" stroke="#0c0f13" stroke-width="1.5">
-          <title>${esc(h.season)} ${esc(h.map)} (${h.scoreStr}): ${h.kills}-${h.deaths} (${h.kd.toFixed(2)} K/D, ${h.kostPct.toFixed(0)}% KOST)</title>
+        <circle cx="${xAt(i).toFixed(1)}" cy="${yRtg(h.rating || 0).toFixed(1)}" r="4.5" fill="${h.result === 'W' ? '#2ec27e' : h.result === 'L' ? '#e25555' : '#9aa8ba'}" stroke="#0c0f13" stroke-width="1.5">
+          <title>${esc(h.season)} ${esc(h.map)} (${h.scoreStr}): ${(h.rating || 0).toFixed(2)} Rating · ${h.kills}-${h.deaths} (${h.kd.toFixed(2)} K/D, ${h.kostPct.toFixed(0)}% KOST)</title>
         </circle>
         <text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#68778a" font-size="9.5" font-family="JetBrains Mono, monospace">M${i + 1}</text>
       `).join('')}

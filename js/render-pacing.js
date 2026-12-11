@@ -1,6 +1,6 @@
 // render-pacing.js — Throw & Clutch Audit (#1), Time-to-Plant Distribution, Round Pacing Bars & Bombsite Clusters
 
-import { renderOperatorIcon } from './operators.js?v=22';
+import { renderOperatorIcon } from './operators.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

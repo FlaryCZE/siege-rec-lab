@@ -5449,4 +5449,107 @@ button.scrubber-tick.tick-plant:hover {
   .hmr-perf, .hmr-right { grid-column: 1 / -1; justify-content: space-between; }
   .canvas-stage canvas { height: 420px; }
   .bar-row { grid-template-columns: 100px minmax(0, 1fr) 64px; }
+  .info-rating-grid { grid-template-columns: 1fr; }
 }
+
+/* --- Siege Rating 2.0 Pills & Info Methodology Grid --- */
+.rating-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  cursor: help;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating-pill.rating-compact {
+  min-width: 38px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border-radius: 5px;
+}
+
+.rating-pill .rating-est {
+  opacity: 0.65;
+  font-weight: 600;
+  margin-right: -1px;
+}
+
+.rating-pill .rating-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.rating-pill.rating-elite {
+  color: #34d399;
+  background: rgba(46, 194, 126, 0.16);
+  border-color: rgba(46, 194, 126, 0.42);
+}
+
+.rating-pill.rating-good {
+  color: #6ee7b7;
+  background: rgba(46, 194, 126, 0.09);
+  border-color: rgba(46, 194, 126, 0.26);
+}
+
+.rating-pill.rating-avg {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.rating-pill.rating-below {
+  color: var(--warn);
+  background: rgba(236, 154, 41, 0.11);
+  border-color: rgba(236, 154, 41, 0.3);
+}
+
+.rating-pill.rating-poor {
+  color: var(--bad);
+  background: rgba(226, 85, 85, 0.13);
+  border-color: rgba(226, 85, 85, 0.34);
+}
+
+.info-rating-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.info-rating-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--border-subtle);
+}
+
+.info-rating-item strong {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.info-rating-item span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 960px) {
+  .info-rating-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+

@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=22';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=22';
-import { createDemoDataset } from './sample-data.js?v=22';
-import { computeAnalytics } from './analytics.js?v=22';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=23';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=23';
+import { createDemoDataset } from './sample-data.js?v=23';
+import { computeAnalytics } from './analytics.js?v=23';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -13,7 +13,7 @@ import {
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
   loadAccentTheme, saveAccentTheme,
-} from './storage.js?v=22';
+} from './storage.js?v=23';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -21,23 +21,23 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc, computeLobbyRanksFromCcMatch,
-} from './cloud.js?v=22';
-import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=22';
-import { renderHomeView } from './render-home.js?v=22';
-import { renderMatchLogView } from './render-matchlog.js?v=22';
-import { renderProfilesView } from './render-profiles.js?v=22';
-import { renderOverview } from './render-overview.js?v=22';
-import { renderHeatmapView } from './render-heatmap.js?v=22';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=22';
-import { renderWeaponsView } from './render-weapons.js?v=22';
-import { renderPacingView } from './render-pacing.js?v=22';
-import { renderIntelView } from './render-intel.js?v=22';
-import { renderInfoView } from './render-info.js?v=22';
-import { renderCompareView } from './render-compare.js?v=22';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=22';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=22';
-import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=22';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=22';
+} from './cloud.js?v=23';
+import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=23';
+import { renderHomeView } from './render-home.js?v=23';
+import { renderMatchLogView } from './render-matchlog.js?v=23';
+import { renderProfilesView } from './render-profiles.js?v=23';
+import { renderOverview } from './render-overview.js?v=23';
+import { renderHeatmapView } from './render-heatmap.js?v=23';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=23';
+import { renderWeaponsView } from './render-weapons.js?v=23';
+import { renderPacingView } from './render-pacing.js?v=23';
+import { renderIntelView } from './render-intel.js?v=23';
+import { renderInfoView } from './render-info.js?v=23';
+import { renderCompareView } from './render-compare.js?v=23';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=23';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=23';
+import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=23';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=23';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -87,7 +87,7 @@ const state = {
     perspective: '',
     expandedKey: null,
   },
-  scoreboardSort: { key: 'kostPct', dir: 'desc' },
+  scoreboardSort: { key: 'rating', dir: 'desc' },
   heatmap: {
     map: null,
     layer: 'deaths',
@@ -1028,6 +1028,7 @@ function handleShareProfileCard(profileObj, profile, activeLiveRanks) {
       winPct,
       kd,
       kdSub,
+      rating: useReplay ? profile.overall.rating : null,
       hsPct: useReplay ? profile.overall.hsPct : null,
       entrySub: useReplay ? `Entry ${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff} (${profile.overall.openingKills}/${profile.overall.openingDeaths})` : '',
       kostPct: useReplay ? profile.overall.kostPct : null,

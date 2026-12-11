@@ -6,10 +6,11 @@ import {
   getAllKnownPlayers,
   computeMapBanPool,
   canonicalMapName,
-} from './profiles.js?v=22';
-import { renderOperatorIcon } from './operators.js?v=22';
-import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=22';
-import { compareSubtabHref } from './router.js?v=22';
+} from './profiles.js?v=23';
+import { renderRatingPill } from './analytics.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=23';
+import { compareSubtabHref } from './router.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -132,6 +133,7 @@ function renderDeltaRows(labelA, profA, labelB, profB) {
   const a = profA.overall;
   const b = profB.overall;
   const metrics = [
+    { label: 'Siege Rating 2.0', va: a.rating || 0, vb: b.rating || 0, fmt: (v) => v.toFixed(2), diffFmt: (d) => `${d >= 0 ? '+' : ''}${d.toFixed(2)}`, max: Math.max(1.8, a.rating || 0, b.rating || 0) },
     { label: 'Match Win %', va: profA.matchWinPct, vb: profB.matchWinPct, fmt: (v) => `${v.toFixed(0)}%`, diffFmt: (d) => `${d >= 0 ? '+' : ''}${d.toFixed(0)}%`, max: 100 },
     { label: 'K/D Ratio', va: a.kd, vb: b.kd, fmt: (v) => v.toFixed(2), diffFmt: (d) => `${d >= 0 ? '+' : ''}${d.toFixed(2)}`, max: Math.max(2, a.kd, b.kd) },
     { label: 'KOST %', va: a.kostPct, vb: b.kostPct, fmt: (v) => `${v.toFixed(0)}%`, diffFmt: (d) => `${d >= 0 ? '+' : ''}${d.toFixed(0)}%`, max: 100 },
@@ -406,7 +408,10 @@ function renderH2HSubTab(dataset, state, cmp, playerPool, tracked, allSeasons) {
           <div class="panel-body">
             <div class="h2h-banner">
               <div class="h2h-banner-side a">
-                <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelA)}"` : ''}>${esc(labelA)}</strong>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelA)}"` : ''}>${esc(labelA)}</strong>
+                  ${profA?.found ? renderRatingPill(profA.overall.ratingDetail, { compact: true }) : ''}
+                </div>
                 <div class="mono" style="font-size:11px;color:var(--text-secondary)">
                   ${profA?.found ? `${profA.matchesWon}W–${profA.matchesLost}L · ${profA.overall.rounds}R` : 'No replay data'}
                   ${rankA ? `<span class="rank-inline" style="margin-left:6px">${renderRankIcon(rankA.label, 16)}${esc(rankA.label)}</span>` : ''}
@@ -414,7 +419,10 @@ function renderH2HSubTab(dataset, state, cmp, playerPool, tracked, allSeasons) {
               </div>
               <span class="mono" style="color:var(--text-muted);font-size:11px;font-weight:700">VS</span>
               <div class="h2h-banner-side b">
-                <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelB)}"` : ''}>${esc(labelB)}</strong>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+                  ${profB?.found ? renderRatingPill(profB.overall.ratingDetail, { compact: true }) : ''}
+                  <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelB)}"` : ''}>${esc(labelB)}</strong>
+                </div>
                 <div class="mono" style="font-size:11px;color:var(--text-secondary)">
                   ${profB?.found ? `${profB.matchesWon}W–${profB.matchesLost}L · ${profB.overall.rounds}R` : 'No replay data'}
                   ${rankB ? `<span class="rank-inline" style="margin-left:6px">${renderRankIcon(rankB.label, 16)}${esc(rankB.label)}</span>` : ''}

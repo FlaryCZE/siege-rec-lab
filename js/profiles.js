@@ -1,8 +1,8 @@
 // profiles.js — Multi-alias Player Profile analytics engine (e.g., Flary.RJCT, UncleRemix + TotallyNotRemix)
 // Computes per-season breakdowns, ATK/DEF splits, signature weapons/operators, maps, trends, and Ranked 2.0 RP.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=22';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=22';
+import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills, computeSiegeRating } from './analytics.js?v=23';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=23';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {
@@ -99,15 +99,23 @@ function emptySplit() {
   return {
     rounds: 0, roundWins: 0, kills: 0, deaths: 0, headshots: 0,
     kostRounds: 0, survivedRounds: 0, openingKills: 0, openingDeaths: 0,
-    trades: 0, tradedDeaths: 0, clutchesWon: 0, clutchesAttempted: 0,
-    plants: 0, disables: 0, adsKills: 0, hipKills: 0, reloads: 0,
+    untradedOpeningKills: 0, untradedOpeningDeaths: 0,
+    trades: 0, tradedDeaths: 0, killsTraded: 0,
+    clutchesWon: 0, clutchesAttempted: 0,
+    plants: 0, disables: 0, teamKills: 0,
+    k2: 0, k3: 0, k4: 0, k5: 0,
+    adsKills: 0, hipKills: 0, reloads: 0,
     pings: 0, camWatchSec: 0, surviveHpSum: 0, surviveHpCount: 0,
   };
 }
 
 function finalizeSplit(s) {
+  const ratingDetail = computeSiegeRating(s, { mode: 'full' });
   return {
     ...s,
+    rating: ratingDetail.rating ?? 0,
+    ratingDetail,
+    multikillsTotal: (s.k2 || 0) + (s.k3 || 0) + (s.k4 || 0) + (s.k5 || 0),
     roundWinPct: s.rounds ? (s.roundWins / s.rounds) * 100 : 0,
     kd: s.deaths ? s.kills / s.deaths : s.kills,
     kpr: s.rounds ? s.kills / s.rounds : 0,
@@ -191,7 +199,13 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
           b.headshots += st.headshots;
           b.openingKills += st.openingKills;
           b.openingDeaths += st.openingDeaths;
+          b.untradedOpeningKills += st.openingKills;
+          b.untradedOpeningDeaths += st.openingDeaths;
           b.trades += st.trades;
+          if (st.kills === 2) b.k2++;
+          else if (st.kills === 3) b.k3++;
+          else if (st.kills === 4) b.k4++;
+          else if (st.kills >= 5) b.k5++;
           if (st.survived) b.survivedRounds++;
           if (st.clutch > 0) {
             b.clutchesAttempted++;
@@ -262,10 +276,12 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
         }
       }
 
+      let myRoundKills = 0;
       for (let i = 0; i < roundKills.length; i++) {
         const k = roundKills[i];
         if (k.player === pl) {
           kFlag = true;
+          myRoundKills++;
           opStat.kills++;
           if (k.headshot) opStat.headshots++;
           const kPos = getPositionAt(r, pl, k.t);
@@ -279,11 +295,27 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
             const pvo = r.playerMap.get(pr.target);
             if (pr.player === k.target && pvo && pvo.team === pObj.team && pr.target !== pl) { traded = true; break; }
           }
+          let wasKillTraded = false;
+          const victimObj = r.playerMap.get(k.target);
+          if (victimObj) {
+            for (let j = i + 1; j < roundKills.length && roundKills[j].t - k.t <= 5.0; j++) {
+              const nxt = roundKills[j];
+              const nko = r.playerMap.get(nxt.player);
+              if (nxt.target === pl && nko && nko.team === victimObj.team && nxt.player !== k.target) {
+                wasKillTraded = true;
+                break;
+              }
+            }
+          }
           for (const b of [overall, sideBucket, mSplit]) {
             b.kills++;
             if (k.headshot) b.headshots++;
-            if (i === 0) b.openingKills++;
+            if (i === 0) {
+              b.openingKills++;
+              if (!wasKillTraded) b.untradedOpeningKills++;
+            }
             if (traded) b.trades++;
+            if (wasKillTraded) b.killsTraded++;
             if (kPost?.ads) b.adsKills++; else b.hipKills++;
           }
           if (kPost) {
@@ -311,12 +343,29 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
           if (wasTraded) tFlag = true;
           for (const b of [overall, sideBucket, mSplit]) {
             b.deaths++;
-            if (i === 0) b.openingDeaths++;
+            if (i === 0) {
+              b.openingDeaths++;
+              if (!wasTraded) b.untradedOpeningDeaths++;
+            }
             if (wasTraded) b.tradedDeaths++;
           }
         }
       }
 
+      if (myRoundKills >= 2) {
+        for (const b of [overall, sideBucket, mSplit]) {
+          if (myRoundKills === 2) b.k2++;
+          else if (myRoundKills === 3) b.k3++;
+          else if (myRoundKills === 4) b.k4++;
+          else if (myRoundKills >= 5) b.k5++;
+        }
+      }
+
+      for (const tk of resolvedKills.teamKills) {
+        if (tk.player === pl && tk.target !== pl) {
+          for (const b of [overall, sideBucket, mSplit]) b.teamKills++;
+        }
+      }
       for (const extraDeath of roundExtraDeaths) {
         if (extraDeath.target === pl) {
           opStat.deaths++;
@@ -357,10 +406,41 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     else if (myScore < oppScore) { result = 'L'; matchesLost++; }
     else matchesDrawn++;
 
+    const addRatingCounters = (dst, src) => {
+      dst.rounds += src.rounds;
+      dst.roundWins += src.roundWins;
+      dst.kills += src.kills;
+      dst.deaths += src.deaths;
+      dst.headshots += src.headshots;
+      dst.kostRounds += src.kostRounds;
+      dst.survivedRounds += src.survivedRounds;
+      dst.openingKills += src.openingKills;
+      dst.openingDeaths += src.openingDeaths;
+      dst.untradedOpeningKills += src.untradedOpeningKills;
+      dst.untradedOpeningDeaths += src.untradedOpeningDeaths;
+      dst.trades += src.trades;
+      dst.tradedDeaths += src.tradedDeaths;
+      dst.killsTraded += src.killsTraded;
+      dst.clutchesWon += src.clutchesWon;
+      dst.plants += src.plants;
+      dst.disables += src.disables;
+      dst.teamKills += src.teamKills;
+      dst.k2 += src.k2;
+      dst.k3 += src.k3;
+      dst.k4 += src.k4;
+      dst.k5 += src.k5;
+    };
+
     const mapName = m.map || 'UnknownMap';
-    const ms = maps.get(mapName) || { map: mapName, matches: 0, wins: 0, losses: 0, rounds: 0, roundWins: 0, kills: 0, deaths: 0, headshots: 0, kostRounds: 0 };
+    const ms = maps.get(mapName) || {
+      map: mapName, matches: 0, wins: 0, losses: 0,
+      rounds: 0, roundWins: 0, kills: 0, deaths: 0, headshots: 0, kostRounds: 0,
+      survivedRounds: 0, openingKills: 0, openingDeaths: 0, untradedOpeningKills: 0, untradedOpeningDeaths: 0,
+      trades: 0, tradedDeaths: 0, killsTraded: 0, clutchesWon: 0, plants: 0, disables: 0, teamKills: 0,
+      k2: 0, k3: 0, k4: 0, k5: 0,
+    };
     ms.matches++; if (result === 'W') ms.wins++; else if (result === 'L') ms.losses++;
-    ms.rounds += mSplit.rounds; ms.roundWins += mSplit.roundWins; ms.kills += mSplit.kills; ms.deaths += mSplit.deaths; ms.headshots += mSplit.headshots; ms.kostRounds += mSplit.kostRounds;
+    addRatingCounters(ms, mSplit);
     maps.set(mapName, ms);
 
     const seasonKey = m.season || 'Unknown';
@@ -368,12 +448,14 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     const ss = seasonsMap.get(seasonKey) || {
       season: seasonKey, matches: 0, wins: 0, losses: 0, draws: 0,
       rounds: 0, roundWins: 0, kills: 0, deaths: 0, headshots: 0, kostRounds: 0,
+      survivedRounds: 0, openingKills: 0, openingDeaths: 0, untradedOpeningKills: 0, untradedOpeningDeaths: 0,
+      trades: 0, tradedDeaths: 0, killsTraded: 0, clutchesWon: 0, plants: 0, disables: 0, teamKills: 0,
+      k2: 0, k3: 0, k4: 0, k5: 0,
       netRp: 0, rpEntries: 0,
     };
     ss.matches++;
     if (result === 'W') ss.wins++; else if (result === 'L') ss.losses++; else ss.draws++;
-    ss.rounds += mSplit.rounds; ss.roundWins += mSplit.roundWins;
-    ss.kills += mSplit.kills; ss.deaths += mSplit.deaths; ss.headshots += mSplit.headshots; ss.kostRounds += mSplit.kostRounds;
+    addRatingCounters(ss, mSplit);
     if (rpDelta !== null) { ss.netRp += rpDelta; ss.rpEntries++; }
     seasonsMap.set(seasonKey, ss);
 
@@ -423,8 +505,11 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       const startRp = getSeasonStartRp(rpStore, profileKeyName, ss.season);
       const curRp = seasonCurRp.has(ss.season) ? seasonCurRp.get(ss.season) : null;
       const peakRp = seasonPeakRp.has(ss.season) ? seasonPeakRp.get(ss.season) : null;
+      const ratingDetail = computeSiegeRating(ss, { mode: 'full' });
       return {
         ...ss,
+        rating: ratingDetail.rating ?? 0,
+        ratingDetail,
         winPct: ss.matches ? (ss.wins / ss.matches) * 100 : 0,
         kd: ss.deaths ? ss.kills / ss.deaths : ss.kills,
         hsPct: ss.kills ? (ss.headshots / ss.kills) * 100 : 0,
@@ -473,7 +558,19 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       .map((o) => ({ ...o, winPct: o.picks ? (o.wins / o.picks) * 100 : 0, kd: o.deaths ? o.kills / o.deaths : o.kills, hsPct: o.kills ? (o.headshots / o.kills) * 100 : 0 }))
       .sort((a, b) => b.picks - a.picks || b.winPct - a.winPct),
     maps: Array.from(maps.values())
-      .map((mp) => ({ ...mp, winPct: mp.matches ? (mp.wins / mp.matches) * 100 : 0, roundWinPct: mp.rounds ? (mp.roundWins / mp.rounds) * 100 : 0, kd: mp.deaths ? mp.kills / mp.deaths : mp.kills, hsPct: mp.kills ? (mp.headshots / mp.kills) * 100 : 0, kostPct: mp.rounds ? (mp.kostRounds / mp.rounds) * 100 : 0 }))
+      .map((mp) => {
+        const ratingDetail = computeSiegeRating(mp, { mode: 'full' });
+        return {
+          ...mp,
+          rating: ratingDetail.rating ?? 0,
+          ratingDetail,
+          winPct: mp.matches ? (mp.wins / mp.matches) * 100 : 0,
+          roundWinPct: mp.rounds ? (mp.roundWins / mp.rounds) * 100 : 0,
+          kd: mp.deaths ? mp.kills / mp.deaths : mp.kills,
+          hsPct: mp.kills ? (mp.headshots / mp.kills) * 100 : 0,
+          kostPct: mp.rounds ? (mp.kostRounds / mp.rounds) * 100 : 0,
+        };
+      })
       .sort((a, b) => b.matches - a.matches || b.winPct - a.winPct),
     rangeBrackets,
     posture,

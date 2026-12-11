@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 
 import { parseCSV, normalizeRound, organizeDataset, mergeDatasets, removeMatchFromDataset, parseReplayDateTime } from '../js/parser.js';
 import { createDemoDataset } from '../js/sample-data.js';
-import { computeAnalytics } from '../js/analytics.js';
+import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, formatRatingTooltip } from '../js/analytics.js';
 import {
   computePlayerProfile,
   resolveProfileLabelsInDataset,
@@ -475,6 +475,114 @@ console.log('✓ CSV parser verified');
   assert.equal(banPool.autoBans[0].map, 'Lair', 'Expected Lair as top auto-ban');
 
   console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry, Cheater Radar, Swings, Synergy, Map Bans & Hash Router verified`);
+}
+
+// 4e. Verify SiegeGG-style Rating 2.0 (9-factor full mode + stats.cc partial fallback + untraded opening / multikill / TK rules)
+{
+  const avg = computeSiegeRating({
+    rounds: 9, kills: 6, deaths: 6, kostRounds: 6, survivedRounds: 3,
+    untradedOpeningKills: 0, untradedOpeningDeaths: 0, k2: 2, k3: 0, k4: 0, k5: 0,
+    clutchesWon: 0, tradedDeaths: 1, killsTraded: 1, plants: 1, disables: 0, teamKills: 0,
+  });
+  assert.ok(avg.rating >= 0.94 && avg.rating <= 1.06, `Expected average player near 1.00, got ${avg.rating}`);
+  assert.equal(avg.tier.id, 'avg');
+  assert.ok(formatRatingTooltip(avg).includes('Siege Rating'), 'Expected formatted rating tooltip');
+
+  const support = computeSiegeRating({
+    rounds: 9, kills: 5, deaths: 5, kostRounds: 7, survivedRounds: 4,
+    untradedOpeningKills: 0, untradedOpeningDeaths: 0, k2: 1, k3: 0, k4: 0, k5: 0,
+    clutchesWon: 0, tradedDeaths: 1, killsTraded: 0, plants: 2, disables: 0, teamKills: 0,
+  });
+  assert.ok(support.rating >= 1.08, `Strong support (5-5, 78% KOST, 2 plants) should beat 1.08, got ${support.rating}`);
+
+  const mvp = computeSiegeRating({
+    rounds: 9, kills: 12, deaths: 5, kostRounds: 8, survivedRounds: 4,
+    untradedOpeningKills: 2, untradedOpeningDeaths: 0, k2: 2, k3: 1, k4: 0, k5: 0,
+    clutchesWon: 1, tradedDeaths: 1, killsTraded: 0, plants: 0, disables: 0, teamKills: 0,
+  });
+  assert.ok(mvp.rating >= 1.40, `MVP carry should exceed 1.40, got ${mvp.rating}`);
+  assert.equal(mvp.tier.id, 'elite');
+
+  const rough = computeSiegeRating({
+    rounds: 8, kills: 2, deaths: 7, kostRounds: 3, survivedRounds: 1,
+    untradedOpeningKills: 0, untradedOpeningDeaths: 2, k2: 0, k3: 0, k4: 0, k5: 0,
+    clutchesWon: 0, tradedDeaths: 0, killsTraded: 1, plants: 0, disables: 0, teamKills: 0,
+  });
+  assert.ok(rough.rating < 0.70 && rough.rating >= 0.05, `Rough game should score <0.70, got ${rough.rating}`);
+  assert.equal(rough.tier.id, 'poor');
+
+  const withTk = computeSiegeRating({
+    rounds: 9, kills: 6, deaths: 6, kostRounds: 6, survivedRounds: 3,
+    untradedOpeningKills: 0, untradedOpeningDeaths: 0, k2: 2, k3: 0, k4: 0, k5: 0,
+    clutchesWon: 0, tradedDeaths: 1, killsTraded: 1, plants: 1, disables: 0, teamKills: 2,
+  });
+  assert.ok(withTk.rating < avg.rating - 0.08, `2 teamkills must meaningfully reduce rating (${withTk.rating} vs ${avg.rating})`);
+
+  const emptyR = computeSiegeRating({ rounds: 0 });
+  assert.equal(emptyR.rating, null);
+
+  // Verify untraded vs traded opening kills + multikills + TK tracking directly in computeAnalytics
+  const toRows = (cols, list) => [cols, ...list.map((o) => cols.map((c) => (o[c] === undefined ? '' : String(o[c]))))];
+  const pCols = ['player', 'team', 'side', 'operator'];
+  const eCols = ['t', 'type', 'player', 'target', 'weapon', 'headshot'];
+  const tradedOpenRound = normalizeRound({
+    matchKey: 'Match-Rating-Test',
+    roundKey: 'round-01',
+    roundInfo: { map: 'Oregon', season: 'Y11S4', round: 1, winner_team: 0, score_before: { team0: 0, team1: 0 }, score_after: { team0: 1, team1: 0 } },
+    identity: {
+      players: [
+        { player: 'P1', name: 'EntryTraded', profile_id: 'pid-r1' },
+        { player: 'P2', name: 'RefragAce', profile_id: 'pid-r2' },
+        { player: 'P6', name: 'DefOne', profile_id: 'pid-r6' },
+        { player: 'P7', name: 'DefTrader', profile_id: 'pid-r7' },
+        { player: 'P8', name: 'DefThree', profile_id: 'pid-r8' },
+      ],
+    },
+    tables: {
+      players: toRows(pCols, [
+        { player: 'P1', team: 0, side: 'attack', operator: 'ASH' },
+        { player: 'P2', team: 0, side: 'attack', operator: 'BUCK' },
+        { player: 'P6', team: 1, side: 'defense', operator: 'MUTE' },
+        { player: 'P7', team: 1, side: 'defense', operator: 'SMOKE' },
+        { player: 'P8', team: 1, side: 'defense', operator: 'AZAMI' },
+      ]),
+      events: toRows(eCols, [
+        // Opening kill by P1 on P6, traded 2s later by P7 -> must NOT count as untraded opening pick!
+        { t: 40, type: 'kill', player: 'P1', target: 'P6', weapon: 'R4-C', headshot: 'true' },
+        { t: 42, type: 'kill', player: 'P7', target: 'P1', weapon: 'FMG-9', headshot: 'false' },
+        // P2 gets a 2K (trades P7 and kills P8)
+        { t: 44, type: 'kill', player: 'P2', target: 'P7', weapon: 'C8-SFW', headshot: 'true' },
+        { t: 60, type: 'kill', player: 'P2', target: 'P8', weapon: 'C8-SFW', headshot: 'false' },
+      ]),
+    },
+  });
+  const rtDs = organizeDataset([tradedOpenRound]);
+  const rtAn = computeAnalytics(rtDs.rounds);
+  const pEntry = rtAn.scoreboard.find((x) => rtDs.matches[0].identities.get(x.player) === 'EntryTraded');
+  const pRefrag = rtAn.scoreboard.find((x) => rtDs.matches[0].identities.get(x.player) === 'RefragAce');
+  assert.equal(pEntry.openingKills, 1);
+  assert.equal(pEntry.untradedOpeningKills, 0, 'Traded opening kill within 5s must NOT count as untraded opening pick');
+  assert.equal(pEntry.killsTraded, 1, 'Traded kill must increment killsTraded');
+  assert.equal(pRefrag.k2, 1, '2 kills in one round must increment k2');
+  assert.ok(pRefrag.rating > pEntry.rating, '2K round winner must outrate 1-for-1 traded entry');
+
+  // Verify stats.cc partial fallback estimate (omits objectives without penalty)
+  const ccEst = computeStatsCcPlayerRating({
+    profileId: 'pid-cc', rounds: 8, kills: 8, deaths: 5, survivals: 3,
+    openingKills: 2, openingDeaths: 1, trades: 2, clutchesWon: 1,
+    multikills: { k2: 2, k3: 0, k4: 0, k5: 0 }, teamKills: 0,
+  }, []);
+  assert.equal(ccEst.mode, 'statscc');
+  assert.ok(ccEst.rating > 1.15, `Expected strong stats.cc rating >1.15, got ${ccEst.rating}`);
+  assert.equal(ccEst.components.find((c) => c.key === 'objectives').delta, 0, 'stats.cc estimate must not penalize missing plant telemetry');
+
+  // Verify demo scoreboard sorted by rating & profile/maps/seasons have ratings
+  for (let i = 1; i < stats.scoreboard.length; i++) {
+    assert.ok(stats.scoreboard[i - 1].rating >= stats.scoreboard[i].rating, 'Demo scoreboard must default-sort descending by Siege Rating');
+  }
+  assert.ok(flary.overall.rating > 0 && flary.attack.rating > 0 && flary.defense.rating > 0, 'Profile overall/atk/def must have Siege Rating');
+  assert.ok(flary.seasons.every((s) => s.rating > 0) && flary.maps.every((m) => m.rating > 0), 'Every season and map row must have Siege Rating');
+  console.log(`✓ SiegeGG-style Rating 2.0 verified: Avg=${avg.rating.toFixed(2)}, Support=${support.rating.toFixed(2)}, MVP=${mvp.rating.toFixed(2)}, Rough=${rough.rating.toFixed(2)}, stats.cc est=${ccEst.rating.toFixed(2)}`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

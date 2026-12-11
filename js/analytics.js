@@ -1,7 +1,222 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
-import { detectBombSite } from './map-blueprints.js?v=22';
+import { detectBombSite } from './map-blueprints.js?v=23';
+
+// ---- SiegeGG-Style Rating 2.0 Engine ----
+// Standardized 9-factor composite rating centered at 1.00, modeled on SiegeGG's
+// Rating 2.0 architecture: KPR, KOST, Survival, Untraded Opening Picks/Picked,
+// Multikills, Clutches, Trade Differential, Objectives (Plants + Disables), and Teamkills.
+export const SIEGE_RATING_WEIGHTS = {
+  kpr:         { mean: 0.70,  std: 0.28,  weight: 0.140, label: 'KPR' },
+  kost:        { mean: 0.65,  std: 0.15,  weight: 0.105, label: 'KOST' },
+  srv:         { mean: 0.31,  std: 0.15,  weight: 0.065, label: 'Survival' },
+  openingDiff: { mean: 0.00,  std: 0.14,  weight: 0.060, label: 'Untraded Entry' },
+  multikills:  { mean: 0.20,  std: 0.22,  weight: 0.055, label: 'Multikills' },
+  clutches:    { mean: 0.025, std: 0.065, weight: 0.045, label: 'Clutches' },
+  tradeDiff:   { mean: 0.00,  std: 0.14,  weight: 0.035, label: 'Trade Diff' },
+  objectives:  { mean: 0.07,  std: 0.11,  weight: 0.045, label: 'Objectives' },
+  teamKills:   { penaltyPerRound: 0.55,                  label: 'Teamkills' },
+};
+
+function clampNum(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function escHtmlAttr(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+export function getRatingTier(rating) {
+  if (rating === null || rating === undefined || !Number.isFinite(rating)) {
+    return { id: 'none', label: '—', color: 'var(--text-muted)' };
+  }
+  if (rating >= 1.25) return { id: 'elite', label: 'MVP', color: 'var(--good)' };
+  if (rating >= 1.08) return { id: 'good', label: 'Strong', color: '#4ade80' };
+  if (rating >= 0.92) return { id: 'avg', label: 'Average', color: 'var(--text-primary)' };
+  if (rating >= 0.78) return { id: 'below', label: 'Below Avg', color: 'var(--warn)' };
+  return { id: 'poor', label: 'Rough', color: 'var(--bad)' };
+}
+
+export function computeSiegeRating(stats, { mode = 'full' } = {}) {
+  const rounds = Number(stats?.rounds || 0);
+  if (!Number.isFinite(rounds) || rounds <= 0) {
+    return { rating: null, tier: getRatingTier(null), mode, rounds: 0, components: [] };
+  }
+
+  const W = SIEGE_RATING_WEIGHTS;
+  const isPartial = mode === 'statscc';
+
+  const kills = Number(stats.kills || 0);
+  const kprVal = kills / rounds;
+
+  const kostFrac = stats.kostFrac !== undefined && stats.kostFrac !== null
+    ? clampNum(Number(stats.kostFrac), 0, 1)
+    : clampNum(Number(stats.kostRounds || 0) / rounds, 0, 1);
+
+  const srvFrac = stats.srvFrac !== undefined && stats.srvFrac !== null
+    ? clampNum(Number(stats.srvFrac), 0, 1)
+    : clampNum(Number(stats.survivedRounds ?? stats.survivals ?? 0) / rounds, 0, 1);
+
+  const hasUntraded = !isPartial && (
+    stats.untradedOpeningKills !== undefined || stats.untradedOpeningDeaths !== undefined
+  );
+  const uok = hasUntraded ? Number(stats.untradedOpeningKills || 0) : Number(stats.openingKills || 0) * 0.75;
+  const uod = hasUntraded ? Number(stats.untradedOpeningDeaths || 0) : Number(stats.openingDeaths || 0) * 0.75;
+  const openingDiffVal = (uok - uod) / rounds;
+
+  const k2 = Number(stats.k2 ?? stats.multikills?.k2 ?? 0);
+  const k3 = Number(stats.k3 ?? stats.multikills?.k3 ?? 0);
+  const k4 = Number(stats.k4 ?? stats.multikills?.k4 ?? 0);
+  const k5 = Number(stats.k5 ?? stats.multikills?.k5 ?? 0);
+  const mkWeighted = k2 * 1.0 + k3 * 2.2 + k4 * 3.6 + k5 * 5.0;
+  const mkRate = mkWeighted / rounds;
+  const mkCount = k2 + k3 + k4 + k5;
+
+  const clutchesWon = Number(stats.clutchesWon || 0);
+  const clutchRate = clutchesWon / rounds;
+
+  const hasExactTrades = !isPartial && (stats.killsTraded !== undefined || stats.tradedDeaths !== undefined);
+  const tradedDeaths = Number(stats.tradedDeaths || 0);
+  const killsTraded = Number(stats.killsTraded || 0);
+  const trades = Number(stats.trades || 0);
+  const tradeDiffVal = hasExactTrades
+    ? (tradedDeaths - killsTraded) / rounds
+    : ((trades / rounds) - 0.12) * 0.5;
+
+  const plants = Number(stats.plants || 0);
+  const disables = Number(stats.disables || 0);
+  const objTotal = plants + disables;
+  const objRate = objTotal / rounds;
+
+  const teamKills = Number(stats.teamKills || 0);
+  const tkRate = teamKills / rounds;
+
+  const zDelta = (val, spec, zMin = -3.0, zMax = 3.5) => {
+    const z = clampNum((val - spec.mean) / spec.std, zMin, zMax);
+    return z * spec.weight;
+  };
+
+  const dKpr = zDelta(kprVal, W.kpr, -3.0, 4.0);
+  const dKost = zDelta(kostFrac, W.kost, -3.5, 3.0);
+  const dSrv = zDelta(srvFrac, W.srv, -2.5, 3.5);
+  const dOpen = zDelta(openingDiffVal, W.openingDiff, -3.0, 3.5);
+  const dMk = zDelta(mkRate, W.multikills, -1.5, 3.5);
+  const dClutch = zDelta(clutchRate, W.clutches, -1.0, 3.5);
+  const dTrade = zDelta(tradeDiffVal, W.tradeDiff, -2.5, 2.5);
+  const dObj = isPartial ? 0 : zDelta(objRate, W.objectives, -1.0, 3.5);
+  const dTk = -Math.min(0.45, tkRate * W.teamKills.penaltyPerRound);
+
+  const rawRating = 1.0 + dKpr + dKost + dSrv + dOpen + dMk + dClutch + dTrade + dObj + dTk;
+  const rating = clampNum(Math.round(rawRating * 1000) / 1000, 0.05, 2.50);
+
+  const components = [
+    { key: 'kpr', label: 'KPR', display: kprVal.toFixed(2), delta: dKpr, active: true },
+    { key: 'kost', label: 'KOST', display: `${Math.round(kostFrac * 100)}%`, delta: dKost, active: true },
+    { key: 'srv', label: 'Survival', display: `${Math.round(srvFrac * 100)}%`, delta: dSrv, active: true },
+    {
+      key: 'openingDiff',
+      label: hasUntraded ? 'Untraded Entry' : 'Entry (est)',
+      display: hasUntraded
+        ? `${Number(stats.untradedOpeningKills || 0)}/${Number(stats.untradedOpeningDeaths || 0)}`
+        : `${Number(stats.openingKills || 0)}/${Number(stats.openingDeaths || 0)}`,
+      delta: dOpen,
+      active: true,
+    },
+    { key: 'multikills', label: 'Multikills', display: mkCount > 0 ? `${mkCount}× (${k2}/${k3}/${k4}/${k5})` : '0', delta: dMk, active: true },
+    { key: 'clutches', label: 'Clutches', display: `${clutchesWon}W`, delta: dClutch, active: true },
+    {
+      key: 'tradeDiff',
+      label: hasExactTrades ? 'Trade Diff' : 'Trades',
+      display: hasExactTrades ? `${tradedDeaths - killsTraded >= 0 ? '+' : ''}${tradedDeaths - killsTraded}` : `${trades}`,
+      delta: dTrade,
+      active: true,
+    },
+    {
+      key: 'objectives',
+      label: 'Objectives',
+      display: isPartial ? 'N/A' : `${plants}P/${disables}D`,
+      delta: dObj,
+      active: !isPartial,
+    },
+  ];
+  if (teamKills > 0) {
+    components.push({ key: 'teamKills', label: 'Teamkills', display: `${teamKills} TK`, delta: dTk, active: true });
+  }
+
+  return {
+    rating,
+    tier: getRatingTier(rating),
+    mode: isPartial ? 'statscc' : 'full',
+    rounds,
+    components,
+  };
+}
+
+export function computeStatsCcPlayerRating(pl, matchRounds = []) {
+  if (!pl) return computeSiegeRating(null, { mode: 'statscc' });
+  const rounds = Number(pl.rounds || (Array.isArray(matchRounds) ? matchRounds.length : 0));
+  if (rounds <= 0) return computeSiegeRating(null, { mode: 'statscc' });
+
+  let kostFrac = null;
+  if (Array.isArray(matchRounds) && matchRounds.length > 0 && pl.profileId) {
+    let played = 0;
+    let kostHits = 0;
+    for (const rnd of matchRounds) {
+      const rp = (rnd.players || []).find((x) => x.profileId === pl.profileId);
+      if (!rp) continue;
+      if (rp.outcome === 'abandon' && !rp.operator) continue;
+      played++;
+      if ((rp.kills || 0) > 0 || (rp.deaths || 0) === 0 || (rp.trades || 0) > 0) {
+        kostHits++;
+      }
+    }
+    if (played > 0) kostFrac = kostHits / played;
+  }
+
+  if (kostFrac === null) {
+    const kpr = Number(pl.kills || 0) / rounds;
+    const srv = clampNum(Number(pl.survivals || 0) / rounds, 0, 1);
+    const trdRate = clampNum(Number(pl.trades || 0) / rounds, 0, 0.45);
+    kostFrac = clampNum(1 - (1 - srv) * Math.exp(-kpr * 1.15) * (1 - trdRate), srv, 1);
+  }
+
+  return computeSiegeRating({
+    rounds,
+    kills: pl.kills,
+    deaths: pl.deaths,
+    kostFrac,
+    survivedRounds: pl.survivals ?? 0,
+    openingKills: pl.openingKills ?? 0,
+    openingDeaths: pl.openingDeaths ?? 0,
+    trades: pl.trades ?? 0,
+    clutchesWon: pl.clutchesWon ?? 0,
+    multikills: pl.multikills || {},
+    teamKills: pl.teamKills ?? 0,
+  }, { mode: 'statscc' });
+}
+
+export function formatRatingTooltip(ratingObj) {
+  if (!ratingObj || ratingObj.rating === null || ratingObj.rating === undefined) return 'No rating data';
+  const modeLbl = ratingObj.mode === 'statscc' ? 'stats.cc estimate · no plant telemetry' : '9-factor SiegeGG-style Rating 2.0';
+  const lines = [`Siege Rating ${ratingObj.rating.toFixed(2)} (${ratingObj.tier.label}) — ${modeLbl}`];
+  for (const c of ratingObj.components || []) {
+    if (!c.active) continue;
+    const sign = c.delta >= 0 ? '+' : '';
+    lines.push(`${c.label}: ${c.display} (${sign}${c.delta.toFixed(2)})`);
+  }
+  return lines.join('\n');
+}
+
+export function renderRatingPill(ratingObj, { compact = false, showLabel = false } = {}) {
+  if (!ratingObj || ratingObj.rating === null || ratingObj.rating === undefined) {
+    return '<span class="mono" style="color:var(--text-muted)">—</span>';
+  }
+  const tierId = ratingObj.tier?.id || 'avg';
+  const tip = formatRatingTooltip(ratingObj);
+  const estMark = ratingObj.mode === 'statscc' ? '<span class="rating-est" aria-hidden="true">~</span>' : '';
+  return `<span class="rating-pill rating-${tierId} ${compact ? 'rating-compact' : ''} mono" title="${escHtmlAttr(tip)}">${estMark}${ratingObj.rating.toFixed(2)}${showLabel ? ` <span class="rating-lbl">${escHtmlAttr(ratingObj.tier.label)}</span>` : ''}</span>`;
+}
 
 export function getPhaseBounds(round) {
   let prepStart = 0;
@@ -323,8 +538,16 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
         revives: 0,
         openingKills: 0,
         openingDeaths: 0,
+        untradedOpeningKills: 0,
+        untradedOpeningDeaths: 0,
         trades: 0,
         tradedDeaths: 0,
+        killsTraded: 0,
+        teamKills: 0,
+        k2: 0,
+        k3: 0,
+        k4: 0,
+        k5: 0,
         kostRounds: 0,
         survivedRounds: 0,
         clutchesWon: 0,
@@ -400,7 +623,13 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
         ps.headshots += st.headshots;
         ps.openingKills += st.openingKills;
         ps.openingDeaths += st.openingDeaths;
+        ps.untradedOpeningKills += st.openingKills;
+        ps.untradedOpeningDeaths += st.openingDeaths;
         ps.trades += st.trades;
+        if (st.kills === 2) ps.k2++;
+        else if (st.kills === 3) ps.k3++;
+        else if (st.kills === 4) ps.k4++;
+        else if (st.kills >= 5) ps.k5++;
         if (st.survived) ps.survivedRounds++;
         if (st.clutch > 0) {
           ps.clutchesAttempted++;
@@ -545,6 +774,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
 
     // Process credited Siege kills & trades (within 5.0 seconds)
     const tradedVictimSet = new Set();
+    const roundKillCounts = new Map();
     for (let i = 0; i < roundKills.length; i++) {
       const k = roundKills[i];
       const killerObj = r.playerMap.get(k.player);
@@ -562,6 +792,22 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
             isTrade = true;
             tradedVictimSet.add(prev.target);
             if (kostFlags.has(prev.target)) kostFlags.get(prev.target).t = true;
+          }
+        }
+      }
+
+      // Check if this kill was immediately traded back within 5s by a teammate of k.target
+      let wasKillTraded = false;
+      if (k.player && victimObj) {
+        for (let j = i + 1; j < roundKills.length; j++) {
+          const nxt = roundKills[j];
+          if (nxt.t - k.t > 5.0) break;
+          if (nxt.target === k.player && nxt.player && nxt.player !== k.target) {
+            const nxtKiller = r.playerMap.get(nxt.player);
+            if (nxtKiller && nxtKiller.team === victimObj.team) {
+              wasKillTraded = true;
+              break;
+            }
           }
         }
       }
@@ -688,19 +934,46 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       if (k.player && killerObj && (sideFilter === 'all' || killerObj.side === sideFilter)) {
         const ps = ensurePlayer(k.player, killerObj.team);
         ps.kills++;
+        roundKillCounts.set(k.player, (roundKillCounts.get(k.player) || 0) + 1);
         if (k.headshot) ps.headshots++;
-        if (i === 0) ps.openingKills++;
+        if (i === 0) {
+          ps.openingKills++;
+          if (!wasKillTraded) ps.untradedOpeningKills++;
+        }
         if (isTrade) ps.trades++;
+        if (wasKillTraded) ps.killsTraded++;
         if (kPosture && kPosture.ads) ps.adsKills++;
       }
       if (k.target && victimObj && (sideFilter === 'all' || victimObj.side === sideFilter)) {
         const ps = ensurePlayer(k.target, victimObj.team);
         ps.deaths++;
-        if (i === 0) ps.openingDeaths++;
+        if (i === 0) {
+          ps.openingDeaths++;
+          if (!wasKillTraded) ps.untradedOpeningDeaths++;
+        }
       }
     }
 
+    // Tally per-round multikills (2K / 3K / 4K / 5K)
+    for (const [killerLabel, cnt] of roundKillCounts.entries()) {
+      if (cnt < 2) continue;
+      const ps = playerStats.get(killerLabel);
+      if (!ps) continue;
+      if (cnt === 2) ps.k2++;
+      else if (cnt === 3) ps.k3++;
+      else if (cnt === 4) ps.k4++;
+      else if (cnt >= 5) ps.k5++;
+    }
+
     // Count victim deaths from team kills & suicides/environmental deaths (without crediting kills)
+    for (const tk of roundTeamKills) {
+      if (tk.player && tk.player !== tk.target) {
+        const tkObj = r.playerMap.get(tk.player);
+        if (tkObj && (sideFilter === 'all' || tkObj.side === sideFilter)) {
+          ensurePlayer(tk.player, tkObj.team).teamKills++;
+        }
+      }
+    }
     for (const extraDeath of [...roundTeamKills, ...roundUnattributedDeaths]) {
       const victimObj = r.playerMap.get(extraDeath.target);
       if (victimObj && (sideFilter === 'all' || victimObj.side === sideFilter)) {
@@ -1029,9 +1302,13 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
       .map(([op]) => op);
+    const ratingDetail = computeSiegeRating(p, { mode: 'full' });
     return {
       ...p,
       topOps,
+      rating: ratingDetail.rating ?? 0,
+      ratingDetail,
+      multikillsTotal: p.k2 + p.k3 + p.k4 + p.k5,
       kd: p.deaths > 0 ? p.kills / p.deaths : p.kills,
       kpr: p.rounds > 0 ? p.kills / p.rounds : 0,
       hsPct: p.kills > 0 ? (p.headshots / p.kills) * 100 : 0,
@@ -1042,7 +1319,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       reloadsPerRound: p.rounds > 0 ? p.reloads / p.rounds : 0,
       avgSurviveHp: p.surviveHpCount > 0 ? p.surviveHpSum / p.surviveHpCount : null,
     };
-  }).sort((a, b) => b.kostPct - a.kostPct || b.kd - a.kd);
+  }).sort((a, b) => b.rating - a.rating || b.kostPct - a.kostPct || b.kd - a.kd);
 
   const weapons = Array.from(weaponStats.values())
     .map((w) => ({

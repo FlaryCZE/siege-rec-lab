@@ -1,12 +1,12 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=22';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=22';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=22';
-import { renderOperatorIcon } from './operators.js?v=22';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=22';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=22';
+import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=23';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=23';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=23';
 
 function renderLobbyAvgInline(lr) {
   if (!lr?.avgRank) return '';
@@ -356,13 +356,59 @@ export function renderMatchLogView(container, args) {
   const recPerspK = kpiRec.reduce((s, e) => s + (e.perspStats?.kills || 0), 0);
   const perspKostR = kpiRec.reduce((s, e) => s + (e.perspStats?.kostRounds || 0), 0);
   const perspR = kpiRec.reduce((s, e) => s + (e.perspStats?.rounds || 0), 0);
+  const perspAgg = kpiRec.reduce((acc, e) => {
+    const p = e.perspStats;
+    if (!p) return acc;
+    acc.rounds += p.rounds || 0;
+    acc.kills += p.kills || 0;
+    acc.deaths += p.deaths || 0;
+    acc.kostRounds += p.kostRounds || 0;
+    acc.survivedRounds += p.survivedRounds || 0;
+    acc.openingKills += p.openingKills || 0;
+    acc.openingDeaths += p.openingDeaths || 0;
+    acc.untradedOpeningKills += p.untradedOpeningKills || 0;
+    acc.untradedOpeningDeaths += p.untradedOpeningDeaths || 0;
+    acc.trades += p.trades || 0;
+    acc.tradedDeaths += p.tradedDeaths || 0;
+    acc.killsTraded += p.killsTraded || 0;
+    acc.clutchesWon += p.clutchesWon || 0;
+    acc.plants += p.plants || 0;
+    acc.disables += p.disables || 0;
+    acc.teamKills += p.teamKills || 0;
+    acc.k2 += p.k2 || 0;
+    acc.k3 += p.k3 || 0;
+    acc.k4 += p.k4 || 0;
+    acc.k5 += p.k5 || 0;
+    return acc;
+  }, {
+    rounds: 0, kills: 0, deaths: 0, kostRounds: 0, survivedRounds: 0,
+    openingKills: 0, openingDeaths: 0, untradedOpeningKills: 0, untradedOpeningDeaths: 0,
+    trades: 0, tradedDeaths: 0, killsTraded: 0, clutchesWon: 0, plants: 0, disables: 0,
+    teamKills: 0, k2: 0, k3: 0, k4: 0, k5: 0,
+  });
+  const perspRatingDetail = perspAgg.rounds > 0 ? computeSiegeRating(perspAgg, { mode: 'full' }) : null;
   const netRp = kpiSource.reduce((s, e) => s + (e.rpDelta ?? 0), 0);
   const rpCount = kpiSource.filter((e) => e.rpDelta !== null).length;
+
+  const cachedCcMap = { ...getAllCachedStatsCcMatches(), ...(state.ccMatchDetails || {}) };
+  const activeHandlesSet = new Set(activePerspObj ? allProfileHandles(activePerspObj).map((h) => h.toLowerCase()) : []);
+  const getItemRatingDetail = (item) => {
+    if (!item.isStatsCcOnly) return item.perspStats?.ratingDetail || null;
+    const ccDetail = cachedCcMap[item.statsCcMatchId];
+    if (!ccDetail || activeHandlesSet.size === 0) return null;
+    const meCc = (ccDetail.players || []).find((pl) => pl.username && activeHandlesSet.has(String(pl.username).toLowerCase()));
+    return meCc ? computeStatsCcPlayerRating(meCc, ccDetail.rounds || []) : null;
+  };
 
   filtered.sort((a, b) => {
     if (sortMode === 'oldest') return (a.timestamp || 0) - (b.timestamp || 0);
     if (sortMode === 'map') return a.mapLabel.localeCompare(b.mapLabel);
     if (sortMode === 'rounds') return (b.roundCount || 0) - (a.roundCount || 0);
+    if (sortMode === 'rating') {
+      const ar = getItemRatingDetail(a)?.rating ?? -1;
+      const br = getItemRatingDetail(b)?.rating ?? -1;
+      return br - ar || (b.timestamp || 0) - (a.timestamp || 0);
+    }
     if (sortMode === 'kills') {
       const ak = a.isStatsCcOnly ? a.kills : (a.perspStats?.kills ?? a.an.kpis.totalKills);
       const bk = b.isStatsCcOnly ? b.kills : (b.perspStats?.kills ?? b.an.kpis.totalKills);
@@ -395,8 +441,6 @@ export function renderMatchLogView(container, args) {
     state.banCache?.byProfileId || {},
   ).affectedMatchKeys;
 
-  const cachedCcMap = { ...getAllCachedStatsCcMatches(), ...(state.ccMatchDetails || {}) };
-
   const renderCcOnlyCard = (item) => {
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH';
@@ -407,6 +451,7 @@ export function renderMatchLogView(container, args) {
     const mapThumb = getMapThumbnailUrl(item.ccMatch?.map || item.mapLabel);
     const ccDetails = cachedCcMap[item.statsCcMatchId] || null;
     const lobbyRanks = ccDetails ? computeLobbyRanksFromCcMatch(ccDetails) : null;
+    const ccRatingDetail = getItemRatingDetail(item);
     return `
       <div class="match-card cc-only-card ${resClass} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
@@ -436,6 +481,7 @@ export function renderMatchLogView(container, args) {
             <div class="match-player-head">
               <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
               ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
+              ${ccRatingDetail?.rating != null ? renderRatingPill(ccRatingDetail, { compact: true }) : ''}
               <span class="mono match-kd-line" style="color:${kdColor}">${item.kills}–${item.deaths} <span class="match-kd-val">(${item.kd.toFixed(2)})</span></span>
             </div>
             <div class="match-player-sub">
@@ -531,6 +577,7 @@ export function renderMatchLogView(container, args) {
                 ${opIconsOnly}
                 <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
                 ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
+                ${renderRatingPill(item.perspStats.ratingDetail, { compact: true })}
                 <span class="mono match-kd-line" style="color:${kdColor}">${item.perspStats.kills}–${item.perspStats.deaths} <span class="match-kd-val">(${item.perspStats.kd.toFixed(2)})</span></span>
                 ${exactMatchCc
                   ? '<span class="verify-tick mono" title="Verified exact match with official stats.cc K–D">✓</span>'
@@ -592,10 +639,10 @@ export function renderMatchLogView(container, args) {
         <div class="stat-value">${perspK + perspD > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiRec.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
         <div class="stat-sub">${perspK + perspD > 0 ? `${perspK}K / ${perspD}D${recPerspK ? ` · ${((perspHS / recPerspK) * 100).toFixed(0)}% HS` : ''}` : 'Across matches'}</div>
       </div>
-      <div class="stat-cell">
-        <div class="stat-label">${activePerspObj ? 'Replay KOST' : 'Maps Played'}</div>
-        <div class="stat-value">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}%` : mapsList.length}</div>
-        <div class="stat-sub">${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}</div>
+      <div class="stat-cell" ${perspRatingDetail ? `title="${esc(formatRatingTooltip(perspRatingDetail))}"` : ''}>
+        <div class="stat-label">${activePerspObj ? 'Siege Rating' : 'Maps Played'}</div>
+        <div class="stat-value" style="color:${perspRatingDetail ? perspRatingDetail.tier.color : 'var(--text-primary)'}">${perspRatingDetail ? perspRatingDetail.rating.toFixed(2) : mapsList.length}</div>
+        <div class="stat-sub">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}% KOST · ${mapsList.length} maps` : `${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}`}</div>
       </div>
       <div class="stat-cell">
         <div class="stat-label">Net Ranked RP</div>
@@ -627,6 +674,7 @@ export function renderMatchLogView(container, args) {
         <select id="ml-sort" class="toolbar-control">
           <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest</option>
           <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest</option>
+          <option value="rating" ${sortMode === 'rating' ? 'selected' : ''}>Highest Rating</option>
           <option value="kills" ${sortMode === 'kills' ? 'selected' : ''}>Most Kills</option>
           <option value="map" ${sortMode === 'map' ? 'selected' : ''}>Map A–Z</option>
         </select>
@@ -752,6 +800,7 @@ export function renderMatchLogView(container, args) {
         kills: item.perspStats?.kills ?? item.an.kpis.totalKills,
         deaths: item.perspStats?.deaths ?? 0,
         kd: item.perspStats?.kd ?? 0,
+        rating: item.perspStats?.rating ?? null,
         hsPct: item.perspStats?.hsPct ?? item.an.kpis.hsPct,
         kostPct: item.perspStats?.kostPct ?? null,
         fkFd: item.perspStats ? `${item.perspStats.openingKills}/${item.perspStats.openingDeaths}` : '',
@@ -775,6 +824,7 @@ export function renderMatchLogView(container, args) {
       e.stopPropagation();
       const item = ccOnlyPreviewById.get(b.dataset.shareCcMatch);
       if (!item || !onShareMatchCard) return;
+      const ccRating = getItemRatingDetail(item)?.rating ?? null;
       onShareMatchCard({
         map: item.mapLabel,
         result: item.result,
@@ -786,6 +836,7 @@ export function renderMatchLogView(container, args) {
         kills: item.kills,
         deaths: item.deaths,
         kd: item.kd,
+        rating: ccRating,
         hsPct: null,
         kostPct: null,
         rpDelta: item.rpDelta,
@@ -811,7 +862,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
       || lobbyRanks.byName?.[String(rawName).toLowerCase()]
       || null;
   };
-  const colSpan = hasLobbyRanks ? 10 : 9;
+  const colSpan = hasLobbyRanks ? 11 : 10;
   const renderTeamRows = (list, teamIdx) => list.map((p) => {
     const rawName = match.identities.get(p.player) || p.player;
     const shown = getDisplayName(p.player);
@@ -836,6 +887,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
         <td style="color:var(--text-secondary)">
           <div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('') || '—'}</div>
         </td>
+        <td class="num">${renderRatingPill(p.ratingDetail)}</td>
         <td class="num"><strong>${p.kills}</strong></td>
         <td class="num">${p.deaths}</td>
         <td class="num">${p.kd.toFixed(2)}</td>
@@ -899,6 +951,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
               <th>Player</th>
               ${hasLobbyRanks ? '<th>Rank</th>' : ''}
               <th>Operators</th>
+              <th class="num" title="SiegeGG-style 9-factor Rating 2.0 (1.00 = average)">Rating</th>
               <th class="num">K</th>
               <th class="num">D</th>
               <th class="num">K/D</th>

@@ -3,12 +3,12 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics } from './analytics.js?v=22';
-import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=22';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=22';
-import { renderOperatorIcon } from './operators.js?v=22';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=22';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=22';
+import { computeAnalytics, computeStatsCcPlayerRating, formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
+import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=23';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=23';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=23';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=23';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -230,6 +230,7 @@ export function renderHomeView(container, args) {
       kills: perspStats?.kills ?? 0,
       deaths: perspStats?.deaths ?? 0,
       kd: perspStats?.kd ?? 0,
+      ratingDetail: perspStats?.ratingDetail || null,
       hasStats: Boolean(perspStats),
       topOps: perspStats?.topOps || [],
       rpDelta,
@@ -532,6 +533,11 @@ export function renderHomeView(container, args) {
         <div class="stat-sub">${winRate !== null ? `${winRate}% Win Rate · ${allTimeline.length}M` : `${allTimeline.length} matches`}</div>
         ${winRate !== null ? `<div class="stat-micro-bar"><span style="width:${winRate}%;background:${winRate >= 50 ? 'var(--good)' : 'var(--bad)'}"></span></div>` : ''}
       </div>
+      <div class="stat-cell" ${profile.found ? `title="${esc(formatRatingTooltip(profile.overall.ratingDetail))}"` : ''}>
+        <div class="stat-label">Siege Rating</div>
+        <div class="stat-value" style="color:${profile.found ? profile.overall.ratingDetail.tier.color : 'var(--text-muted)'}">${profile.found ? profile.overall.rating.toFixed(2) : '—'}</div>
+        <div class="stat-sub">${profile.found ? `${profile.overall.ratingDetail.tier.label} · ${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff} Entry (${profile.overall.openingKills}/${profile.overall.openingDeaths})` : 'Import .rec for Rating 2.0'}</div>
+      </div>
       <div class="stat-cell">
         <div class="stat-label">K/D Ratio</div>
         <div class="stat-value" style="color:${combinedKd >= 1.15 ? 'var(--good)' : combinedKd > 0 && combinedKd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${totalK + totalD > 0 ? combinedKd.toFixed(2) : '—'}</div>
@@ -541,11 +547,6 @@ export function renderHomeView(container, args) {
         <div class="stat-label">Replay KOST</div>
         <div class="stat-value" style="color:${profile.found && profile.overall.kostPct >= 70 ? 'var(--good)' : 'var(--text-primary)'}">${profile.found ? `${profile.overall.kostPct.toFixed(0)}%` : '—'}</div>
         <div class="stat-sub">${profile.found ? `${profile.overall.srvPct.toFixed(0)}% SRV · ${profile.overall.trades} trades` : 'Import .rec for KOST'}</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">Entry (FK / FD)</div>
-        <div class="stat-value" style="color:${profile.found ? (profile.overall.entryDiff > 0 ? 'var(--good)' : profile.overall.entryDiff < 0 ? 'var(--bad)' : 'var(--text-primary)') : 'var(--text-muted)'}">${profile.found ? `${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff}` : '—'}</div>
-        <div class="stat-sub">${profile.found ? `${profile.overall.openingKills} FK · ${profile.overall.openingDeaths} FD` : 'Import .rec for entry stats'}</div>
       </div>
       <div class="stat-cell">
         <div class="stat-label">Net Ranked RP</div>
@@ -628,6 +629,7 @@ export function renderHomeView(container, args) {
           <div class="home-match-list">
             ${(() => {
               const cachedCc = { ...getAllCachedStatsCcMatches(), ...(state.ccMatchDetails || {}) };
+              const activeHandles = new Set(activePerspObj ? allProfileHandles(activePerspObj).map((h) => h.toLowerCase()) : []);
               return allTimeline.slice(0, 6).map((item) => {
                 const resCls = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
                 const qLabel = item.queue === 'solo' ? 'Solo/Duo' : item.queue === 'flex' ? 'Flex' : 'Ranked';
@@ -635,9 +637,15 @@ export function renderHomeView(container, args) {
                 const rpText = item.rpDelta !== null
                   ? `<span class="mono rp-delta ${item.rpDelta > 0 ? 'rp-delta-pos' : item.rpDelta < 0 ? 'rp-delta-neg' : 'rp-delta-neutral'}">${item.rpDelta > 0 ? '+' : ''}${item.rpDelta} RP</span>`
                   : '<span class="mono rp-delta rp-delta-neutral">—</span>';
+                const ccDetail = item.statsCcMatchId ? cachedCc[item.statsCcMatchId] : null;
                 const lr = item.isStatsCcOnly
-                  ? (cachedCc[item.statsCcMatchId] ? computeLobbyRanksFromCcMatch(cachedCc[item.statsCcMatchId]) : null)
-                  : (item.match?.lobbyRanks || (item.statsCcMatchId && cachedCc[item.statsCcMatchId] ? computeLobbyRanksFromCcMatch(cachedCc[item.statsCcMatchId], item.match) : null));
+                  ? (ccDetail ? computeLobbyRanksFromCcMatch(ccDetail) : null)
+                  : (item.match?.lobbyRanks || (ccDetail ? computeLobbyRanksFromCcMatch(ccDetail, item.match) : null));
+                let itemRating = item.ratingDetail || null;
+                if (!itemRating && item.isStatsCcOnly && ccDetail && activeHandles.size > 0) {
+                  const meCc = (ccDetail.players || []).find((pl) => pl.username && activeHandles.has(String(pl.username).toLowerCase()));
+                  if (meCc) itemRating = computeStatsCcPlayerRating(meCc, ccDetail.rounds || []);
+                }
                 return `
                   <div class="home-match-row ${resCls}" ${item.isStatsCcOnly ? `data-home-cc="${esc(item.statsCcMatchId)}"` : `data-home-inspect="${esc(item.match.key)}"`}>
                     <div class="hmr-res">
@@ -657,6 +665,7 @@ export function renderHomeView(container, args) {
                     </div>
                     <div class="hmr-perf">
                       ${item.topOps.length ? `<div class="match-op-icons">${item.topOps.slice(0, 3).map((op) => `<span class="match-op-dot" title="${esc(op)}">${renderOperatorIcon(op, 16)}</span>`).join('')}</div>` : ''}
+                      ${itemRating?.rating != null ? renderRatingPill(itemRating, { compact: true }) : ''}
                       ${item.hasStats ? `<span class="mono hmr-kd" style="color:${kdCol}">${item.kills}–${item.deaths} <span style="opacity:0.75">(${item.kd.toFixed(2)})</span></span>` : '<span class="mono" style="color:var(--text-muted)">—</span>'}
                     </div>
                     <div class="hmr-right">
@@ -760,7 +769,7 @@ export function renderHomeView(container, args) {
                     </div>
                   </div>
                   <div class="mono home-squad-stat">
-                    ${st.found ? `<strong>${st.overall.kd.toFixed(2)}</strong> <span>KD</span>` : '<span>→</span>'}
+                    ${st.found ? `${renderRatingPill(st.overall.ratingDetail, { compact: true })} <span style="color:var(--text-muted)">·</span> <strong>${st.overall.kd.toFixed(2)}</strong> <span>KD</span>` : '<span>→</span>'}
                   </div>
                 </button>
               `).join('')}

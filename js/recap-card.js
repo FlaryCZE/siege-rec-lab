@@ -2,8 +2,8 @@
 // Renders crisp 1200x630 tactical Siege cards directly on HTML5 Canvas with Rank 3.0 emblems,
 // Operator SVGs, round pips, and 1-click Copy Image / Download PNG.
 
-import { rankLabelToIconUrl } from './storage.js?v=22';
-import { operatorIconUrl } from './operators.js?v=22';
+import { rankLabelToIconUrl } from './storage.js?v=23';
+import { operatorIconUrl } from './operators.js?v=23';
 
 function loadImageSafe(url) {
   return new Promise((resolve) => {
@@ -152,6 +152,12 @@ export async function renderMatchRecapCanvas(data) {
   if (data.season) {
     drawPill(data.season, '#1a2230', '#9ba9bc', 'rgba(216,228,242,0.12)');
   }
+  if (data.rating !== null && data.rating !== undefined && Number.isFinite(Number(data.rating))) {
+    const rVal = Number(data.rating);
+    const rFg = rVal >= 1.25 ? '#2ec27e' : rVal >= 1.08 ? '#4ade80' : rVal < 0.78 ? '#e25555' : rVal < 0.92 ? '#ec9a29' : '#eef2f7';
+    const rBg = rVal >= 1.08 ? 'rgba(46, 194, 126, 0.16)' : rVal < 0.78 ? 'rgba(226, 85, 85, 0.16)' : 'rgba(236, 154, 41, 0.14)';
+    drawPill(`RATING ${rVal.toFixed(2)}`, rBg, rFg);
+  }
 
   // Big Map Name + Score
   ctx.fillStyle = '#eef2f7';
@@ -194,10 +200,17 @@ export async function renderMatchRecapCanvas(data) {
   const kdCol = kdVal >= 1.15 ? '#2ec27e' : kdVal < 0.85 ? '#e25555' : '#eef2f7';
   const hsTxt = data.hsPct !== null && data.hsPct !== undefined ? `${Number(data.hsPct).toFixed(0)}%` : '—';
   const kostTxt = data.kostPct !== null && data.kostPct !== undefined ? `${Number(data.kostPct).toFixed(0)}%` : '—';
+  const hasRating = data.rating !== null && data.rating !== undefined && Number.isFinite(Number(data.rating));
+  const rVal = hasRating ? Number(data.rating) : null;
+  const rCol = rVal !== null ? (rVal >= 1.25 ? '#2ec27e' : rVal >= 1.08 ? '#4ade80' : rVal < 0.78 ? '#e25555' : rVal < 0.92 ? '#ec9a29' : '#eef2f7') : '#2fa0ea';
 
   drawStatTile(ctx, 56, tileY, tileW, tileH, 'K – D', `${data.kills ?? 0}–${data.deaths ?? 0}`, data.assists ? `${data.assists} Assists · ${kdVal.toFixed(2)} KD` : `${kdVal.toFixed(2)} K/D Ratio`, kdCol);
   drawStatTile(ctx, 56 + (tileW + gap), tileY, tileW, tileH, 'Headshot %', hsTxt, data.fkFd ? `Entry ${data.fkFd}` : 'Precision rate', '#ec9a29');
-  drawStatTile(ctx, 56 + (tileW + gap) * 2, tileY, tileW, tileH, 'KOST %', kostTxt, 'Round impact', kostTxt !== '—' && Number(data.kostPct) >= 70 ? '#2ec27e' : '#2fa0ea');
+  if (hasRating) {
+    drawStatTile(ctx, 56 + (tileW + gap) * 2, tileY, tileW, tileH, 'Siege Rating', rVal.toFixed(2), kostTxt !== '—' ? `${kostTxt} KOST · Rating 2.0` : 'SiegeGG-style Rating 2.0', rCol);
+  } else {
+    drawStatTile(ctx, 56 + (tileW + gap) * 2, tileY, tileW, tileH, 'KOST %', kostTxt, 'Round impact', kostTxt !== '—' && Number(data.kostPct) >= 70 ? '#2ec27e' : '#2fa0ea');
+  }
 
   const rpDeltaNum = typeof data.rpDelta === 'number' ? data.rpDelta : null;
   const rpStr = rpDeltaNum !== null ? `${rpDeltaNum > 0 ? '+' : ''}${rpDeltaNum} RP` : (data.rpAfter ? `${data.rpAfter} RP` : '—');
@@ -323,7 +336,14 @@ export async function renderProfileRecapCanvas(data) {
   drawStatTile(ctx, 56, tileY, tileW, tileH, 'Record', `${data.wins ?? 0}W–${data.losses ?? 0}L`, `${Number(data.winPct || 0).toFixed(0)}% Win Rate`, '#2ec27e');
   drawStatTile(ctx, 56 + (tileW + gap), tileY, tileW, tileH, 'K/D Ratio', kdVal.toFixed(2), data.kdSub || '', kdCol);
   drawStatTile(ctx, 56 + (tileW + gap) * 2, tileY, tileW, tileH, 'Headshot %', data.hsPct !== null && data.hsPct !== undefined ? `${Number(data.hsPct).toFixed(1)}%` : '—', data.entrySub || 'Precision', '#ec9a29');
-  drawStatTile(ctx, 56 + (tileW + gap) * 3, tileY, tileW, tileH, 'KOST %', data.kostPct !== null && data.kostPct !== undefined ? `${Number(data.kostPct).toFixed(0)}%` : '—', data.clutchSub || 'Round impact', '#2fa0ea');
+  if (data.rating !== null && data.rating !== undefined && Number.isFinite(Number(data.rating))) {
+    const rVal = Number(data.rating);
+    const rCol = rVal >= 1.25 ? '#2ec27e' : rVal >= 1.08 ? '#4ade80' : rVal < 0.78 ? '#e25555' : rVal < 0.92 ? '#ec9a29' : '#eef2f7';
+    const kostNote = data.kostPct !== null && data.kostPct !== undefined ? `${Number(data.kostPct).toFixed(0)}% KOST · ` : '';
+    drawStatTile(ctx, 56 + (tileW + gap) * 3, tileY, tileW, tileH, 'Siege Rating', rVal.toFixed(2), `${kostNote}${data.clutchSub || 'Rating 2.0'}`, rCol);
+  } else {
+    drawStatTile(ctx, 56 + (tileW + gap) * 3, tileY, tileW, tileH, 'KOST %', data.kostPct !== null && data.kostPct !== undefined ? `${Number(data.kostPct).toFixed(0)}%` : '—', data.clutchSub || 'Round impact', '#2fa0ea');
+  }
 
   // Bottom: Signature Operators + Top Map
   const botY = 438;

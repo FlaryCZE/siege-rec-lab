@@ -1,11 +1,12 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=20';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=20';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=20';
-import { renderOperatorIcon } from './operators.js?v=20';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=20';
+import { computeAnalytics } from './analytics.js?v=21';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=21';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=21';
+import { renderOperatorIcon } from './operators.js?v=21';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=21';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=21';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -180,6 +181,26 @@ export function renderMatchLogView(container, args) {
         });
       }
     }
+  }
+
+  // Show shimmer skeleton while initial Website Cloud sync is loading
+  if (allMatches.length === 0 && allCcOnly.length === 0 && state.cloudSyncing) {
+    container.innerHTML = `
+      <div class="skel-stack">
+        <div class="skel-ribbon">
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+        </div>
+        <div class="skel-row skel-shimmer"></div>
+        <div class="skel-row skel-shimmer"></div>
+        <div class="skel-row skel-shimmer"></div>
+        <div class="skel-row skel-shimmer"></div>
+      </div>
+    `;
+    return;
   }
 
   // Clean empty onboarding state ONLY when BOTH 0 replays and 0 stats.cc games exist
@@ -371,8 +392,9 @@ export function renderMatchLogView(container, args) {
     const queueLabel = item.queue === 'solo' ? 'Solo/Duo' : 'Flex';
     const queueCls = item.queue === 'solo' ? 'meta-def' : 'meta-atk';
     const kdColor = item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
+    const mapThumb = getMapThumbnailUrl(item.ccMatch?.map || item.mapLabel);
     return `
-      <div class="match-card cc-only-card ${resClass}">
+      <div class="match-card cc-only-card ${resClass} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
           <div class="match-res-col">
             <span class="res-label ${resClass}">${resLabel}</span>
@@ -447,9 +469,10 @@ export function renderMatchLogView(container, args) {
     const kdColor = item.perspStats
       ? (item.perspStats.kd >= 1.1 ? 'var(--good)' : item.perspStats.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)')
       : 'var(--text-primary)';
+    const mapThumb = getMapThumbnailUrl(m.map || item.mapLabel);
 
     return `
-      <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
+      <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
         <div class="match-card-main" data-toggle-match="${esc(m.key)}">
           <div class="match-res-col">
             <span class="res-label ${resClass}">${resLabel}</span>

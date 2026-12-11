@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=20';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=20';
-import { createDemoDataset } from './sample-data.js?v=20';
-import { computeAnalytics } from './analytics.js?v=20';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=21';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=21';
+import { createDemoDataset } from './sample-data.js?v=21';
+import { computeAnalytics } from './analytics.js?v=21';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,8 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=20';
+  loadAccentTheme, saveAccentTheme,
+} from './storage.js?v=21';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,22 +21,23 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=20';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=20';
-import { renderHomeView } from './render-home.js?v=20';
-import { renderMatchLogView } from './render-matchlog.js?v=20';
-import { renderProfilesView } from './render-profiles.js?v=20';
-import { renderOverview } from './render-overview.js?v=20';
-import { renderHeatmapView } from './render-heatmap.js?v=20';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=20';
-import { renderWeaponsView } from './render-weapons.js?v=20';
-import { renderPacingView } from './render-pacing.js?v=20';
-import { renderIntelView } from './render-intel.js?v=20';
-import { renderInfoView } from './render-info.js?v=20';
-import { renderCompareView } from './render-compare.js?v=20';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=20';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=20';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=20';
+} from './cloud.js?v=21';
+import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=21';
+import { renderHomeView } from './render-home.js?v=21';
+import { renderMatchLogView } from './render-matchlog.js?v=21';
+import { renderProfilesView } from './render-profiles.js?v=21';
+import { renderOverview } from './render-overview.js?v=21';
+import { renderHeatmapView } from './render-heatmap.js?v=21';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=21';
+import { renderWeaponsView } from './render-weapons.js?v=21';
+import { renderPacingView } from './render-pacing.js?v=21';
+import { renderIntelView } from './render-intel.js?v=21';
+import { renderInfoView } from './render-info.js?v=21';
+import { renderCompareView } from './render-compare.js?v=21';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=21';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=21';
+import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=21';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=21';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -1575,6 +1577,18 @@ function readCloudFormIntoConfig() {
 }
 
 async function initUI() {
+  const applyAccentTheme = (theme) => {
+    const clean = saveAccentTheme(theme);
+    document.documentElement.dataset.accent = clean;
+    document.querySelectorAll('[data-accent-pick]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.accentPick === clean);
+    });
+  };
+  applyAccentTheme(loadAccentTheme());
+  document.querySelectorAll('[data-accent-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => applyAccentTheme(btn.dataset.accentPick));
+  });
+
   const appShell = document.getElementById('app-shell');
   const setSidebarOpen = (open) => {
     appShell?.classList.toggle('sidebar-open', Boolean(open));
@@ -1582,6 +1596,42 @@ async function initUI() {
   document.getElementById('btn-mobile-nav')?.addEventListener('click', () => setSidebarOpen(true));
   document.getElementById('btn-close-sidebar')?.addEventListener('click', () => setSidebarOpen(false));
   document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setSidebarOpen(false));
+
+  const cmdPalette = createCommandPalette({
+    getItems: () => buildPaletteItems({
+      state,
+      getAllKnownPlayers,
+      actions: {
+        goTab: (tab) => {
+          setSidebarOpen(false);
+          closeOverlaySilently();
+          state.activeTab = tab;
+          syncRoute({ push: true });
+          renderActiveView();
+        },
+        goBans: () => {
+          setSidebarOpen(false);
+          closeOverlaySilently();
+          state.activeTab = 'compare';
+          state.compare.subTab = 'bans';
+          syncRoute({ push: true });
+          renderActiveView();
+        },
+        openProfile,
+        openReplay,
+        inspectMatch,
+        openImport: openModal,
+        openCloud: openCloudModal,
+        togglePrivacy: () => {
+          state.anonymize = !state.anonymize;
+          syncSelectors();
+          renderActiveView();
+        },
+        setAccent: applyAccentTheme,
+      },
+    }),
+  });
+  document.getElementById('btn-cmd-palette')?.addEventListener('click', () => cmdPalette.open());
 
   document.getElementById('brand-home')?.addEventListener('click', (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;

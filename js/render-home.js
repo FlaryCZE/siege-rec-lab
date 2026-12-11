@@ -3,10 +3,11 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics } from './analytics.js?v=20';
-import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=20';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=20';
-import { renderOperatorIcon } from './operators.js?v=20';
+import { computeAnalytics } from './analytics.js?v=21';
+import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=21';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=21';
+import { renderOperatorIcon } from './operators.js?v=21';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=21';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -284,6 +285,35 @@ export function renderHomeView(container, args) {
 
   const allTimeline = [...recEntries, ...ccEntries].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
+  // Smooth skeleton shimmer while initial Website Cloud sync is still loading
+  if (allTimeline.length === 0 && activeLive.length === 0 && state.cloudSyncing) {
+    container.innerHTML = `
+      <div class="skel-stack">
+        <div class="skel-hero skel-shimmer"></div>
+        <div class="skel-ribbon">
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+          <div class="skel-cell skel-shimmer"></div>
+        </div>
+        <div class="home-grid">
+          <div class="skel-stack">
+            <div class="skel-row skel-shimmer"></div>
+            <div class="skel-row skel-shimmer"></div>
+            <div class="skel-row skel-shimmer"></div>
+            <div class="skel-row skel-shimmer"></div>
+          </div>
+          <div class="skel-stack">
+            <div class="skel-side skel-shimmer"></div>
+            <div class="skel-side skel-shimmer"></div>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
   // Brand-new empty state when zero matches & zero live rank data exist
   if (allTimeline.length === 0 && activeLive.length === 0) {
     container.innerHTML = `
@@ -404,7 +434,36 @@ export function renderHomeView(container, args) {
   });
 
   const heroTint = bestRank.badge?.color || '#38bdf8';
+  const rankProg = bestRank.bestRp > 0 ? getRankProgress(bestRank.bestRp, bestRank.badge?.label) : null;
+  const latestMapThumb = latestRec ? getMapThumbnailUrl(latestRec.match.map || latestRec.mapLabel) : null;
+  const topAtkOps = profile.found
+    ? (profile.operators || []).filter((o) => o.side === 'attack').slice(0, 3)
+    : [];
+  const topDefOps = profile.found
+    ? (profile.operators || []).filter((o) => o.side === 'defense').slice(0, 3)
+    : [];
   const ccById = new Map(ccEntries.map((c) => [c.statsCcMatchId, c]));
+
+  const renderOpCard = (op) => {
+    const kdVal = op.deaths > 0 ? op.kills / op.deaths : op.kills;
+    const wrVal = op.picks > 0 ? Math.round((op.wins / op.picks) * 100) : 0;
+    const kdCol = kdVal >= 1.15 ? 'var(--good)' : kdVal < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
+    return `
+      <div class="op-show-card">
+        <div class="op-show-ico">${renderOperatorIcon(op.operator, 28)}</div>
+        <div class="op-show-copy">
+          <strong>${esc(op.operator)}</strong>
+          <div class="mono op-show-stats">
+            <span style="color:${kdCol};font-weight:700">${kdVal.toFixed(2)} KD</span>
+            <span>·</span>
+            <span>${wrVal}% WR</span>
+            <span>·</span>
+            <span>${op.picks}R</span>
+          </div>
+        </div>
+      </div>
+    `;
+  };
 
   container.innerHTML = `
     <!-- Player Command Hero -->
@@ -444,6 +503,24 @@ export function renderHomeView(container, args) {
           ${cloudConnected && activePerspObj ? `<button class="btn btn-sm btn-ghost" id="home-sync-rank" ${state.rankSyncing ? 'disabled' : ''}>${state.rankSyncing ? 'Syncing…' : 'Sync'}</button>` : ''}
         </div>
       </div>
+
+      ${rankProg ? `
+        <div class="rank-prog-wrap">
+          <div class="rank-prog-edge mono">
+            ${renderRankIcon(rankProg.curLabel, 18)}
+            <strong style="color:${rankProg.color}">${esc(rankProg.curLabel)}</strong>
+            <span style="color:var(--text-muted)">${rankProg.rp} RP</span>
+          </div>
+          <div class="rank-prog-track" title="${rankProg.isTopTier ? 'Top Tier Achieved' : `${rankProg.pct}% to ${rankProg.nextLabel}`}">
+            <span class="rank-prog-fill" style="width:${rankProg.pct}%;background:${rankProg.color}"></span>
+          </div>
+          <div class="rank-prog-edge mono">
+            ${rankProg.isTopTier
+              ? `<span style="color:${rankProg.color};font-weight:700">MAX TIER</span>`
+              : `<span style="color:var(--text-secondary)"><strong>${rankProg.rpToNext}</strong> RP to <span style="color:${rankProg.nextColor}">${esc(rankProg.nextLabel)}</span></span>${renderRankIcon(rankProg.nextLabel, 18)}`}
+          </div>
+        </div>
+      ` : ''}
     </div>
 
     <!-- Flush 5-Stat Headline Ribbon -->
@@ -480,7 +557,7 @@ export function renderHomeView(container, args) {
     <div class="home-grid">
       <div class="home-col-main">
         ${latestRec ? `
-          <div class="panel home-replay-launcher">
+          <div class="panel home-replay-launcher ${latestMapThumb ? 'has-map-art' : ''}" ${latestMapThumb ? `style="--map-bg:url('${esc(latestMapThumb)}')"` : ''}>
             <div class="home-card-head">
               <div>
                 <div class="home-card-kicker mono">LATEST 2D REPLAY</div>
@@ -509,6 +586,32 @@ export function renderHomeView(container, args) {
                   ${rs.bombSite ? `<span class="rp-rnd-site">${esc(rs.bombSite.short)}</span>` : ''}
                 </button>
               `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${(topAtkOps.length > 0 || topDefOps.length > 0) ? `
+          <div class="panel">
+            <div class="home-card-head">
+              <div>
+                <h3 class="panel-title" style="margin:0">Signature Operators</h3>
+                <div class="panel-sub">Most-played Attackers &amp; Defenders for ${esc(activePerspObj?.name || 'Active Player')}</div>
+              </div>
+              ${activePerspObj ? `<a class="home-more-link" href="#/profiles/${encodeURIComponent(activePerspObj.name)}" data-home-prof-tab="overview">Full Pool →</a>` : ''}
+            </div>
+            <div class="op-showcase">
+              <div class="op-showcase-col">
+                <div class="op-showcase-side atk mono">Attack</div>
+                <div class="op-showcase-list">
+                  ${topAtkOps.length ? topAtkOps.map(renderOpCard).join('') : '<div class="home-side-empty">No attack rounds</div>'}
+                </div>
+              </div>
+              <div class="op-showcase-col">
+                <div class="op-showcase-side def mono">Defense</div>
+                <div class="op-showcase-list">
+                  ${topDefOps.length ? topDefOps.map(renderOpCard).join('') : '<div class="home-side-empty">No defense rounds</div>'}
+                </div>
+              </div>
             </div>
           </div>
         ` : ''}
@@ -603,11 +706,12 @@ export function renderHomeView(container, args) {
             </div>
             <a class="home-more-link" href="#/compare/bans" data-home-nav="bans">Ban Prep →</a>
           </div>
-          <div class="panel-body" style="padding:12px 16px;display:flex;flex-direction:column;gap:9px">
+          <div class="panel-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:7px">
             ${mapPoolRows.length === 0 ? '<div class="home-side-empty">No map records yet.</div>' : mapPoolRows.slice(0, 5).map((m) => {
               const barColor = m.wr >= 55 ? 'var(--good)' : m.wr < 45 ? 'var(--bad)' : 'var(--def)';
+              const mThumb = getMapThumbnailUrl(m.map);
               return `
-                <div class="home-map-row">
+                <div class="home-map-row ${mThumb ? 'has-map-art' : ''}" ${mThumb ? `style="--map-bg:url('${esc(mThumb)}')"` : ''}>
                   <div class="home-map-row-top">
                     <strong>${esc(m.map)}</strong>
                     <span class="mono" style="font-size:11.5px">

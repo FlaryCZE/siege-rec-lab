@@ -224,6 +224,15 @@ export function getMapBlueprintSpec(mapName) {
   return { slug, ...MAP_BLUEPRINTS[slug] };
 }
 
+export function getMapThumbnailUrl(mapName) {
+  const spec = getMapBlueprintSpec(mapName);
+  if (!spec || !spec.floors?.length) return null;
+  const preferred = spec.floors.find((f) => f.id === '1f')
+    || spec.floors.find((f) => f.id === '2f')
+    || spec.floors[0];
+  return `./assets/maps/${spec.slug}/${preferred.file}`;
+}
+
 // Compute an estimated calibration for uncalibrated Ranked maps by fitting bpBox onto panel/position bounds
 export function computeAutoFitCalibration(spec, rounds) {
   if (!spec) return null;

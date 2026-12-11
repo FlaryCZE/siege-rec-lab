@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=20';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=21';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -14,8 +14,8 @@ import {
   getBlueprintImage,
   drawCalibratedBlueprint,
   detectBombSite,
-} from './map-blueprints.js?v=20';
-import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=20';
+} from './map-blueprints.js?v=21';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=21';
 
 let animHandle = null;
 let activeKeyHandler = null;
@@ -287,6 +287,7 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
                 ${esc(mapSpec ? mapSpec.name.toUpperCase() : String(round.info.map || '').toUpperCase())}
               </div>
             </div>
+            <div class="rp-live-kf" id="rp-live-kf" aria-live="off"></div>
           </div>
         </div>
         <div class="replay-controls">
@@ -300,8 +301,15 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
               <div class="scrubber-markers">
                 ${keyEvents.map((ev) => {
                   const pct = Math.min(100, Math.max(0, (ev.t / Math.max(1, round.duration)) * 100));
-                  const col = ev.type === 'defuser' ? '#2ec27e' : ev.headshot ? '#ec9a29' : ev.type === 'kill' ? '#e25555' : '#2fa0ea';
-                  return `<span class="scrubber-tick" style="left:${pct.toFixed(2)}%;background:${col}" title="${ev.type} @ ${ev.t.toFixed(1)}s"></span>`;
+                  const isPlant = ev.type === 'defuser';
+                  const isKill = ev.type === 'kill';
+                  const col = isPlant ? '#22c55e' : ev.headshot ? '#f59e0b' : isKill ? '#ef4444' : '#38bdf8';
+                  const tip = isKill
+                    ? `${ev.t.toFixed(1)}s · ${getDisplayName(ev.player || '?')} → ${getDisplayName(ev.target)} (${ev.weapon || '?'}${ev.headshot ? ' ★HS' : ''})`
+                    : isPlant
+                      ? `${ev.t.toFixed(1)}s · DEFUSER ${String(ev.target || '').replace('_', ' ').toUpperCase()}`
+                      : `${ev.t.toFixed(1)}s · ${ev.type.toUpperCase()} ${getDisplayName(ev.target || ev.player || '')}`;
+                  return `<button type="button" class="scrubber-tick ${isPlant ? 'tick-plant' : isKill ? 'tick-kill' : 'tick-util'}" data-scrub-jump="${ev.t.toFixed(2)}" style="left:${pct.toFixed(2)}%;background:${col}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
                 }).join('')}
               </div>
               <input id="rp-scrub" type="range" min="0" max="${round.duration.toFixed(1)}" step="0.1" value="${state.replay.t.toFixed(1)}" />
@@ -784,6 +792,41 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
       defuserChip.style.display = 'none';
     }
 
+    const liveKfEl = container.querySelector('#rp-live-kf');
+    if (liveKfEl) {
+      const recentBroadcast = keyEvents
+        .filter((ev) => (ev.type === 'kill' || ev.type === 'defuser') && ev.t <= t && t - ev.t <= 7.5)
+        .slice(-4);
+      if (recentBroadcast.length === 0) {
+        if (liveKfEl.innerHTML !== '') liveKfEl.innerHTML = '';
+      } else {
+        liveKfEl.innerHTML = recentBroadcast.map((ev) => {
+          const age = t - ev.t;
+          const fade = age > 6.2 ? Math.max(0, (7.5 - age) / 1.3) : 1;
+          if (ev.type === 'defuser') {
+            const act = String(ev.target || '').replace('_', ' ').toUpperCase();
+            return `
+              <div class="kf-toast kf-toast-obj" style="opacity:${fade.toFixed(2)}">
+                <span class="kf-badge-obj mono">OBJ</span>
+                <strong>DEFUSER ${esc(act)}</strong>
+                ${ev.player ? `<span class="kf-muted">by ${esc(getDisplayName(ev.player))}</span>` : ''}
+              </div>
+            `;
+          }
+          const kSide = round.playerMap.get(ev.player)?.side === 'attack' ? 'atk' : 'def';
+          const vSide = round.playerMap.get(ev.target)?.side === 'attack' ? 'atk' : 'def';
+          const wep = ev.weapon ? String(ev.weapon) : '';
+          return `
+            <div class="kf-toast" style="opacity:${fade.toFixed(2)}">
+              <span class="kf-name kf-${kSide}">${esc(getDisplayName(ev.player || '?'))}</span>
+              <span class="kf-wep mono">${esc(wep)}${ev.headshot ? ' <em class="kf-hs">HS</em>' : ''}</span>
+              <span class="kf-name kf-${vSide}">${esc(getDisplayName(ev.target || '?'))}</span>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
     rosterEl.innerHTML = rosterHtml.join('');
     scrub.value = t.toFixed(1);
     timeReadout.textContent = `${t.toFixed(1)}s / ${round.duration.toFixed(0)}s`;
@@ -994,6 +1037,16 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
     row.addEventListener('click', () => {
       state.replay.t = Number(row.dataset.jumpT);
       drawFrame();
+    });
+  });
+
+  container.querySelectorAll('[data-scrub-jump]').forEach((tick) => {
+    tick.addEventListener('click', () => {
+      const targetT = Number(tick.dataset.scrubJump);
+      if (Number.isFinite(targetT)) {
+        state.replay.t = Math.max(0, Math.min(round.duration, targetT));
+        drawFrame();
+      }
     });
   });
 

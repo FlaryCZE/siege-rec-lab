@@ -1,9 +1,9 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=20';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=20';
-import { renderOperatorIcon } from './operators.js?v=20';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=21';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=21';
+import { renderOperatorIcon } from './operators.js?v=21';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -134,12 +134,19 @@ function renderLoadingBody(preview) {
   const mapName = preview?.map ? cleanMapSlug(preview.map) : 'Match Scoreboard';
   const scoreTxt = Array.isArray(preview?.scores) ? `${preview.scores[0]} – ${preview.scores[1]}` : '';
   return `
-    <div class="sb-modal-state">
-      <div class="sb-spinner" aria-hidden="true"></div>
-      <div style="font-weight:600;color:var(--text-primary)">Loading full 10-player scoreboard…</div>
-      <div class="mono" style="font-size:12px;color:var(--text-muted)">
-        Fetching ${esc(mapName)}${scoreTxt ? ` (${esc(scoreTxt)})` : ''} via stats.cc API
+    <div class="skel-stack" style="padding:4px 0">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px">
+        <div style="font-weight:600;color:var(--text-primary);font-size:13.5px">Loading ${esc(mapName)}${scoreTxt ? ` (${esc(scoreTxt)})` : ''}…</div>
+        <span class="mono" style="font-size:11px;color:var(--text-muted)">stats.cc API</span>
       </div>
+      <div class="skel-row skel-shimmer" style="height:40px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px;margin-top:8px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
+      <div class="skel-row skel-shimmer" style="height:36px"></div>
     </div>
   `;
 }

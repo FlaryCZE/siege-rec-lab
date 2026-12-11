@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20" />
-  <script src="./wasm/wasm_exec.js?v=20"></script>
+  <link rel="stylesheet" href="./styles.css?v=21" />
+  <script src="./wasm/wasm_exec.js?v=21"></script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -103,7 +103,14 @@
 
         <div class="sidebar-status-row">
           <div class="dataset-pill" id="dataset-pill"></div>
-          <button class="sidebar-privacy-btn" id="btn-privacy" title="Toggle between real player names and anonymous P1–P10 labels">Names</button>
+          <div class="sidebar-micro-tools">
+            <div class="accent-swatches" role="group" aria-label="Accent color theme">
+              <button type="button" class="accent-dot active" data-accent-pick="amber" style="--sw:#f59e0b" title="Theme: Siege Amber"></button>
+              <button type="button" class="accent-dot" data-accent-pick="ice" style="--sw:#38bdf8" title="Theme: Tactical Ice"></button>
+              <button type="button" class="accent-dot" data-accent-pick="emerald" style="--sw:#22c55e" title="Theme: Emerald Ops"></button>
+            </div>
+            <button class="sidebar-privacy-btn" id="btn-privacy" title="Toggle between real player names and anonymous P1–P10 labels">Names</button>
+          </div>
         </div>
         <div class="wasm-status-line">
           <span class="wasm-badge" id="wasm-badge">Loading decoder…</span>
@@ -133,6 +140,11 @@
         </div>
 
         <div class="workspace-bar-right">
+          <button type="button" class="cmd-trigger-btn" id="btn-cmd-palette" title="Quick jump to any page, player, or match (Ctrl+K)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span>Quick Jump</span>
+            <kbd>Ctrl K</kbd>
+          </button>
           <select id="filter-season" aria-label="Filter by season"></select>
           <button class="btn btn-sm btn-ghost" id="btn-export-csv" style="display:none" title="Export filtered scoreboard as CSV">Export CSV</button>
         </div>
@@ -358,6 +370,23 @@
     </div>
   </div>
 
+  <!-- Quick-Jump Command Palette (Ctrl+K / /) -->
+  <div class="modal-backdrop cmd-backdrop" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Quick Jump Command Palette">
+    <div class="cmd-box">
+      <div class="cmd-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-muted);flex-shrink:0"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="cmd-palette-input" type="text" placeholder="Jump to page, player, map, replay, or action…" autocomplete="off" spellcheck="false" />
+        <kbd class="cmd-esc-kbd">ESC</kbd>
+      </div>
+      <div class="cmd-list" id="cmd-palette-list"></div>
+      <div class="cmd-footer mono">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>Enter</kbd> open</span>
+        <span><kbd>/</kbd> or <kbd>Ctrl+K</kbd> anytime</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Full-window drag overlay -->
   <div class="global-drag-overlay" id="global-drag-overlay">
     <div>
@@ -366,6 +395,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=20"></script>
+  <script type="module" src="./js/app.js?v=21"></script>
 </body>
 </html>

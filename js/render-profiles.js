@@ -9,11 +9,11 @@ import {
   computeSquadChemistry,
   evaluateCheaterRadar,
   computeTradeAndComboSynergy,
-} from './profiles.js?v=20';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=20';
-import { renderOperatorIcon } from './operators.js?v=20';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=20';
-import { profileSubtabHref } from './router.js?v=20';
+} from './profiles.js?v=21';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=21';
+import { renderOperatorIcon } from './operators.js?v=21';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=21';
+import { profileSubtabHref } from './router.js?v=21';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -193,6 +193,7 @@ export function renderProfilesView(container, args) {
     }
   }
   const heroRankBadge = heroBestRp > 0 ? resolveRankBadge(heroBestRp, heroBestLabel) : null;
+  const heroRankProg = heroBestRp > 0 ? getRankProgress(heroBestRp, heroRankBadge?.label) : null;
   const heroTint = heroRankBadge?.color && !heroRankBadge.label?.toLowerCase().includes('diamond')
     ? heroRankBadge.color
     : '#38bdf8';
@@ -287,6 +288,24 @@ export function renderProfilesView(container, args) {
           <button class="btn btn-sm btn-ghost" id="prof-pin-toggle" title="${isPinned ? 'Untrack player' : 'Track player'}">${isPinned ? '★' : '☆'}</button>
         </div>
       </div>
+
+      ${heroRankProg ? `
+        <div class="rank-prog-wrap rank-prog-banner">
+          <div class="rank-prog-edge mono">
+            ${renderRankIcon(heroRankProg.curLabel, 18)}
+            <strong style="color:${heroRankProg.color}">${esc(heroRankProg.curLabel)}</strong>
+            <span style="color:var(--text-muted)">${heroRankProg.rp} RP</span>
+          </div>
+          <div class="rank-prog-track" title="${heroRankProg.isTopTier ? 'Top Tier Achieved' : `${heroRankProg.pct}% to ${heroRankProg.nextLabel}`}">
+            <span class="rank-prog-fill" style="width:${heroRankProg.pct}%;background:${heroRankProg.color}"></span>
+          </div>
+          <div class="rank-prog-edge mono">
+            ${heroRankProg.isTopTier
+              ? `<span style="color:${heroRankProg.color};font-weight:700">MAX TIER</span>`
+              : `<span style="color:var(--text-secondary)"><strong>${heroRankProg.rpToNext}</strong> RP to <span style="color:${heroRankProg.nextColor}">${esc(heroRankProg.nextLabel)}</span></span>${renderRankIcon(heroRankProg.nextLabel, 18)}`}
+          </div>
+        </div>
+      ` : ''}
 
       ${activeLiveRanks.length > 0 ? renderLiveRankCards(activeProfileObj, activeLiveRanks) : ''}
 
@@ -653,6 +672,55 @@ function renderOverviewSubTab(p, activeLiveRanks) {
         <div class="stat-sub">${ov.clutchesWon}× 1vX · ${ov.plants}P / ${ov.disables}D</div>
       </div>
     </div>
+
+    ${(p.operators && p.operators.length > 0) ? (() => {
+      const topAtk = p.operators.filter((o) => o.side === 'attack').slice(0, 3);
+      const topDef = p.operators.filter((o) => o.side === 'defense').slice(0, 3);
+      const opTile = (op) => {
+        const kdVal = op.deaths > 0 ? op.kills / op.deaths : op.kills;
+        const wrVal = op.picks > 0 ? Math.round((op.wins / op.picks) * 100) : 0;
+        const kdCol = kdVal >= 1.15 ? 'var(--good)' : kdVal < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
+        return `
+          <div class="op-show-card">
+            <div class="op-show-ico">${renderOperatorIcon(op.operator, 28)}</div>
+            <div class="op-show-copy">
+              <strong>${esc(op.operator)}</strong>
+              <div class="mono op-show-stats">
+                <span style="color:${kdCol};font-weight:700">${kdVal.toFixed(2)} KD</span>
+                <span>·</span>
+                <span>${wrVal}% WR</span>
+                <span>·</span>
+                <span>${op.picks}R</span>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+      return `
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Signature Operators</h2>
+              <div class="panel-sub">Top Attackers &amp; Defenders across imported replays</div>
+            </div>
+          </div>
+          <div class="op-showcase">
+            <div class="op-showcase-col">
+              <div class="op-showcase-side atk mono">Attack</div>
+              <div class="op-showcase-list">
+                ${topAtk.length ? topAtk.map(opTile).join('') : '<div class="home-side-empty">No attack rounds</div>'}
+              </div>
+            </div>
+            <div class="op-showcase-col">
+              <div class="op-showcase-side def mono">Defense</div>
+              <div class="op-showcase-list">
+                ${topDef.length ? topDef.map(opTile).join('') : '<div class="home-side-empty">No defense rounds</div>'}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    })() : ''}
 
     <div class="panel">
       <div class="panel-header">

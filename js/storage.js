@@ -175,6 +175,64 @@ export function rpToRank(rp) {
   };
 }
 
+export function getRankProgress(rp, explicitLabel = null) {
+  if (!Number.isFinite(rp) || rp <= 0) return null;
+  const val = Math.round(rp);
+  const derived = rpToRank(val);
+  const curLabel = explicitLabel && !/^no rank$/i.test(explicitLabel) ? explicitLabel : derived.label;
+  const isLegend = /legend/i.test(curLabel);
+  if (val >= 4500 || isLegend || /champion/i.test(curLabel)) {
+    return {
+      curLabel,
+      nextLabel: null,
+      rp: val,
+      floorRp: 4500,
+      nextRp: null,
+      rpToNext: 0,
+      pct: 100,
+      color: '#e24b75',
+      nextColor: '#e24b75',
+      isTopTier: true,
+    };
+  }
+  const baseFloor = val < 1000 ? 0 : Math.floor(val / 100) * 100;
+  const nextRp = val < 1000 ? 1000 : baseFloor + 100;
+  const span = Math.max(1, nextRp - baseFloor);
+  const pct = Math.max(0, Math.min(100, Math.round(((val - baseFloor) / span) * 100)));
+  const nextObj = rpToRank(nextRp);
+  return {
+    curLabel,
+    nextLabel: nextObj?.label || 'Next Tier',
+    rp: val,
+    floorRp: baseFloor,
+    nextRp,
+    rpToNext: Math.max(1, nextRp - val),
+    pct,
+    color: derived.color,
+    nextColor: nextObj?.color || derived.color,
+    isTopTier: false,
+  };
+}
+
+const ACCENT_THEME_KEY = 'siege-rec-lab::accent-theme-v1';
+const VALID_ACCENTS = new Set(['amber', 'ice', 'emerald']);
+
+export function loadAccentTheme() {
+  try {
+    const v = localStorage.getItem(ACCENT_THEME_KEY);
+    if (v && VALID_ACCENTS.has(v)) return v;
+  } catch {}
+  return 'amber';
+}
+
+export function saveAccentTheme(theme) {
+  const clean = VALID_ACCENTS.has(theme) ? theme : 'amber';
+  try {
+    localStorage.setItem(ACCENT_THEME_KEY, clean);
+  } catch {}
+  return clean;
+}
+
 const ROMAN_TO_NUM = { v: 5, iv: 4, iii: 3, ii: 2, i: 1 };
 
 export function rankLabelToIconUrl(label) {

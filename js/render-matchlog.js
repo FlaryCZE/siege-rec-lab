@@ -1,11 +1,11 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=17';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=17';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=17';
-import { renderOperatorIcon } from './operators.js?v=17';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=17';
+import { computeAnalytics } from './analytics.js?v=18';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=18';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=18';
+import { renderOperatorIcon } from './operators.js?v=18';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=18';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -62,16 +62,16 @@ function orientScoresForOutcome(scores, outcome) {
 function renderReadOnlyRpPill(meta) {
   if (!meta) return '';
   if (meta.isPlacement) {
-    return `<span class="rp-pill rp-pill-placed mono" title="Verified via stats.cc · Placement completed (${meta.rankLabel || ''})">PLACED · ${meta.rpAfter ?? meta.rawDelta} RP</span>`;
+    return `<span class="rp-delta rp-delta-placed mono" title="Verified via stats.cc · Placement completed (${meta.rankLabel || ''})">PLACED · ${meta.rpAfter ?? meta.rawDelta}</span>`;
   }
   if (meta.rpDelta !== null && meta.rpDelta !== undefined) {
     const sign = meta.rpDelta > 0 ? '+' : '';
-    const cls = meta.rpDelta > 0 ? 'rp-pill-pos' : meta.rpDelta < 0 ? 'rp-pill-neg' : 'rp-pill-neutral';
+    const cls = meta.rpDelta > 0 ? 'rp-delta-pos' : meta.rpDelta < 0 ? 'rp-delta-neg' : 'rp-delta-neutral';
     const tip = `Verified via stats.cc${meta.rankLabel ? ` · ${meta.rankLabel}` : ''}${meta.rpAfter ? ` (${meta.rpAfter} RP)` : ''}`;
-    return `<span class="rp-pill ${cls} mono" title="${esc(tip)}">${sign}${meta.rpDelta} RP</span>`;
+    return `<span class="rp-delta ${cls} mono" title="${esc(tip)}">${sign}${meta.rpDelta} RP</span>`;
   }
   if (meta.rpAfter === 0) {
-    return `<span class="rp-pill rp-pill-neutral mono" title="Verified via stats.cc · Unplaced match">Unplaced</span>`;
+    return `<span class="rp-delta rp-delta-neutral mono" title="Verified via stats.cc · Unplaced match">Unplaced</span>`;
   }
   return '';
 }
@@ -368,50 +368,58 @@ export function renderMatchLogView(container, args) {
     const resClass = item.result === 'W' ? 'res-win' : item.result === 'L' ? 'res-loss' : 'res-neutral';
     const resLabel = item.result === 'W' ? 'WIN' : item.result === 'L' ? 'LOSS' : 'MATCH';
     const hasCheater = radarAffected.has(item.statsCcMatchId);
+    const queueLabel = item.queue === 'solo' ? 'Solo/Duo' : 'Flex';
+    const queueCls = item.queue === 'solo' ? 'meta-def' : 'meta-atk';
+    const kdColor = item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)';
     return `
       <div class="match-card cc-only-card ${resClass}">
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
           <div class="match-res-col">
-            <span class="res-pill ${resClass}">${resLabel}</span>
-            <div class="mono match-score">${esc(item.scoreText)}</div>
+            <span class="res-label ${resClass}">${resLabel}</span>
+            <div class="match-score">${esc(item.scoreText)}</div>
           </div>
 
           <div class="match-info-col">
             <div class="match-title-row">
-              <strong>${esc(item.mapLabel)}</strong>
-              <span class="tag ${item.queue === 'solo' ? 'tag-def' : 'tag-atk'}">${item.queue === 'solo' ? 'SOLO/DUO' : 'FLEX'}</span>
-              ${item.seasonKey ? `<span class="tag tag-neutral">${esc(item.seasonKey)}</span>` : ''}
-              <span class="tag tag-cc-only">NO REPLAY</span>
-              ${hasCheater ? '<span class="tag tag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">CHEATER</span>' : ''}
+              <strong class="match-map-name">${esc(item.mapLabel)}</strong>
+              <span class="match-inline-meta">
+                <span class="${queueCls}">${queueLabel}</span>
+                ${item.seasonKey ? `<span>·</span><span>${esc(item.seasonKey)}</span>` : ''}
+              </span>
+              <span class="match-flag flag-muted">No Replay</span>
+              ${hasCheater ? '<span class="match-flag flag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">Cheater</span>' : ''}
             </div>
-            <div class="match-meta-row mono">
+            <div class="match-meta-row">
               <span>${esc(item.dateLabel)}</span>
               ${item.roundCount ? `<span>·</span><span>${item.roundCount}R</span>` : ''}
               <span>·</span>
-              <span>Auto-synced via stats.cc</span>
+              <span>Synced via stats.cc</span>
             </div>
           </div>
 
           <div class="match-player-col">
             <div class="match-player-head">
-              <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
-              ${item.isAltHandle ? `<span class="tag tag-neutral" style="font-size:10px;padding:1px 5px">as ${esc(item.playedHandle)}</span>` : ''}
-              <span class="mono" style="color:${item.kd >= 1.1 ? 'var(--good)' : item.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">
-                ${item.kills}–${item.deaths} (${item.kd.toFixed(2)})
-              </span>
+              <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
+              ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
+              <span class="mono match-kd-line" style="color:${kdColor}">${item.kills}–${item.deaths} <span class="match-kd-val">(${item.kd.toFixed(2)})</span></span>
             </div>
-            <div class="mono match-player-sub">
+            <div class="match-player-sub">
               ${item.rankBadge
-                ? `<span class="rank-inline" style="color:${item.rankBadge.color}">${renderRankIcon(item.rankBadge.label, 18)}${esc(item.rankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}</span>`
-                : 'Click Scoreboard for all 10 players &amp; rounds'}
+                ? `<span class="rank-inline" style="color:${item.rankBadge.color}">${renderRankIcon(item.rankBadge.label, 16)}<span>${esc(item.rankBadge.label)}</span>${item.perspMeta?.rpAfter ? `<span class="mono" style="color:var(--text-muted)">· ${item.perspMeta.rpAfter}</span>` : ''}</span>`
+                : 'Click row for 10-player stats.cc scoreboard'}
             </div>
           </div>
 
           <div class="match-actions-col">
-            ${renderReadOnlyRpPill(item.perspMeta)}
-            <button class="btn btn-sm" data-open-cc-match="${esc(item.statsCcMatchId)}">Scoreboard</button>
-            <button class="btn btn-sm btn-atk-soft" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload Replay</button>
-            <button class="btn btn-sm btn-ghost" data-share-cc-match="${esc(item.statsCcMatchId)}" title="Create Discord-ready Match Recap PNG">Card</button>
+            <div class="match-rp-cluster">
+              ${item.rankBadge ? `<span class="match-rank-icon-wrap" title="${esc(item.rankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}">${renderRankIcon(item.rankBadge.label, 22)}</span>` : ''}
+              ${renderReadOnlyRpPill(item.perspMeta)}
+            </div>
+            <div class="match-btn-cluster">
+              <button class="btn btn-sm" data-open-cc-match="${esc(item.statsCcMatchId)}">Scoreboard</button>
+              <button class="btn btn-sm btn-atk-soft" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload .rec</button>
+              <button class="btn btn-sm btn-ghost match-hover-act" data-share-cc-match="${esc(item.statsCcMatchId)}" title="Create Discord-ready Match Recap PNG">Card</button>
+            </div>
           </div>
         </div>
       </div>
@@ -431,36 +439,39 @@ export function renderMatchLogView(container, args) {
     const exactMatchCc = hasCcVerify && item.perspStats.kills === item.perspMeta.ccKills && item.perspStats.deaths === item.perspMeta.ccDeaths;
     const perspRankBadge = item.perspMeta ? resolveRankBadge(item.perspMeta.rpAfter, item.perspMeta.rankLabel) : null;
     const hasCheater = radarAffected.has(m.key) || (item.statsCcMatchId && radarAffected.has(item.statsCcMatchId));
-    const topOpsIcons = item.perspStats?.topOps?.length
-      ? `<div class="op-strip" style="margin-top:3px">${item.perspStats.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('')}</div>`
+    const queueLabel = item.queue === 'solo' ? 'Solo/Duo' : item.queue === 'flex' ? 'Flex' : (m.matchType || 'Ranked');
+    const queueCls = item.queue === 'solo' ? 'meta-def' : item.queue === 'flex' ? 'meta-atk' : '';
+    const opIconsOnly = item.perspStats?.topOps?.length
+      ? `<div class="match-op-icons">${item.perspStats.topOps.slice(0, 4).map((op) => `<span class="match-op-dot" title="${esc(op)}">${renderOperatorIcon(op, 18)}</span>`).join('')}</div>`
       : '';
+    const kdColor = item.perspStats
+      ? (item.perspStats.kd >= 1.1 ? 'var(--good)' : item.perspStats.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)')
+      : 'var(--text-primary)';
 
     return `
       <div class="match-card ${resClass} ${isOpen ? 'expanded' : ''}">
         <div class="match-card-main" data-toggle-match="${esc(m.key)}">
           <div class="match-res-col">
-            <span class="res-pill ${resClass}">${resLabel}</span>
-            <div class="mono match-score">${scoreText}</div>
+            <span class="res-label ${resClass}">${resLabel}</span>
+            <div class="match-score">${scoreText}</div>
           </div>
 
           <div class="match-info-col">
             <div class="match-title-row">
-              <strong>${esc(item.mapLabel)}</strong>
-              ${item.queue === 'solo'
-                ? '<span class="tag tag-def">SOLO/DUO</span>'
-                : item.queue === 'flex'
-                  ? '<span class="tag tag-atk">FLEX</span>'
-                  : `<span class="tag tag-neutral">${esc(m.matchType || 'Ranked')}</span>`}
-              ${m.season ? `<span class="tag tag-neutral">${esc(m.season)}</span>` : ''}
+              <strong class="match-map-name">${esc(item.mapLabel)}</strong>
+              <span class="match-inline-meta">
+                <span class="${queueCls}">${esc(queueLabel)}</span>
+                ${m.season ? `<span>·</span><span>${esc(m.season)}</span>` : ''}
+              </span>
               ${m.ccFillRoundCount > 0
-                ? `<span class="tag tag-def" title="Stitched disconnected replay · ${m.ccFillRoundCount} missing round(s) backfilled from stats.cc">+${m.ccFillRoundCount}R stats.cc</span>`
+                ? `<span class="match-flag flag-def" title="Stitched disconnected replay · ${m.ccFillRoundCount} missing round(s) backfilled from stats.cc">+${m.ccFillRoundCount}R Stitched</span>`
                 : m.missingRoundNums?.length > 0
-                  ? `<span class="tag tag-warn" title="Missing round(s) ${m.missingRoundNums.join(', ')} (disconnect)">Missing R${m.missingRoundNums.join(',')}</span>`
+                  ? `<span class="match-flag flag-warn" title="Missing round(s) ${m.missingRoundNums.join(', ')} (disconnect)">Missing R${m.missingRoundNums.join(',')}</span>`
                   : ''}
-              ${hasCheater ? '<span class="tag tag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">CHEATER</span>' : ''}
+              ${hasCheater ? '<span class="match-flag flag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">Cheater</span>' : ''}
               <span class="match-chevron" aria-hidden="true" title="Click row to expand rounds &amp; scoreboard">▾</span>
             </div>
-            <div class="match-meta-row mono">
+            <div class="match-meta-row">
               <span>${esc(m.dateLabel)}</span>
               <span>·</span>
               <span>${m.rounds.length}R</span>
@@ -479,34 +490,40 @@ export function renderMatchLogView(container, args) {
           <div class="match-player-col">
             ${item.perspStats ? `
               <div class="match-player-head">
-                <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
-                ${item.isAltHandle ? `<span class="tag tag-neutral" style="font-size:10px;padding:1px 5px">as ${esc(item.playedHandle)}</span>` : ''}
-                <span class="mono" style="color:${item.perspStats.kd >= 1.1 ? 'var(--good)' : item.perspStats.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">
-                  ${item.perspStats.kills}–${item.perspStats.deaths} (${item.perspStats.kd.toFixed(2)})
-                </span>
+                ${opIconsOnly}
+                <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
+                ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
+                <span class="mono match-kd-line" style="color:${kdColor}">${item.perspStats.kills}–${item.perspStats.deaths} <span class="match-kd-val">(${item.perspStats.kd.toFixed(2)})</span></span>
                 ${exactMatchCc
                   ? '<span class="verify-tick mono" title="Verified exact match with official stats.cc K–D">✓</span>'
                   : hasCcVerify
-                    ? `<span class="tag tag-neutral mono" style="font-size:10px;padding:1px 5px" title="Official stats.cc K–D (${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths})">cc ${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths}</span>`
+                    ? `<span class="match-alt-note mono" title="Official stats.cc K–D (${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths})">cc ${item.perspMeta.ccKills}–${item.perspMeta.ccDeaths}</span>`
                     : ''}
               </div>
               <div class="mono match-player-sub">
-                ${item.perspStats.hsPct.toFixed(0)}% HS · ${item.perspStats.kostPct.toFixed(0)}% KOST · ${item.perspStats.openingKills}/${item.perspStats.openingDeaths} FK/FD
+                <span>${item.perspStats.hsPct.toFixed(0)}% HS</span>
+                <span>·</span>
+                <span>${item.perspStats.kostPct.toFixed(0)}% KOST</span>
+                <span>·</span>
+                <span>${item.perspStats.openingKills}/${item.perspStats.openingDeaths} FK/FD</span>
               </div>
-              ${topOpsIcons}
             ` : `
-              <div class="mono" style="font-size:12px;color:var(--text-muted)">${item.an.kpis.hsPct.toFixed(0)}% Match HS%</div>
+              <div class="mono" style="font-size:12px;color:var(--text-secondary)">${item.an.kpis.hsPct.toFixed(0)}% Match HS</div>
               <div style="font-size:12px;color:var(--text-muted)">${activePerspObj ? `${esc(activePerspObj.name)} not in lobby` : `${m.identities.size || 10} players`}</div>
             `}
           </div>
 
           <div class="match-actions-col">
-            ${perspRankBadge ? `<span class="match-rank-icon-wrap" title="${esc(perspRankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}">${renderRankIcon(perspRankBadge.label, 24)}</span>` : ''}
-            ${renderReadOnlyRpPill(item.perspMeta)}
-            <button class="btn btn-sm" data-inspect-match="${esc(m.key)}">Inspect</button>
-            <button class="btn btn-sm btn-ghost" data-replay-match="${esc(m.rounds.find((r) => !r.isStatsCcFill)?.id || '')}">Replay</button>
-            <button class="btn btn-sm btn-ghost" data-hm-match="${esc(m.key)}">Heatmap</button>
-            <button class="btn btn-sm btn-ghost btn-icon" data-del-match="${esc(m.key)}" title="Remove match from log" style="color:var(--text-muted)">✕</button>
+            <div class="match-rp-cluster">
+              ${perspRankBadge ? `<span class="match-rank-icon-wrap" title="${esc(perspRankBadge.label)}${item.perspMeta?.rpAfter ? ` (${item.perspMeta.rpAfter} RP)` : ''}">${renderRankIcon(perspRankBadge.label, 22)}</span>` : ''}
+              ${renderReadOnlyRpPill(item.perspMeta)}
+            </div>
+            <div class="match-btn-cluster">
+              <button class="btn btn-sm" data-replay-match="${esc(m.rounds.find((r) => !r.isStatsCcFill)?.id || '')}">Replay</button>
+              <button class="btn btn-sm btn-ghost" data-inspect-match="${esc(m.key)}">Inspect</button>
+              <button class="btn btn-sm btn-ghost match-hover-act" data-hm-match="${esc(m.key)}" title="Open match death heatmap">Heatmap</button>
+              <button class="btn btn-sm btn-ghost btn-icon match-hover-act" data-del-match="${esc(m.key)}" title="Remove match from log" style="color:var(--text-muted)">✕</button>
+            </div>
           </div>
         </div>
 
@@ -515,100 +532,100 @@ export function renderMatchLogView(container, args) {
     `;
   };
 
+  const winRatePct = wins + losses > 0 ? Math.round((wins / (wins + losses)) * 100) : null;
+
   container.innerHTML = `
-    <div class="kpi-grid kpi-grid-5">
-      <div class="kpi-card">
-        <div class="kpi-label">${seasonFilter === 'all' ? 'Matches' : `${esc(seasonFilter)} Matches`}</div>
-        <div class="kpi-value">${kpiSource.length}</div>
-        <div class="kpi-sub">${kpiRec.length} replay${kpiRec.length === 1 ? '' : 's'}${kpiCcOnly.length ? ` · ${kpiCcOnly.length} stats.cc-only` : ` · ${totalRounds}R`}</div>
+    <div class="stat-ribbon stat-ribbon-5">
+      <div class="stat-cell">
+        <div class="stat-label">${seasonFilter === 'all' ? 'Matches' : `${esc(seasonFilter)} Matches`}</div>
+        <div class="stat-value">${kpiSource.length}</div>
+        <div class="stat-sub">${kpiRec.length} replay${kpiRec.length === 1 ? '' : 's'}${kpiCcOnly.length ? ` · ${kpiCcOnly.length} stats.cc` : ` · ${totalRounds}R`}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Record'}</div>
-        <div class="kpi-value">${wins + losses + draws > 0 ? `<span style="color:var(--good)">${wins}W</span><span style="color:var(--text-muted);font-weight:500">–</span><span style="color:var(--bad)">${losses}L</span>${draws ? `<span style="color:var(--text-muted);font-weight:500">–</span>${draws}D` : ''}` : '—'}</div>
-        <div class="kpi-sub">${wins + losses > 0 ? `${Math.round((wins / (wins + losses)) * 100)}% Win Rate` : 'Select a tracked player'}</div>
+      <div class="stat-cell">
+        <div class="stat-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Record'}</div>
+        <div class="stat-value">${wins + losses + draws > 0 ? `<span style="color:var(--good)">${wins}W</span><span class="stat-dim">–</span><span style="color:var(--bad)">${losses}L</span>${draws ? `<span class="stat-dim">–</span>${draws}D` : ''}` : '—'}</div>
+        <div class="stat-sub">
+          ${winRatePct !== null ? `${winRatePct}% Win Rate` : 'Select a tracked player'}
+        </div>
+        ${winRatePct !== null ? `<div class="stat-micro-bar"><span style="width:${winRatePct}%;background:${winRatePct >= 50 ? 'var(--good)' : 'var(--bad)'}"></span></div>` : ''}
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? 'K/D Ratio' : 'Total Kills'}</div>
-        <div class="kpi-value">${perspK + perspD > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiRec.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
-        <div class="kpi-sub">${perspK + perspD > 0 ? `${perspK}K / ${perspD}D${recPerspK ? ` · ${((perspHS / recPerspK) * 100).toFixed(0)}% HS` : ''}` : 'Across matches'}</div>
+      <div class="stat-cell">
+        <div class="stat-label">${activePerspObj ? 'K/D Ratio' : 'Total Kills'}</div>
+        <div class="stat-value">${perspK + perspD > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiRec.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
+        <div class="stat-sub">${perspK + perspD > 0 ? `${perspK}K / ${perspD}D${recPerspK ? ` · ${((perspHS / recPerspK) * 100).toFixed(0)}% HS` : ''}` : 'Across matches'}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${activePerspObj ? 'Replay KOST %' : 'Maps Played'}</div>
-        <div class="kpi-value">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}%` : mapsList.length}</div>
-        <div class="kpi-sub">${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}</div>
+      <div class="stat-cell">
+        <div class="stat-label">${activePerspObj ? 'Replay KOST' : 'Maps Played'}</div>
+        <div class="stat-value">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}%` : mapsList.length}</div>
+        <div class="stat-sub">${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Verified Net RP</div>
-        <div class="kpi-value" style="color:${rpCount ? (netRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">${rpCount ? `${netRp >= 0 ? '+' : ''}${netRp}` : '—'}</div>
-        <div class="kpi-sub">${rpCount ? `${rpCount} synced via stats.cc` : 'Sync live rank in Profiles'}</div>
+      <div class="stat-cell">
+        <div class="stat-label">Net Ranked RP</div>
+        <div class="stat-value" style="color:${rpCount ? (netRp >= 0 ? 'var(--good)' : 'var(--bad)') : 'var(--text-muted)'}">${rpCount ? `${netRp >= 0 ? '+' : ''}${netRp}` : '—'}</div>
+        <div class="stat-sub">${rpCount ? `${rpCount} verified via stats.cc` : 'Sync live rank in Profiles'}</div>
       </div>
     </div>
 
-    <div class="panel">
-      <div class="panel-header" style="gap:10px">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <h2 class="panel-title">Match Log</h2>
-          <div class="segmented" id="ml-queue" role="group" aria-label="Filter by Ranked queue">
-            <button data-ml-queue="all" class="${queueFilter === 'all' ? 'active' : ''}">All</button>
-            <button data-ml-queue="solo" class="${queueFilter === 'solo' ? 'active-def' : ''}">Solo/Duo</button>
-            <button data-ml-queue="flex" class="${queueFilter === 'flex' ? 'active-atk' : ''}">Flex</button>
-          </div>
-          <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${filtered.length}/${allItems.length}</span>
+    <div class="feed-toolbar">
+      <div class="feed-toolbar-left">
+        <div class="segmented" id="ml-queue" role="group" aria-label="Filter by Ranked queue">
+          <button data-ml-queue="all" class="${queueFilter === 'all' ? 'active' : ''}">All</button>
+          <button data-ml-queue="solo" class="${queueFilter === 'solo' ? 'active-def' : ''}">Solo/Duo</button>
+          <button data-ml-queue="flex" class="${queueFilter === 'flex' ? 'active-atk' : ''}">Flex</button>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <input id="ml-search" class="toolbar-control" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:155px" />
-          <select id="ml-map" class="toolbar-control">
-            <option value="all">All Maps</option>
-            ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(mp)}</option>`).join('')}
-          </select>
-          <select id="ml-result" class="toolbar-control">
-            <option value="all" ${resFilter === 'all' ? 'selected' : ''}>All Results</option>
-            <option value="W" ${resFilter === 'W' ? 'selected' : ''}>Wins</option>
-            <option value="L" ${resFilter === 'L' ? 'selected' : ''}>Losses</option>
-          </select>
-          <select id="ml-sort" class="toolbar-control">
-            <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest</option>
-            <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest</option>
-            <option value="kills" ${sortMode === 'kills' ? 'selected' : ''}>Most Kills</option>
-            <option value="map" ${sortMode === 'map' ? 'selected' : ''}>Map A–Z</option>
-          </select>
-          ${perspectiveList.length > 0 ? `
-            <select id="ml-persp" class="toolbar-control" title="Player perspective">
-              ${perspectiveList.map((p) => {
-                const label = p.aliases?.length ? `${p.name} (+${p.aliases.length})` : p.name;
-                return `<option value="${esc(p.name)}" ${activePerspObj?.name.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>${esc(label)}</option>`;
-              }).join('')}
-            </select>
-          ` : ''}
-        </div>
+        <span class="mono feed-count">${filtered.length} of ${allItems.length}</span>
       </div>
-
-      <div class="panel-body" style="padding:12px">
-        ${filtered.length === 0 ? '<div class="empty-state">No matches match your active filters.</div>' : `
-          <div class="match-log-list">
-            ${seasonGroups.map((grp) => {
-              if (!grp.season) return grp.items.map(renderMatchCard).join('');
-              const gw = grp.items.filter((x) => x.result === 'W').length;
-              const gl = grp.items.filter((x) => x.result === 'L').length;
-              const gRp = grp.items.reduce((s, x) => s + (x.rpDelta ?? 0), 0);
-              const gRpCnt = grp.items.filter((x) => x.rpDelta !== null).length;
-              return `
-                <div class="season-divider">
-                  <div style="display:flex;align-items:center;gap:8px">
-                    <span class="tag tag-def" style="font-size:11.5px;padding:2px 8px">${esc(grp.season)}</span>
-                    <span class="mono" style="font-size:12px;color:var(--text-secondary)">${grp.items.length}M</span>
-                    ${gw + gl > 0 ? `<span class="mono" style="font-size:12px"><span style="color:var(--good)">${gw}W</span>–<span style="color:var(--bad)">${gl}L</span> (${Math.round((gw / (gw + gl)) * 100)}%)</span>` : ''}
-                    ${gRpCnt ? `<span class="mono" style="font-size:12px;color:${gRp >= 0 ? 'var(--good)' : 'var(--bad)'}">${gRp >= 0 ? '+' : ''}${gRp} RP</span>` : ''}
-                  </div>
-                  <button class="btn btn-sm btn-ghost" data-only-season="${esc(grp.season)}" style="padding:2px 8px;font-size:11px">Only ${esc(grp.season)}</button>
-                </div>
-                ${grp.items.map(renderMatchCard).join('')}
-              `;
+      <div class="feed-toolbar-right">
+        <input id="ml-search" class="toolbar-control" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:165px" />
+        <select id="ml-map" class="toolbar-control">
+          <option value="all">All Maps</option>
+          ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(mp)}</option>`).join('')}
+        </select>
+        <select id="ml-result" class="toolbar-control">
+          <option value="all" ${resFilter === 'all' ? 'selected' : ''}>All Results</option>
+          <option value="W" ${resFilter === 'W' ? 'selected' : ''}>Wins</option>
+          <option value="L" ${resFilter === 'L' ? 'selected' : ''}>Losses</option>
+        </select>
+        <select id="ml-sort" class="toolbar-control">
+          <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest</option>
+          <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest</option>
+          <option value="kills" ${sortMode === 'kills' ? 'selected' : ''}>Most Kills</option>
+          <option value="map" ${sortMode === 'map' ? 'selected' : ''}>Map A–Z</option>
+        </select>
+        ${perspectiveList.length > 0 ? `
+          <select id="ml-persp" class="toolbar-control" title="Player perspective">
+            ${perspectiveList.map((p) => {
+              const label = p.aliases?.length ? `${p.name} (+${p.aliases.length})` : p.name;
+              return `<option value="${esc(p.name)}" ${activePerspObj?.name.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>${esc(label)}</option>`;
             }).join('')}
-          </div>
-        `}
+          </select>
+        ` : ''}
       </div>
     </div>
+
+    ${filtered.length === 0 ? '<div class="panel"><div class="empty-state">No matches match your active filters.</div></div>' : `
+      <div class="match-log-list">
+        ${seasonGroups.map((grp) => {
+          if (!grp.season) return grp.items.map(renderMatchCard).join('');
+          const gw = grp.items.filter((x) => x.result === 'W').length;
+          const gl = grp.items.filter((x) => x.result === 'L').length;
+          const gRp = grp.items.reduce((s, x) => s + (x.rpDelta ?? 0), 0);
+          const gRpCnt = grp.items.filter((x) => x.rpDelta !== null).length;
+          return `
+            <div class="season-divider">
+              <div class="season-divider-left">
+                <strong class="season-divider-name">${esc(grp.season)}</strong>
+                <span class="mono season-divider-meta">${grp.items.length} matches</span>
+                ${gw + gl > 0 ? `<span class="mono season-divider-meta"><span style="color:var(--good)">${gw}W</span>–<span style="color:var(--bad)">${gl}L</span> · ${Math.round((gw / (gw + gl)) * 100)}%</span>` : ''}
+                ${gRpCnt ? `<span class="mono season-divider-meta" style="color:${gRp >= 0 ? 'var(--good)' : 'var(--bad)'};font-weight:600">${gRp >= 0 ? '+' : ''}${gRp} RP</span>` : ''}
+              </div>
+              <button class="season-filter-link" data-only-season="${esc(grp.season)}">Filter ${esc(grp.season)}</button>
+            </div>
+            ${grp.items.map(renderMatchCard).join('')}
+          `;
+        }).join('')}
+      </div>
+    `}
   `;
 
   // Wire controls

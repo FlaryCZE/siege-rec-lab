@@ -9,11 +9,11 @@ import {
   computeSquadChemistry,
   evaluateCheaterRadar,
   computeTradeAndComboSynergy,
-} from './profiles.js?v=17';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=17';
-import { renderOperatorIcon } from './operators.js?v=17';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=17';
-import { profileSubtabHref } from './router.js?v=17';
+} from './profiles.js?v=18';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=18';
+import { renderOperatorIcon } from './operators.js?v=18';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=18';
+import { profileSubtabHref } from './router.js?v=18';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -179,10 +179,28 @@ export function renderProfilesView(container, args) {
   const subTab = state.profileSubTab;
   const qFilter = state.profileQueueFilter;
 
+  // Resolve headline rank emblem & subtle accent color for active profile banner
+  let heroBestRp = 0;
+  let heroBestLabel = null;
+  for (const { data } of activeLiveRanks) {
+    const cands = [
+      { rp: Number(data.rankPoints || 0), label: data.rankLabel },
+      { rp: Number(data.queues?.solo?.rankPoints || 0), label: data.queues?.solo?.rankLabel },
+      { rp: Number(data.queues?.flex?.rankPoints || 0), label: data.queues?.flex?.rankLabel },
+    ];
+    for (const c of cands) {
+      if (c.rp > heroBestRp) { heroBestRp = c.rp; heroBestLabel = c.label; }
+    }
+  }
+  const heroRankBadge = heroBestRp > 0 ? resolveRankBadge(heroBestRp, heroBestLabel) : null;
+  const heroTint = heroRankBadge?.color && !heroRankBadge.label?.toLowerCase().includes('diamond')
+    ? heroRankBadge.color
+    : '#38bdf8';
+
   container.innerHTML = `
     <!-- Compact Tracked Squad Switcher -->
-    <div class="tracked-bar">
-      <div class="tracked-grid" style="flex:1">
+    <div class="squad-switcher">
+      <div class="squad-tabs">
         ${trackedSummaries.map(({ profObj, stats, live }) => {
           const active = profObj.name.toLowerCase() === activeProfileObj.name.toLowerCase();
           let bestRp = 0;
@@ -199,26 +217,26 @@ export function renderProfilesView(container, args) {
           }
           const liveBadge = bestRp > 0 ? resolveRankBadge(bestRp, bestLabel) : null;
           return `
-            <div class="tracked-card ${active ? 'active' : ''}" data-select-prof="${esc(profObj.name)}">
-              <div class="tracked-card-top">
-                <div style="display:flex;align-items:center;gap:6px;min-width:0">
-                  <span class="star-on">★</span>
-                  <strong style="overflow:hidden;text-overflow:ellipsis">${esc(profObj.name)}</strong>
-                </div>
-                <button class="btn-unpin" data-unpin-prof="${esc(profObj.name)}" title="Untrack">✕</button>
+            <div class="squad-tab ${active ? 'active' : ''}" data-select-prof="${esc(profObj.name)}" title="${profObj.aliases?.length ? `aka ${esc(profObj.aliases.join(', '))}` : esc(profObj.name)}">
+              ${liveBadge
+                ? `<span class="squad-tab-ico">${renderRankIcon(liveBadge.label, 20)}</span>`
+                : `<span class="squad-tab-mono mono">${esc(profObj.name.slice(0, 2).toUpperCase())}</span>`}
+              <div class="squad-tab-copy">
+                <strong class="squad-tab-name">${esc(profObj.name)}</strong>
+                <span class="mono squad-tab-meta">
+                  ${liveBadge ? `<span style="color:${liveBadge.color}">${bestRp} RP</span>` : ''}
+                  ${liveBadge && stats.found ? ' · ' : ''}
+                  ${stats.found ? `${stats.overall.kd.toFixed(2)} KD` : (!liveBadge ? 'No data' : '')}
+                </span>
               </div>
-              ${profObj.aliases?.length ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted)">aka ${esc(profObj.aliases.join(', '))}</div>` : ''}
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px">
-                ${liveBadge ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${liveBadge.color};color:${liveBadge.color};font-size:10.5px;padding:1px 6px 1px 4px">${renderRankIcon(liveBadge.label, 18)}${esc(liveBadge.label)} · ${bestRp}</span>` : ''}
-                ${stats.found ? `<span class="mono" style="font-size:11px;color:var(--text-secondary)">${stats.matchesWon}W–${stats.matchesLost}L · ${stats.overall.kd.toFixed(2)} KD</span>` : ''}
-              </div>
+              <button class="btn-unpin squad-tab-x" data-unpin-prof="${esc(profObj.name)}" title="Untrack">✕</button>
             </div>
           `;
         }).join('')}
       </div>
 
-      <form id="prof-add-form" style="display:flex;gap:6px;align-items:center;flex-shrink:0">
-        <input id="prof-add-input" class="toolbar-control" list="known-players-dl" type="text" placeholder="+ Track player…" style="width:170px" />
+      <form id="prof-add-form" class="squad-add-form">
+        <input id="prof-add-input" class="toolbar-control" list="known-players-dl" type="text" placeholder="+ Track player…" style="width:160px" />
         <datalist id="known-players-dl">
           ${knownPlayers.map((kp) => `<option value="${esc(kp.name)}"></option>`).join('')}
         </datalist>
@@ -226,56 +244,58 @@ export function renderProfilesView(container, args) {
       </form>
     </div>
 
-    <!-- Unified Profile Hero + Live Ranked Overview -->
-    <div class="panel">
-      <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
-        <div class="profile-hero">
-          <div class="profile-hero-left">
-            <div class="profile-avatar mono">${esc(activeProfileObj.name.slice(0, 2).toUpperCase())}</div>
-            <div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <h2 style="margin:0;font-family:var(--font-display);font-size:22px;letter-spacing:-0.02em">${esc(activeProfileObj.name)}</h2>
-                ${profile.found ? `
-                  <span class="tag tag-good">${profile.matchesWon}W–${profile.matchesLost}L (${profile.matchWinPct.toFixed(0)}%)</span>
-                  <span class="tag tag-neutral">${profile.matchesCount}M · ${profile.overall.rounds}R</span>
-                ` : ''}
-                ${seasonFilter !== 'all' ? `<button class="tag tag-def" id="prof-clear-season" style="border:none;cursor:pointer">${esc(seasonFilter)} ✕</button>` : ''}
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px">
-                ${(activeProfileObj.aliases || []).map((al) => `
-                  <span class="tag tag-neutral">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Unlink alt">✕</button>` : ''}</span>
-                `).join('')}
-                ${isPinned ? `
-                  <button type="button" class="alias-toggle-btn" id="prof-alias-toggle" title="Link an alt Ubisoft username to merge its replays &amp; RP into this profile">+ Link alt</button>
-                  <form id="prof-alias-form" class="alias-inline-form">
-                    <input id="prof-alias-input" type="text" placeholder="Alt username…" style="width:130px;height:24px;padding:0 7px;font-size:11.5px" />
-                    <button type="submit" class="btn btn-xs">Add</button>
-                    <button type="button" class="btn btn-xs btn-ghost" id="prof-alias-cancel" title="Cancel">✕</button>
-                  </form>
-                ` : ''}
-              </div>
+    <!-- Unified Pro Player Hero Banner -->
+    <div class="profile-banner" style="--hero-tint:${heroTint}">
+      <div class="profile-banner-top">
+        <div class="profile-hero-left">
+          ${heroRankBadge
+            ? `<div class="profile-rank-crest" title="${esc(heroRankBadge.label)} (${heroBestRp} RP)">${renderRankIcon(heroRankBadge.label, 52)}</div>`
+            : `<div class="profile-avatar mono">${esc(activeProfileObj.name.slice(0, 2).toUpperCase())}</div>`}
+          <div class="profile-identity">
+            <div class="profile-name-row">
+              <h2 class="profile-name">${esc(activeProfileObj.name)}</h2>
+              ${seasonFilter !== 'all' ? `<button class="match-flag flag-def" id="prof-clear-season" style="cursor:pointer">${esc(seasonFilter)} ✕</button>` : ''}
             </div>
-          </div>
-
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            ${cloudConnected
-              ? `<button class="btn btn-sm btn-primary" id="prof-sync-rank" ${state.rankSyncing ? 'disabled' : ''}>${state.rankSyncing ? 'Syncing…' : 'Refresh Live Rank'}</button>`
-              : `<button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Live Rank</button>`}
-            <button class="btn btn-sm" id="prof-pin-toggle">${isPinned ? '★ Tracked' : '☆ Track'}</button>
-            ${(profile.found || activeLiveRanks.length > 0) ? `<button class="btn btn-sm btn-ghost" id="prof-share-card" title="Generate Discord-ready Season Flex PNG card">Share Card</button>` : ''}
-            ${profile.found ? `<button class="btn btn-sm btn-ghost" id="prof-open-hm">Heatmap</button>` : ''}
+            <div class="profile-sub-row">
+              ${profile.found ? `
+                <span class="mono"><strong style="color:var(--good)">${profile.matchesWon}W</strong>–<strong style="color:var(--bad)">${profile.matchesLost}L</strong> (${profile.matchWinPct.toFixed(0)}%)</span>
+                <span>·</span>
+                <span class="mono">${profile.matchesCount}M · ${profile.overall.rounds}R</span>
+              ` : '<span style="color:var(--text-muted)">No local replay telemetry yet</span>'}
+              ${(activeProfileObj.aliases || []).map((al) => `
+                <span>·</span>
+                <span class="profile-alias-chip">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Unlink alt">✕</button>` : ''}</span>
+              `).join('')}
+              ${isPinned ? `
+                <button type="button" class="alias-toggle-btn" id="prof-alias-toggle" title="Link an alt Ubisoft username to merge its replays &amp; RP into this profile">+ Link alt</button>
+                <form id="prof-alias-form" class="alias-inline-form">
+                  <input id="prof-alias-input" type="text" placeholder="Alt username…" style="width:130px;height:24px;padding:0 7px;font-size:11.5px" />
+                  <button type="submit" class="btn btn-xs">Add</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="prof-alias-cancel" title="Cancel">✕</button>
+                </form>
+              ` : ''}
+            </div>
           </div>
         </div>
 
-        ${activeLiveRanks.length > 0 ? renderLiveRankCards(activeProfileObj, activeLiveRanks) : ''}
+        <div class="profile-hero-actions">
+          ${cloudConnected
+            ? `<button class="btn btn-sm btn-primary" id="prof-sync-rank" ${state.rankSyncing ? 'disabled' : ''}>${state.rankSyncing ? 'Syncing…' : 'Sync Rank'}</button>`
+            : `<button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Rank</button>`}
+          ${(profile.found || activeLiveRanks.length > 0) ? `<button class="btn btn-sm" id="prof-share-card" title="Generate Discord-ready Season Flex PNG card">Share Card</button>` : ''}
+          ${profile.found ? `<button class="btn btn-sm btn-ghost" id="prof-open-hm">Heatmap</button>` : ''}
+          <button class="btn btn-sm btn-ghost" id="prof-pin-toggle" title="${isPinned ? 'Untrack player' : 'Track player'}">${isPinned ? '★' : '☆'}</button>
+        </div>
       </div>
 
-      <!-- Clean Sub-Tab Switcher inside Profile -->
+      ${activeLiveRanks.length > 0 ? renderLiveRankCards(activeProfileObj, activeLiveRanks) : ''}
+
+      <!-- Clean Underline Sub-Navigation -->
       <div class="subtab-bar">
         <div class="subtabs">
-          <a class="subtab-btn ${subTab === 'overview' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'overview', seasonFilter))}" data-prof-subtab="overview">Overview &amp; Splits</a>
+          <a class="subtab-btn ${subTab === 'overview' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'overview', seasonFilter))}" data-prof-subtab="overview">Overview</a>
           <a class="subtab-btn ${subTab === 'ranked' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'ranked', seasonFilter))}" data-prof-subtab="ranked">
-            Ranked &amp; RP Log
+            Ranked &amp; RP
             ${allCcGames.length > 0 ? `<span class="subtab-count mono">${allCcGames.length}</span>` : ''}
           </a>
           <a class="subtab-btn ${subTab === 'squad' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'squad', seasonFilter))}" data-prof-subtab="squad">
@@ -285,8 +305,8 @@ export function renderProfilesView(container, args) {
           <a class="subtab-btn ${subTab === 'dna' ? 'active' : ''}" href="${esc(profileSubtabHref(activeProfileObj.name, 'dna', seasonFilter))}" data-prof-subtab="dna">Combat DNA</a>
         </div>
         ${activeLiveRanks.length > 0 ? `
-          <span style="font-size:11px;color:var(--text-muted)">
-            Verified Ranked RP via <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>
+          <span class="subtab-credit">
+            Live RP via <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a>
           </span>
         ` : ''}
       </div>
@@ -497,36 +517,42 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
           ? [data.level ? `Lvl ${data.level}` : '', `Updated ${formatShortTime(data.fetchedAt)}`].filter(Boolean).join(' · ')
           : metaLine;
 
+        const soloInfo = soloBadge
+          ? { badge: soloBadge, rp: queues.solo.rankPoints }
+          : (cur && /solo/i.test(data.queueType || '') ? { badge: cur, rp: data.rankPoints } : null);
+        const flexInfo = flexBadge
+          ? { badge: flexBadge, rp: queues.flex.rankPoints }
+          : (cur && !/solo/i.test(data.queueType || '') ? { badge: cur, rp: data.rankPoints } : null);
+
         return `
-          <div class="live-rank-card">
-            <div class="live-rank-top">
-              <div style="display:flex;align-items:center;gap:12px;min-width:0">
-                <div class="live-rank-emblem" title="${esc(headlineBadge?.label || 'Unranked')}">
-                  ${renderRankIcon(headlineBadge?.label || 'Unranked', 44)}
-                </div>
-                <div style="min-width:0">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <strong style="font-size:14px">${esc(cardHeading)}</strong>
-                    ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
-                    ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
-                  </div>
-                  <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(cardSubline)}</div>
-                </div>
+          <div class="live-rank-strip">
+            <div class="live-rank-strip-head">
+              <div class="live-rank-strip-meta">
+                <strong>${esc(cardHeading)}</strong>
+                ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="match-flag flag-warn">Alt</span>' : ''}
+                ${data.topRankPosition > 0 ? `<span class="match-flag flag-atk">Champ #${data.topRankPosition}</span>` : ''}
+                <span class="mono live-rank-strip-sub">${esc(cardSubline)}</span>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                ${soloBadge
-                  ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${soloBadge.color};color:${soloBadge.color}" title="Ranked Solo/Duo">${renderRankIcon(soloBadge.label, 20)}SOLO · ${esc(soloBadge.label)} (${queues.solo.rankPoints})</span>`
-                  : (cur && /solo/i.test(data.queueType || '') ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${cur.color};color:${cur.color}">${renderRankIcon(cur.label, 20)}SOLO · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Solo: Unplaced</span>')}
-                ${flexBadge
-                  ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${flexBadge.color};color:${flexBadge.color}" title="Ranked Flex">${renderRankIcon(flexBadge.label, 20)}FLEX · ${esc(flexBadge.label)} (${queues.flex.rankPoints})</span>`
-                  : (cur && !/solo/i.test(data.queueType || '') ? `<span class="rank-badge rank-badge-icon mono" style="border-color:${cur.color};color:${cur.color}">${renderRankIcon(cur.label, 20)}FLEX · ${esc(cur.label)} (${data.rankPoints})</span>` : '<span class="tag tag-neutral">Flex: Unplaced</span>')}
+              <div class="live-rank-queues">
+                <div class="queue-pill">
+                  <span class="queue-pill-lbl">Solo/Duo</span>
+                  ${soloInfo
+                    ? `<span class="rank-inline mono" style="color:${soloInfo.badge.color};font-weight:600">${renderRankIcon(soloInfo.badge.label, 18)}${esc(soloInfo.badge.label)} <span style="color:var(--text-secondary)">${soloInfo.rp}</span></span>`
+                    : '<span class="mono" style="color:var(--text-muted)">Unplaced</span>'}
+                </div>
+                <div class="queue-pill">
+                  <span class="queue-pill-lbl">Flex</span>
+                  ${flexInfo
+                    ? `<span class="rank-inline mono" style="color:${flexInfo.badge.color};font-weight:600">${renderRankIcon(flexInfo.badge.label, 18)}${esc(flexInfo.badge.label)} <span style="color:var(--text-secondary)">${flexInfo.rp}</span></span>`
+                    : '<span class="mono" style="color:var(--text-muted)">Unplaced</span>'}
+                </div>
               </div>
             </div>
 
             <div class="live-rank-metrics">
               <div class="mini-stat">
                 <span>Peak Rank</span>
-                <strong class="mono rank-inline" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${renderRankIcon(peak.label, 20)}${esc(peak.label)} (${bestPeakRp})` : '—'}</strong>
+                <strong class="mono rank-inline" style="color:${peak?.color || 'var(--text-primary)'}">${peak ? `${renderRankIcon(peak.label, 18)}${esc(peak.label)} (${bestPeakRp})` : '—'}</strong>
               </div>
               <div class="mini-stat">
                 <span>Last Match Δ</span>
@@ -544,17 +570,17 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
 
             ${pastSeasons.length > 0 ? `
               <div class="rp-snap-strip">
-                <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase">Past Seasons:</span>
+                <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em">History</span>
                 ${pastSeasons.map((sr) => {
                   const col = rankColorForLabel(sr.rankLabel);
-                  return `<span class="rp-snap-chip rank-inline mono" style="border-color:${col}44;color:${col}">${renderRankIcon(sr.rankLabel || 'Unranked', 16)}${esc(sr.season)}: ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
+                  return `<span class="rp-snap-chip rank-inline mono" style="color:${col}">${renderRankIcon(sr.rankLabel || 'Unranked', 15)}${esc(sr.season)} · ${esc(sr.rankLabel || 'Unranked')}${sr.rankPoints ? ` (${sr.rankPoints})` : ''}</span>`;
                 }).join('')}
               </div>
             ` : ''}
 
             ${data.updateQueued ? `
               <div class="mono" style="font-size:11px;color:var(--atk)">
-                ↻ Ubisoft refresh queued on stats.cc — click <strong>Refresh Live Rank</strong> again in ~10s for newest matches.
+                ↻ Ubisoft refresh queued on stats.cc — click <strong>Sync Rank</strong> again in ~10s for newest matches.
               </div>
             ` : ''}
           </div>
@@ -600,31 +626,31 @@ function renderOverviewSubTab(p, activeLiveRanks) {
   }
 
   return `
-    <div class="kpi-grid kpi-grid-5">
-      <div class="kpi-card">
-        <div class="kpi-label">Replay K/D</div>
-        <div class="kpi-value" style="color:${ov.kd >= 1.15 ? 'var(--good)' : ov.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.kd.toFixed(2)}</div>
-        <div class="kpi-sub">${ov.kills}K / ${ov.deaths}D (${ov.kpr.toFixed(2)} KPR)</div>
+    <div class="stat-ribbon stat-ribbon-5">
+      <div class="stat-cell">
+        <div class="stat-label">Replay K/D</div>
+        <div class="stat-value" style="color:${ov.kd >= 1.15 ? 'var(--good)' : ov.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.kd.toFixed(2)}</div>
+        <div class="stat-sub">${ov.kills}K / ${ov.deaths}D · ${ov.kpr.toFixed(2)} KPR</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Headshot %</div>
-        <div class="kpi-value" style="color:var(--atk)">${ov.hsPct.toFixed(1)}%</div>
-        <div class="kpi-sub">${ov.headshots} headshots</div>
+      <div class="stat-cell">
+        <div class="stat-label">Headshot %</div>
+        <div class="stat-value" style="color:var(--atk)">${ov.hsPct.toFixed(1)}%</div>
+        <div class="stat-sub">${ov.headshots} headshots</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">KOST %</div>
-        <div class="kpi-value" style="color:${ov.kostPct >= 70 ? 'var(--good)' : 'var(--text-primary)'}">${ov.kostPct.toFixed(0)}%</div>
-        <div class="kpi-sub">${ov.srvPct.toFixed(0)}% survived · ${ov.trades} trades</div>
+      <div class="stat-cell">
+        <div class="stat-label">KOST</div>
+        <div class="stat-value" style="color:${ov.kostPct >= 70 ? 'var(--good)' : 'var(--text-primary)'}">${ov.kostPct.toFixed(0)}%</div>
+        <div class="stat-sub">${ov.srvPct.toFixed(0)}% survived · ${ov.trades} trades</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Entry (FK / FD)</div>
-        <div class="kpi-value" style="color:${ov.entryDiff > 0 ? 'var(--good)' : ov.entryDiff < 0 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.entryDiff >= 0 ? '+' : ''}${ov.entryDiff}</div>
-        <div class="kpi-sub">${ov.openingKills} First Kills · ${ov.openingDeaths} First Deaths</div>
+      <div class="stat-cell">
+        <div class="stat-label">Entry (FK / FD)</div>
+        <div class="stat-value" style="color:${ov.entryDiff > 0 ? 'var(--good)' : ov.entryDiff < 0 ? 'var(--bad)' : 'var(--text-primary)'}">${ov.entryDiff >= 0 ? '+' : ''}${ov.entryDiff}</div>
+        <div class="stat-sub">${ov.openingKills} FK · ${ov.openingDeaths} FD</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Clutches &amp; Obj</div>
-        <div class="kpi-value">${ov.clutchesWon} / ${ov.plants + ov.disables}</div>
-        <div class="kpi-sub">${ov.clutchesWon}× 1vX · ${ov.plants}P / ${ov.disables}D</div>
+      <div class="stat-cell">
+        <div class="stat-label">Clutches &amp; Obj</div>
+        <div class="stat-value">${ov.clutchesWon} / ${ov.plants + ov.disables}</div>
+        <div class="stat-sub">${ov.clutchesWon}× 1vX · ${ov.plants}P / ${ov.disables}D</div>
       </div>
     </div>
 

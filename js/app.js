@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=17';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=17';
-import { createDemoDataset } from './sample-data.js?v=17';
-import { computeAnalytics } from './analytics.js?v=17';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=18';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=18';
+import { createDemoDataset } from './sample-data.js?v=18';
+import { computeAnalytics } from './analytics.js?v=18';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,7 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=17';
+} from './storage.js?v=18';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,21 +20,21 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=17';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=17';
-import { renderMatchLogView } from './render-matchlog.js?v=17';
-import { renderProfilesView } from './render-profiles.js?v=17';
-import { renderOverview } from './render-overview.js?v=17';
-import { renderHeatmapView } from './render-heatmap.js?v=17';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=17';
-import { renderWeaponsView } from './render-weapons.js?v=17';
-import { renderPacingView } from './render-pacing.js?v=17';
-import { renderIntelView } from './render-intel.js?v=17';
-import { renderInfoView } from './render-info.js?v=17';
-import { renderCompareView } from './render-compare.js?v=17';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=17';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=17';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=17';
+} from './cloud.js?v=18';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=18';
+import { renderMatchLogView } from './render-matchlog.js?v=18';
+import { renderProfilesView } from './render-profiles.js?v=18';
+import { renderOverview } from './render-overview.js?v=18';
+import { renderHeatmapView } from './render-heatmap.js?v=18';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=18';
+import { renderWeaponsView } from './render-weapons.js?v=18';
+import { renderPacingView } from './render-pacing.js?v=18';
+import { renderIntelView } from './render-intel.js?v=18';
+import { renderInfoView } from './render-info.js?v=18';
+import { renderCompareView } from './render-compare.js?v=18';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=18';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=18';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=18';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -777,35 +777,35 @@ function syncSelectors() {
 
   if (privacyBtn) {
     privacyBtn.classList.toggle('active', state.anonymize);
-    privacyBtn.textContent = state.anonymize ? 'Privacy: P1–P10' : (state.dataset?.hasIdentity ? 'Names: Visible' : 'Privacy: P1–P10');
+    privacyBtn.textContent = state.anonymize ? 'P1–P10' : (state.dataset?.hasIdentity ? 'Names' : 'P1–P10');
   }
 
   if (clearBtn) clearBtn.style.display = allMatches.length > 0 ? 'inline-flex' : 'none';
 
   if (datasetPill) {
     if (state.cloudSyncing && state.cloudPullProgress) {
-      datasetPill.innerHTML = `<span class="tag tag-warn">CLOUD ${state.cloudPullProgress}</span><span>Loading…</span>`;
+      datasetPill.innerHTML = `<span class="status-dot warn"></span><span>Syncing ${state.cloudPullProgress}</span>`;
       datasetPill.title = 'Loading saved matches from Website Cloud…';
     } else if (allMatches.length === 0) {
       datasetPill.innerHTML = state.cloudConnected
-        ? `<span class="tag tag-good">CLOUD</span><span>0 matches</span>`
-        : `<span class="tag tag-neutral">EMPTY</span><span>0 matches</span>`;
+        ? `<span class="status-dot good"></span><span>Cloud · 0M</span>`
+        : `<span class="status-dot"></span><span>Empty</span>`;
       datasetPill.title = state.cloudConnected ? 'Connected to Website Cloud' : 'No matches imported yet';
     } else if (state.isDemo) {
-      datasetPill.innerHTML = `<span class="tag tag-warn">SAMPLE DEMO</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.innerHTML = `<span class="status-dot warn"></span><span>Demo · ${matches.length}M</span>`;
       datasetPill.title = 'Sample demo data (not saved)';
     } else if (state.localSaveState === 'saving' || state.cloudSyncing) {
-      datasetPill.innerHTML = `<span class="tag tag-warn">SAVING…</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.innerHTML = `<span class="status-dot warn"></span><span>Saving · ${matches.length}M</span>`;
       datasetPill.title = 'Saving matches…';
     } else if (state.cloudConnected) {
-      datasetPill.innerHTML = `<span class="tag tag-good">CLOUD SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.innerHTML = `<span class="status-dot good"></span><span>Cloud · ${matches.length}M · ${rounds.length}R</span>`;
       datasetPill.title = 'Synced with Website Cloud';
     } else if (state.localSaveState === 'error') {
-      datasetPill.innerHTML = `<span class="tag tag-bad">SAVE ERR</span><span>${matches.length}M · ${rounds.length}R</span>`;
-      datasetPill.title = `Browser IndexedDB error: ${state.localSaveError}. Open Cloud & Rank to export a backup.`;
+      datasetPill.innerHTML = `<span class="status-dot bad"></span><span>Save error</span>`;
+      datasetPill.title = `Browser IndexedDB error: ${state.localSaveError}. Open Cloud & Sync to export a backup.`;
     } else {
-      datasetPill.innerHTML = `<span class="tag tag-good">SAVED</span><span>${matches.length}M · ${rounds.length}R</span>`;
-      datasetPill.title = 'Saved automatically in this browser (IndexedDB). Open Cloud & Rank for cross-device Website Cloud save.';
+      datasetPill.innerHTML = `<span class="status-dot good"></span><span>Local · ${matches.length}M · ${rounds.length}R</span>`;
+      datasetPill.title = 'Saved automatically in this browser (IndexedDB). Open Cloud & Sync for cross-device save.';
     }
   }
 
@@ -1011,12 +1011,30 @@ function renderActiveView() {
 
   if (state.activeTab !== 'replay') stopReplayLoop();
 
-  // Show contextual match/side/player toolbar ONLY on deep-analysis tabs when matches exist
+  // Show contextual match/side/player scope controls ONLY on telemetry tabs that use them (2D Replay has its own Match picker)
+  const SCOPE_BAR_TABS = new Set(['overview', 'heatmap', 'weapons', 'pacing', 'intel']);
+  const showBar = SCOPE_BAR_TABS.has(state.activeTab) && (state.dataset?.matches?.length || 0) > 0;
   const analysisBar = document.getElementById('analysis-toolbar');
-  if (analysisBar) {
-    const showBar = ANALYSIS_TABS.has(state.activeTab) && (state.dataset?.matches?.length || 0) > 0;
-    analysisBar.style.display = showBar ? 'flex' : 'none';
-  }
+  if (analysisBar) analysisBar.style.display = showBar ? 'flex' : 'none';
+  const exportCsvBtn = document.getElementById('btn-export-csv');
+  if (exportCsvBtn) exportCsvBtn.style.display = showBar ? 'inline-flex' : 'none';
+
+  const TAB_TITLES = {
+    matchlog: 'Match Log',
+    profiles: 'Player Profiles',
+    compare: 'Compare & Map Bans',
+    overview: 'Match Overview',
+    replay: '2D Tactical Replay',
+    heatmap: 'Spatial Heatmaps',
+    weapons: 'Weapons & Combat',
+    pacing: 'Pacing & Clutches',
+    intel: 'Intel & Cameras',
+    info: 'Info & Setup',
+  };
+  const wsTitle = document.getElementById('workspace-title');
+  if (wsTitle) wsTitle.textContent = TAB_TITLES[state.activeTab] || 'Siege Rec Lab';
+  const mainCanvas = document.getElementById('main-canvas');
+  if (mainCanvas) mainCanvas.dataset.activeTab = state.activeTab;
 
   document.querySelectorAll('.view-section').forEach((sec) => {
     sec.classList.toggle('active', sec.id === `view-${state.activeTab}`);
@@ -1526,9 +1544,18 @@ function readCloudFormIntoConfig() {
 }
 
 async function initUI() {
+  const appShell = document.getElementById('app-shell');
+  const setSidebarOpen = (open) => {
+    appShell?.classList.toggle('sidebar-open', Boolean(open));
+  };
+  document.getElementById('btn-mobile-nav')?.addEventListener('click', () => setSidebarOpen(true));
+  document.getElementById('btn-close-sidebar')?.addEventListener('click', () => setSidebarOpen(false));
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setSidebarOpen(false));
+
   document.getElementById('brand-home')?.addEventListener('click', (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
+    setSidebarOpen(false);
     closeOverlaySilently();
     state.activeTab = 'matchlog';
     syncRoute({ push: true });
@@ -1539,6 +1566,7 @@ async function initUI() {
     btn.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
       e.preventDefault();
+      setSidebarOpen(false);
       closeOverlaySilently();
       state.activeTab = btn.dataset.tab;
       syncRoute({ push: true });

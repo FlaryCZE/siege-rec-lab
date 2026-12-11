@@ -1,6 +1,6 @@
 // render-weapons.js — Weapon Headshot Rate, Engagement Distance Brackets, ADS/Lean/Stance Mechanics, and Health Timeline
 
-import { getPhaseBounds } from './analytics.js?v=17';
+import { getPhaseBounds } from './analytics.js?v=18';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

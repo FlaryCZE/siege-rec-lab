@@ -9,105 +9,163 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=17" />
-  <script src="./wasm/wasm_exec.js?v=17"></script>
+  <link rel="stylesheet" href="./styles.css?v=18" />
+  <script src="./wasm/wasm_exec.js?v=18"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="#/matchlog" id="brand-home">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#ec9a29" stroke-width="1.8" />
-            <circle cx="12" cy="12" r="3" fill="#2fa0ea" />
-            <path d="M12 6V9M12 15V18M6 12H9M15 12H18" stroke="#eef2f7" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
+  <div class="app-shell" id="app-shell">
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand">
+        <a class="brand" href="#/matchlog" id="brand-home">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#f59e0b" stroke-width="1.9" />
+              <circle cx="12" cy="12" r="2.8" fill="#38bdf8" />
+              <path d="M12 6.5V9M12 15V17.5M6.5 12H9M15 12H17.5" stroke="#f1f5f9" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1 class="brand-title">SIEGE REC LAB</h1>
+            <div class="brand-sub">by Flary</div>
+          </div>
+        </a>
+        <button class="sidebar-close-btn" id="btn-close-sidebar" aria-label="Close navigation">✕</button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Analytics sections">
+        <div class="nav-group">
+          <div class="nav-group-label">Tracker</div>
+          <a class="tab-btn active" href="#/matchlog" data-tab="matchlog">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            <span>Match Log</span>
+          </a>
+          <a class="tab-btn" href="#/profiles" data-tab="profiles">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Profiles</span>
+          </a>
+          <a class="tab-btn" href="#/compare" data-tab="compare">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+            <span>Compare &amp; Bans</span>
+          </a>
         </div>
-        <div>
-          <h1 class="brand-title">SIEGE REC LAB</h1>
-          <div class="brand-sub">
-            <span>by Flary</span>
-            <span class="wasm-badge" id="wasm-badge">Loading decoder…</span>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Telemetry Studio</div>
+          <a class="tab-btn" href="#/overview" data-tab="overview">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Overview</span>
+          </a>
+          <a class="tab-btn" href="#/replay" data-tab="replay">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>2D Replay</span>
+          </a>
+          <a class="tab-btn" href="#/heatmap" data-tab="heatmap">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+            <span>Heatmaps</span>
+          </a>
+          <a class="tab-btn" href="#/weapons" data-tab="weapons">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Weapons</span>
+          </a>
+          <a class="tab-btn" href="#/pacing" data-tab="pacing">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Pacing &amp; Clutches</span>
+          </a>
+          <a class="tab-btn" href="#/intel" data-tab="intel">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Intel &amp; Cams</span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-primary sidebar-cta" id="btn-open-import">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Import Replays</span>
+        </button>
+
+        <div class="sidebar-util-links">
+          <button class="sidebar-util-btn" id="btn-cloud" title="Website Cloud Match Saving, Live stats.cc Rank Sync &amp; Local Backup">
+            <span class="cloud-dot" id="cloud-dot"></span>
+            <span>Cloud &amp; Sync</span>
+          </button>
+          <a class="tab-btn sidebar-util-btn" href="#/info" data-tab="info">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>Info &amp; Setup</span>
+          </a>
+        </div>
+
+        <div class="sidebar-status-row">
+          <div class="dataset-pill" id="dataset-pill"></div>
+          <button class="sidebar-privacy-btn" id="btn-privacy" title="Toggle between real player names and anonymous P1–P10 labels">Names</button>
+        </div>
+        <div class="wasm-status-line">
+          <span class="wasm-badge" id="wasm-badge">Loading decoder…</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-workspace">
+      <header class="workspace-bar">
+        <div class="workspace-bar-left">
+          <button class="mobile-nav-btn" id="btn-mobile-nav" aria-label="Open navigation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="workspace-title" id="workspace-title">Match Log</div>
+
+          <!-- Contextual Telemetry Scope Controls (visible only on Overview / Heatmaps / 2D Replay / Weapons / Pacing / Intel) -->
+          <div class="analysis-toolbar" id="analysis-toolbar" style="display:none" aria-label="Match telemetry filters">
+            <span class="workspace-sep" aria-hidden="true"></span>
+            <select id="filter-match" aria-label="Filter by match"></select>
+            <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
+              <button data-side="all" class="active">All</button>
+              <button data-side="attack">ATK</button>
+              <button data-side="defense">DEF</button>
+            </div>
+            <select id="filter-player" aria-label="Focus player"></select>
           </div>
         </div>
-      </a>
 
-      <div class="topbar-controls">
-        <select id="filter-season" aria-label="Filter by season"></select>
-        <button class="btn btn-sm btn-ghost" id="btn-privacy" title="Toggle between P1–P10 anonymous labels and real player names">Names: Visible</button>
-        <button class="btn btn-sm" id="btn-cloud" title="Website Cloud Match Saving, Live stats.cc Rank Sync &amp; Local Backup">
-          <span class="cloud-dot" id="cloud-dot"></span>Cloud &amp; Rank
-        </button>
-        <button class="btn btn-primary btn-sm" id="btn-open-import">Import</button>
-      </div>
-    </div>
-  </header>
-
-  <nav class="nav-bar" aria-label="Analytics sections">
-    <div class="nav-inner">
-      <div class="tabs">
-        <a class="tab-btn active" href="#/matchlog" data-tab="matchlog">Match Log</a>
-        <a class="tab-btn" href="#/profiles" data-tab="profiles">Profiles</a>
-        <a class="tab-btn" href="#/compare" data-tab="compare">Compare</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a class="tab-btn" href="#/overview" data-tab="overview">Overview</a>
-        <a class="tab-btn" href="#/heatmap" data-tab="heatmap">Heatmaps</a>
-        <a class="tab-btn" href="#/replay" data-tab="replay">2D Replay</a>
-        <a class="tab-btn" href="#/weapons" data-tab="weapons">Weapons</a>
-        <a class="tab-btn" href="#/pacing" data-tab="pacing">Pacing</a>
-        <a class="tab-btn" href="#/intel" data-tab="intel">Intel</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a class="tab-btn" href="#/info" data-tab="info">Info</a>
-      </div>
-      <div class="dataset-pill" id="dataset-pill"></div>
-    </div>
-  </nav>
-
-  <main class="main">
-    <section class="status-banner" id="status-banner" style="display:none">
-      <div class="status-banner-left">
-        <span class="tag tag-warn">SAMPLE DEMO</span>
-        <span>Viewing optional sample demo matches. Click <strong>Clear Demo</strong> or drop your own <code>MatchReplay</code> folder.</span>
-      </div>
-      <button class="btn btn-sm" id="btn-banner-clear">Clear Demo</button>
-    </section>
-
-    <!-- Contextual Deep-Analysis Filter Bar (only visible on Overview / Heatmaps / 2D Replay / Weapons / Pacing / Intel) -->
-    <section class="analysis-toolbar" id="analysis-toolbar" style="display:none" aria-label="Match telemetry filters">
-      <div class="analysis-toolbar-left">
-        <span class="mono" style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em">Scope</span>
-        <select id="filter-match" aria-label="Filter by match"></select>
-        <div class="segmented" id="filter-side" role="group" aria-label="Filter by side">
-          <button data-side="all" class="active">All</button>
-          <button data-side="attack">ATK</button>
-          <button data-side="defense">DEF</button>
+        <div class="workspace-bar-right">
+          <select id="filter-season" aria-label="Filter by season"></select>
+          <button class="btn btn-sm btn-ghost" id="btn-export-csv" style="display:none" title="Export filtered scoreboard as CSV">Export CSV</button>
         </div>
-        <select id="filter-player" aria-label="Focus player"></select>
-      </div>
-      <button class="btn btn-sm btn-ghost" id="btn-export-csv" title="Export filtered scoreboard as CSV">Export CSV</button>
-    </section>
+      </header>
 
-    <section class="view-section active" id="view-matchlog"></section>
-    <section class="view-section" id="view-profiles"></section>
-    <section class="view-section" id="view-compare"></section>
-    <section class="view-section" id="view-overview"></section>
-    <section class="view-section" id="view-heatmap"></section>
-    <section class="view-section" id="view-replay"></section>
-    <section class="view-section" id="view-weapons"></section>
-    <section class="view-section" id="view-pacing"></section>
-    <section class="view-section" id="view-intel"></section>
-    <section class="view-section" id="view-info"></section>
-  </main>
+      <main class="main" id="main-canvas">
+        <section class="status-banner" id="status-banner" style="display:none">
+          <div class="status-banner-left">
+            <span class="tag tag-warn">DEMO</span>
+            <span>Viewing sample demo matches. Click <strong>Clear Demo</strong> or import your own <code>MatchReplay</code> folder.</span>
+          </div>
+          <button class="btn btn-sm" id="btn-banner-clear">Clear Demo</button>
+        </section>
 
-  <footer class="footer">
-    <div>
-      Built by <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener"><strong>Flary</strong></a> ·
-      <a href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub</a> ·
-      Live Ranked RP powered by <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a> ·
-      Decoder by <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">r6-rec-reverse</a>.
+        <section class="view-section active" id="view-matchlog"></section>
+        <section class="view-section" id="view-profiles"></section>
+        <section class="view-section" id="view-compare"></section>
+        <section class="view-section" id="view-overview"></section>
+        <section class="view-section" id="view-heatmap"></section>
+        <section class="view-section" id="view-replay"></section>
+        <section class="view-section" id="view-weapons"></section>
+        <section class="view-section" id="view-pacing"></section>
+        <section class="view-section" id="view-intel"></section>
+        <section class="view-section" id="view-info"></section>
+      </main>
+
+      <footer class="footer">
+        <div>
+          Built by <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener"><strong>Flary</strong></a> ·
+          <a href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub</a> ·
+          Ranked RP via <a href="https://stats.cc" target="_blank" rel="noopener">stats.cc</a> ·
+          Decoder by <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">r6-rec-reverse</a>
+        </div>
+        <div>Independent fan project, not affiliated with Ubisoft.</div>
+      </footer>
     </div>
-    <div>Independent fan project, not affiliated with Ubisoft.</div>
-  </footer>
+  </div>
 
   <!-- Import Replays Modal -->
   <div class="modal-backdrop" id="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
@@ -303,6 +361,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=17"></script>
+  <script type="module" src="./js/app.js?v=18"></script>
 </body>
 </html>

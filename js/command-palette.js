@@ -25,10 +25,11 @@ export function createCommandPalette({ getItems, onClose }) {
   let activeIdx = 0;
 
   const renderList = () => {
-    const q = input.value.trim().toLowerCase();
-    const all = getItems() || [];
+    const rawQ = input.value.trim();
+    const q = rawQ.toLowerCase();
+    const all = getItems(rawQ) || [];
     filtered = q
-      ? all.filter((it) => `${it.label} ${it.sub || ''} ${it.group || ''} ${it.keywords || ''}`.toLowerCase().includes(q))
+      ? all.filter((it) => it.alwaysMatch || `${it.label} ${it.sub || ''} ${it.group || ''} ${it.keywords || ''}`.toLowerCase().includes(q))
       : all;
     filtered = filtered.slice(0, 18);
     if (activeIdx >= filtered.length) activeIdx = 0;
@@ -140,8 +141,21 @@ export function createCommandPalette({ getItems, onClose }) {
   return { open, close, isOpen: () => openState };
 }
 
-export function buildPaletteItems({ state, getAllKnownPlayers, actions }) {
+export function buildPaletteItems({ state, getAllKnownPlayers, actions, rawQuery = '' }) {
   const items = [];
+
+  // Dynamic Pre-Match Scout shortcut when user types any username
+  const cleanQ = String(rawQuery || '').trim();
+  if (cleanQ.length >= 2 && actions.openScout) {
+    items.push({
+      group: 'Quick-Scout',
+      label: `Scout "${cleanQ}" on stats.cc`,
+      sub: 'Check live Solo/Flex rank, Ubisoft bans & past H2H history',
+      badge: 'Scout',
+      alwaysMatch: true,
+      run: () => actions.openScout(cleanQ),
+    });
+  }
 
   // 1. Navigation Sections
   const pages = [
@@ -202,6 +216,7 @@ export function buildPaletteItems({ state, getAllKnownPlayers, actions }) {
 
   // 4. Quick Actions
   items.push(
+    { group: 'Actions', label: 'Opponent Quick-Scout (stats.cc Lookup)', sub: 'Look up any player rank, ban status & past H2H', badge: 'Scout', keywords: 'lookup enemy opponent cheater stats.cc', run: () => actions.openScout?.('') },
     { group: 'Actions', label: 'Import Replays / MatchReplay Folder', sub: 'Decode .rec files locally via WASM', badge: 'Modal', keywords: 'upload add folder', run: actions.openImport },
     { group: 'Actions', label: 'Cloud & Rank Sync Settings', sub: 'Cloudflare Worker sync & backups', badge: 'Modal', keywords: 'cloud sync backup', run: actions.openCloud },
     { group: 'Actions', label: 'Toggle Player Name Privacy (Names / P1–P10)', sub: state.anonymize ? 'Currently anonymous P1–P10' : 'Currently showing real names', badge: 'Toggle', keywords: 'anonymize hide stream', run: actions.togglePrivacy },

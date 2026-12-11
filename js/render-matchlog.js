@@ -1,12 +1,12 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=23';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=23';
-import { renderOperatorIcon } from './operators.js?v=23';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=23';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=23';
+import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=24';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=24';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=24';
 
 function renderLobbyAvgInline(lr) {
   if (!lr?.avgRank) return '';
@@ -278,6 +278,8 @@ export function renderMatchLogView(container, args) {
       }
     }
     const fs = m.finalScore || { team0: 0, team1: 0 };
+    const awards = computeMatchAwards(an.scoreboard, fs);
+    const perspAward = perspLabel ? (awards.byPlayer.get(perspLabel) || null) : null;
     const myScore = perspTeam === 1 ? fs.team1 : fs.team0;
     const oppScore = perspTeam === 1 ? fs.team0 : fs.team1;
     let result = 'N';
@@ -307,6 +309,8 @@ export function renderMatchLogView(container, args) {
       roundCount: m.rounds.length,
       seasonKey: m.season || 'Unknown',
       an,
+      awards,
+      perspAward,
       perspLabel,
       perspDisplay: activePerspObj?.name || playedHandle,
       playedHandle,
@@ -452,6 +456,14 @@ export function renderMatchLogView(container, args) {
     const ccDetails = cachedCcMap[item.statsCcMatchId] || null;
     const lobbyRanks = ccDetails ? computeLobbyRanksFromCcMatch(ccDetails) : null;
     const ccRatingDetail = getItemRatingDetail(item);
+    let ccAward = null;
+    if (ccDetails && activeHandlesSet.size > 0) {
+      const meCc = (ccDetails.players || []).find((pl) => pl.username && activeHandlesSet.has(String(pl.username).toLowerCase()));
+      if (meCc) {
+        const aw = computeStatsCcMatchAwards(ccDetails.players || [], ccDetails.scores, ccDetails.rounds || []);
+        ccAward = aw.byKey.get(String(meCc.profileId || meCc.username || '').toLowerCase()) || null;
+      }
+    }
     return `
       <div class="match-card cc-only-card ${resClass} ${mapThumb ? 'has-map-art' : ''}" ${mapThumb ? `style="--map-bg:url('${esc(mapThumb)}')"` : ''}>
         <div class="match-card-main" data-open-cc-match="${esc(item.statsCcMatchId)}" title="Click to open full 10-player stats.cc scoreboard">
@@ -481,7 +493,8 @@ export function renderMatchLogView(container, args) {
             <div class="match-player-head">
               <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
               ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
-              ${ccRatingDetail?.rating != null ? renderRatingPill(ccRatingDetail, { compact: true }) : ''}
+              ${renderAwardBadge(ccAward, { compact: true })}
+              ${ccRatingDetail?.rating != null ? renderRatingPill(ccRatingDetail, { compact: true, label: `${item.mapLabel} (${item.scoreText})` }) : ''}
               <span class="mono match-kd-line" style="color:${kdColor}">${item.kills}–${item.deaths} <span class="match-kd-val">(${item.kd.toFixed(2)})</span></span>
             </div>
             <div class="match-player-sub">
@@ -577,7 +590,8 @@ export function renderMatchLogView(container, args) {
                 ${opIconsOnly}
                 <strong data-open-prof="${esc(item.perspDisplay)}" class="link-inline match-player-name" title="Open Player Profile">${esc(item.perspDisplay)}</strong>
                 ${item.isAltHandle ? `<span class="match-alt-note">as ${esc(item.playedHandle)}</span>` : ''}
-                ${renderRatingPill(item.perspStats.ratingDetail, { compact: true })}
+                ${renderAwardBadge(item.perspAward, { compact: true })}
+                ${renderRatingPill(item.perspStats.ratingDetail, { compact: true, label: `${item.mapLabel} (${scoreText})` })}
                 <span class="mono match-kd-line" style="color:${kdColor}">${item.perspStats.kills}–${item.perspStats.deaths} <span class="match-kd-val">(${item.perspStats.kd.toFixed(2)})</span></span>
                 ${exactMatchCc
                   ? '<span class="verify-tick mono" title="Verified exact match with official stats.cc K–D">✓</span>'
@@ -612,12 +626,15 @@ export function renderMatchLogView(container, args) {
           </div>
         </div>
 
-        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked, statsCcMatchId: item.statsCcMatchId, queue: item.queue, lobbyRanks }) : ''}
+        ${isOpen ? renderExpandedMatchBox(m, item.an, { getDisplayName, isTracked, statsCcMatchId: item.statsCcMatchId, queue: item.queue, lobbyRanks, awards: item.awards }) : ''}
       </div>
     `;
   };
 
   const winRatePct = wins + losses > 0 ? Math.round((wins / (wins + losses)) * 100) : null;
+  const mlRatingPopId = perspRatingDetail
+    ? registerRatingPopover(perspRatingDetail, { label: activePerspObj ? `${activePerspObj.name} · Match Log` : 'Siege Rating 2.0' })
+    : '';
 
   container.innerHTML = `
     <div class="stat-ribbon stat-ribbon-5">
@@ -639,8 +656,8 @@ export function renderMatchLogView(container, args) {
         <div class="stat-value">${perspK + perspD > 0 ? (perspD ? (perspK / perspD).toFixed(2) : perspK.toFixed(2)) : kpiRec.reduce((s, e) => s + e.an.kpis.totalKills, 0)}</div>
         <div class="stat-sub">${perspK + perspD > 0 ? `${perspK}K / ${perspD}D${recPerspK ? ` · ${((perspHS / recPerspK) * 100).toFixed(0)}% HS` : ''}` : 'Across matches'}</div>
       </div>
-      <div class="stat-cell" ${perspRatingDetail ? `title="${esc(formatRatingTooltip(perspRatingDetail))}"` : ''}>
-        <div class="stat-label">${activePerspObj ? 'Siege Rating' : 'Maps Played'}</div>
+      <div class="stat-cell ${mlRatingPopId ? 'stat-cell-clickable' : ''}" ${mlRatingPopId ? `data-rating-pop="${mlRatingPopId}" role="button" tabindex="0" title="${esc(`${formatRatingTooltip(perspRatingDetail)}\n\nClick for interactive 9-factor breakdown`)}"` : ''}>
+        <div class="stat-label">${activePerspObj ? `Siege Rating ${mlRatingPopId ? '<span class="stat-pop-hint">ⓘ</span>' : ''}` : 'Maps Played'}</div>
         <div class="stat-value" style="color:${perspRatingDetail ? perspRatingDetail.tier.color : 'var(--text-primary)'}">${perspRatingDetail ? perspRatingDetail.rating.toFixed(2) : mapsList.length}</div>
         <div class="stat-sub">${perspR > 0 ? `${((perspKostR / perspR) * 100).toFixed(0)}% KOST · ${mapsList.length} maps` : `${mapsList.length} unique map${mapsList.length === 1 ? '' : 's'}`}</div>
       </div>
@@ -738,7 +755,7 @@ export function renderMatchLogView(container, args) {
 
   container.querySelectorAll('[data-toggle-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('button') || e.target.closest('[data-open-prof]')) return;
+      if (e.target.closest('button') || e.target.closest('[data-open-prof]') || e.target.closest('[data-rating-pop]')) return;
       const k = el.dataset.toggleMatch;
       state.matchLog.expandedKey = state.matchLog.expandedKey === k ? null : k;
       renderMatchLogView(container, args);
@@ -755,7 +772,7 @@ export function renderMatchLogView(container, args) {
 
   container.querySelectorAll('[data-open-cc-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-upload-cc-match]') || e.target.closest('[data-open-prof]')) return;
+      if (e.target.closest('[data-upload-cc-match]') || e.target.closest('[data-open-prof]') || e.target.closest('[data-rating-pop]')) return;
       e.stopPropagation();
       const id = el.dataset.openCcMatch;
       if (!id) return;
@@ -801,6 +818,7 @@ export function renderMatchLogView(container, args) {
         deaths: item.perspStats?.deaths ?? 0,
         kd: item.perspStats?.kd ?? 0,
         rating: item.perspStats?.rating ?? null,
+        award: item.perspAward || null,
         hsPct: item.perspStats?.hsPct ?? item.an.kpis.hsPct,
         kostPct: item.perspStats?.kostPct ?? null,
         fkFd: item.perspStats ? `${item.perspStats.openingKills}/${item.perspStats.openingDeaths}` : '',
@@ -851,7 +869,7 @@ export function renderMatchLogView(container, args) {
   });
 }
 
-function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null, lobbyRanks = null }) {
+function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null, lobbyRanks = null, awards = null }) {
   const team0 = an.scoreboard.filter((p) => p.team === 0);
   const team1 = an.scoreboard.filter((p) => p.team === 1);
   const hasLobbyRanks = Boolean(lobbyRanks && (Object.keys(lobbyRanks.byLabel || {}).length > 0 || Object.keys(lobbyRanks.byName || {}).length > 0));
@@ -868,6 +886,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
     const shown = getDisplayName(p.player);
     const tracked = isTracked(rawName);
     const rk = lookupRank(p);
+    const aw = awards?.byPlayer?.get(p.player) || null;
     return `
       <tr>
         <td>
@@ -875,6 +894,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
             <button class="star-btn ${tracked ? 'on' : ''}" data-track-name="${esc(rawName)}" title="${tracked ? 'Untrack player' : 'Track player profile'}">${tracked ? '★' : '☆'}</button>
             <span class="team-dot t${teamIdx}"></span>
             <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(shown)}</strong>
+            ${renderAwardBadge(aw, { compact: true })}
           </div>
         </td>
         ${hasLobbyRanks ? `
@@ -887,7 +907,7 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
         <td style="color:var(--text-secondary)">
           <div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 16)}<span>${esc(op)}</span></span>`).join('') || '—'}</div>
         </td>
-        <td class="num">${renderRatingPill(p.ratingDetail)}</td>
+        <td class="num">${renderRatingPill(p.ratingDetail, { label: shown })}</td>
         <td class="num"><strong>${p.kills}</strong></td>
         <td class="num">${p.deaths}</td>
         <td class="num">${p.kd.toFixed(2)}</td>

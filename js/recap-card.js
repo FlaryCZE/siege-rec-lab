@@ -2,8 +2,8 @@
 // Renders crisp 1200x630 tactical Siege cards directly on HTML5 Canvas with Rank 3.0 emblems,
 // Operator SVGs, round pips, and 1-click Copy Image / Download PNG.
 
-import { rankLabelToIconUrl } from './storage.js?v=23';
-import { operatorIconUrl } from './operators.js?v=23';
+import { rankLabelToIconUrl } from './storage.js?v=24';
+import { operatorIconUrl } from './operators.js?v=24';
 
 function loadImageSafe(url) {
   return new Promise((resolve) => {
@@ -152,6 +152,15 @@ export async function renderMatchRecapCanvas(data) {
   if (data.season) {
     drawPill(data.season, '#1a2230', '#9ba9bc', 'rgba(216,228,242,0.12)');
   }
+  if (data.award === 'MVP' || data.award === 'SVP') {
+    const isMvp = data.award === 'MVP';
+    drawPill(
+      data.award,
+      isMvp ? 'rgba(250, 204, 21, 0.22)' : 'rgba(148, 163, 184, 0.20)',
+      isMvp ? '#fde047' : '#cbd5e1',
+      isMvp ? 'rgba(250, 204, 21, 0.55)' : 'rgba(148, 163, 184, 0.45)',
+    );
+  }
   if (data.rating !== null && data.rating !== undefined && Number.isFinite(Number(data.rating))) {
     const rVal = Number(data.rating);
     const rFg = rVal >= 1.25 ? '#2ec27e' : rVal >= 1.08 ? '#4ade80' : rVal < 0.78 ? '#e25555' : rVal < 0.92 ? '#ec9a29' : '#eef2f7';
@@ -289,13 +298,32 @@ export async function renderProfileRecapCanvas(data) {
     ...ops.map((op) => loadImageSafe(operatorIconUrl(op))),
   ]);
 
-  // Season / Profile badge
-  drawRoundedRect(ctx, 56, 108, 178, 28, 6);
-  ctx.fillStyle = 'rgba(47, 160, 234, 0.16)';
-  ctx.fill();
-  ctx.fillStyle = '#2fa0ea';
-  ctx.font = '700 13px "JetBrains Mono", monospace';
-  ctx.fillText(String(data.seasonLabel || 'SEASON RECAP').toUpperCase(), 68, 127);
+  // Season / Role / MVP badge row
+  let pTagX = 56;
+  const drawProfilePill = (txt, bg, fg, border = null) => {
+    ctx.font = '700 13px "JetBrains Mono", monospace';
+    const tw = ctx.measureText(txt).width;
+    const pw = tw + 22;
+    drawRoundedRect(ctx, pTagX, 108, pw, 28, 6);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    if (border) {
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.fillStyle = fg;
+    ctx.fillText(txt, pTagX + 11, 127);
+    pTagX += pw + 10;
+  };
+
+  drawProfilePill(String(data.seasonLabel || 'SEASON RECAP').toUpperCase(), 'rgba(47, 160, 234, 0.16)', '#2fa0ea');
+  if (data.roleLabel) {
+    drawProfilePill(String(data.roleLabel).toUpperCase(), 'rgba(236, 154, 41, 0.16)', '#ec9a29', 'rgba(236, 154, 41, 0.35)');
+  }
+  if (Number(data.mvpCount || 0) > 0) {
+    drawProfilePill(`${data.mvpCount}× MVP`, 'rgba(250, 204, 21, 0.20)', '#fde047', 'rgba(250, 204, 21, 0.5)');
+  }
 
   // Player Name
   ctx.fillStyle = '#eef2f7';

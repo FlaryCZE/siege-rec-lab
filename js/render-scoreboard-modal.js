@@ -1,10 +1,10 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=23';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=23';
-import { renderOperatorIcon } from './operators.js?v=23';
-import { computeStatsCcPlayerRating, renderRatingPill } from './analytics.js?v=23';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=24';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { computeStatsCcPlayerRating, computeStatsCcMatchAwards, renderRatingPill, renderAwardBadge } from './analytics.js?v=24';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -201,11 +201,12 @@ function renderScoreboardContent(match, {
 
   const teamOrder = focusTeam === 1 ? [1, 0] : [0, 1];
   const scores = Array.isArray(match.scores) && match.scores.length >= 2 ? match.scores : [0, 0];
+  const playersScored = players.map((pl) => ({ ...pl, _ratingDetail: computeStatsCcPlayerRating(pl, rounds) }));
+  const ccAwards = computeStatsCcMatchAwards(playersScored, scores, rounds);
 
   const renderTeamBlock = (teamIdx) => {
-    const roster = players
+    const roster = playersScored
       .filter((p) => p.team === teamIdx)
-      .map((pl) => ({ ...pl, _ratingDetail: computeStatsCcPlayerRating(pl, rounds) }))
       .sort((a, b) => (b._ratingDetail.rating ?? 0) - (a._ratingDetail.rating ?? 0) || b.kills - a.kills || a.deaths - b.deaths);
     const otherIdx = teamIdx === 0 ? 1 : 0;
     const teamScore = scores[teamIdx] ?? 0;
@@ -270,6 +271,7 @@ function renderScoreboardContent(match, {
                 const cachedBan = pl.profileId ? state?.banCache?.byProfileId?.[String(pl.profileId).toLowerCase()] : null;
                 const isBanned = Boolean(pl.isCheatingBanned || cachedBan?.isCheatingBanned);
                 const isFlagged = Boolean(!isBanned && (pl.isCheatingFlagged || cachedBan?.isCheatingFlagged));
+                const award = ccAwards.byKey.get(String(pl.profileId || pl.username || '').toLowerCase()) || null;
 
                 return `
                   <tr class="${isActivePl || isTrackedPl ? 'highlight-row' : ''}">
@@ -280,6 +282,7 @@ function renderScoreboardContent(match, {
                         ${pl.hidden
                           ? `<span style="color:var(--text-secondary)">${esc(pl.username)}</span><span class="tag tag-neutral" style="font-size:9.5px;padding:1px 4px">PRIV</span>`
                           : `<strong class="link-inline" data-sb-open-prof="${esc(pl.username)}" title="View ${esc(pl.username)} profile">${esc(pl.username)}</strong>`}
+                        ${renderAwardBadge(award, { compact: true })}
                         ${isBanned ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px" title="Ubisoft cheating ban active">BANNED</span>' : ''}
                         ${isFlagged ? '<span class="tag tag-warn" style="font-size:9.5px;padding:1px 4px" title="Flagged by third-party anti-cheat">FLAGGED</span>' : ''}
                       </div>
@@ -293,7 +296,7 @@ function renderScoreboardContent(match, {
                         : '<span style="color:var(--text-muted)">—</span>'}
                     </td>
                     <td class="num">${formatVerifiedRpBadge(pl.rpDelta, pl.rpAfter, pl.isPlacement)}</td>
-                    <td class="num">${renderRatingPill(pl._ratingDetail, { compact: true })}</td>
+                    <td class="num">${renderRatingPill(pl._ratingDetail, { compact: true, label: pl.username })}</td>
                     <td class="num">
                       <strong>${pl.kills}–${pl.deaths}</strong>
                       ${multiTitle ? `<span class="sb-multi-pill mono" title="${esc(multiTitle)}">${pl.multikills.k5 ? '5K' : pl.multikills.k4 ? '4K' : '3K'}</span>` : ''}
@@ -518,6 +521,8 @@ export async function openStatsCcMatchModal({
         const hsPct = fp && fp.kills > 0 ? (fp.headshots / fp.kills) * 100 : null;
         const badge = fp ? resolveRankBadge(fp.rpAfter, fp.rankLabel) : null;
         const fpRating = fp ? computeStatsCcPlayerRating(fp, loadedMatch.rounds || []).rating : null;
+        const ccAwards = computeStatsCcMatchAwards(players, loadedMatch.scores, loadedMatch.rounds || []);
+        const fpAward = fp ? (ccAwards.byKey.get(String(fp.profileId || fp.username || '').toLowerCase()) || null) : null;
         onShareMatchCard({
           map: mapLabel,
           result: res,
@@ -531,6 +536,7 @@ export async function openStatsCcMatchModal({
           assists: fp?.assists ?? 0,
           kd,
           rating: fpRating,
+          award: fpAward,
           hsPct,
           kostPct: null,
           fkFd: fp ? `${fp.openingKills || 0}/${fp.openingDeaths || 0}` : '',

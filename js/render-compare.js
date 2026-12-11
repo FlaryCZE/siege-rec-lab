@@ -6,11 +6,12 @@ import {
   getAllKnownPlayers,
   computeMapBanPool,
   canonicalMapName,
-} from './profiles.js?v=23';
-import { renderRatingPill } from './analytics.js?v=23';
-import { renderOperatorIcon } from './operators.js?v=23';
-import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=23';
-import { compareSubtabHref } from './router.js?v=23';
+  renderRoleBadge,
+} from './profiles.js?v=24';
+import { renderRatingPill } from './analytics.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=24';
+import { compareSubtabHref } from './router.js?v=24';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -178,6 +179,7 @@ export function renderCompareView(container, args) {
     state,
     onSelectCompareSubTab,
     onOpenProfile,
+    onScoutPlayer,
   } = args;
 
   if (!state.compare) {
@@ -239,6 +241,7 @@ export function renderCompareView(container, args) {
           <h2 class="panel-title">Tactical Comparison &amp; Map Ban Lab</h2>
           <div class="panel-sub">Head-to-head radar analytics, seasonal progression diffs, and stack map-veto intelligence</div>
         </div>
+        <button type="button" class="btn btn-sm" id="cmp-open-scout" title="Pre-match Quick-Scout any opponent on stats.cc">Scout Opponent</button>
       </div>
       <div class="subtab-bar" style="border-top:none">
         <div class="subtabs">
@@ -252,6 +255,10 @@ export function renderCompareView(container, args) {
       ? renderMapBanSubTab(dataset, state, cmp, playerPool, tracked)
       : renderH2HSubTab(dataset, state, cmp, playerPool, tracked, allSeasons)}
   `;
+
+  container.querySelector('#cmp-open-scout')?.addEventListener('click', () => {
+    onScoutPlayer?.('');
+  });
 
   // Wire sub-tab links
   container.querySelectorAll('[data-cmp-subtab]').forEach((el) => {
@@ -410,7 +417,8 @@ function renderH2HSubTab(dataset, state, cmp, playerPool, tracked, allSeasons) {
               <div class="h2h-banner-side a">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                   <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelA)}"` : ''}>${esc(labelA)}</strong>
-                  ${profA?.found ? renderRatingPill(profA.overall.ratingDetail, { compact: true }) : ''}
+                  ${profA?.found ? renderRatingPill(profA.overall.ratingDetail, { compact: true, label: labelA }) : ''}
+                  ${profA?.role ? renderRoleBadge(profA.role, { compact: true }) : ''}
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--text-secondary)">
                   ${profA?.found ? `${profA.matchesWon}W–${profA.matchesLost}L · ${profA.overall.rounds}R` : 'No replay data'}
@@ -420,7 +428,8 @@ function renderH2HSubTab(dataset, state, cmp, playerPool, tracked, allSeasons) {
               <span class="mono" style="color:var(--text-muted);font-size:11px;font-weight:700">VS</span>
               <div class="h2h-banner-side b">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-                  ${profB?.found ? renderRatingPill(profB.overall.ratingDetail, { compact: true }) : ''}
+                  ${profB?.role ? renderRoleBadge(profB.role, { compact: true }) : ''}
+                  ${profB?.found ? renderRatingPill(profB.overall.ratingDetail, { compact: true, label: labelB }) : ''}
                   <strong class="link-inline" ${mode === 'players' ? `data-open-prof="${esc(labelB)}"` : ''}>${esc(labelB)}</strong>
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--text-secondary)">

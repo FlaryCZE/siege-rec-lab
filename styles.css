@@ -5553,3 +5553,551 @@ button.scrubber-tick.tick-plant:hover {
   .info-rating-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* =====================================================================
+   v24: MVP/SVP Awards, Interactive Rating Popover, Role Badges,
+        Performance vs. Lobby Rank, Operator Mastery, Quick-Scout Modal
+   ===================================================================== */
+
+/* Make rating pills feel interactively clickable */
+.rating-pill[data-rating-pop] {
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.14s ease, filter 0.14s ease;
+}
+.rating-pill[data-rating-pop]:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+.rating-pill[data-rating-pop]:focus-visible {
+  outline: 2px solid var(--atk);
+  outline-offset: 2px;
+}
+
+/* Clickable Siege Rating ribbon cell */
+.stat-cell-clickable {
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.stat-cell-clickable:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+.stat-cell-clickable:focus-visible {
+  outline: 2px solid var(--atk);
+  outline-offset: -2px;
+}
+.stat-pop-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 3px;
+  opacity: 0.78;
+}
+
+/* #1 MVP / SVP Match Award Badges */
+.award-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.35;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.award-pill.award-compact {
+  padding: 1px 5px;
+  font-size: 9.5px;
+  border-radius: 4px;
+}
+.award-pill.award-mvp {
+  color: #fde047;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.22), rgba(236, 154, 41, 0.16));
+  border: 1px solid rgba(250, 204, 21, 0.52);
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.14);
+}
+.award-pill.award-svp {
+  color: #cbd5e1;
+  background: linear-gradient(135deg, rgba(148, 163, 184, 0.2), rgba(100, 116, 139, 0.14));
+  border: 1px solid rgba(148, 163, 184, 0.42);
+}
+
+/* #4 Auto-Detected Playstyle / Role Badges */
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--role-col, #94a3b8);
+  background: color-mix(in srgb, var(--role-col, #94a3b8) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--role-col, #94a3b8) 38%, transparent);
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.role-badge::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--role-col, #94a3b8);
+  box-shadow: 0 0 6px var(--role-col, #94a3b8);
+}
+.role-badge.role-compact {
+  padding: 1px 6px;
+  font-size: 9.5px;
+  gap: 4px;
+}
+
+/* #2 Interactive Floating Rating Breakdown Popover */
+.rating-popover {
+  position: fixed;
+  z-index: 1200;
+  width: min(340px, calc(100vw - 20px));
+  background: rgba(14, 18, 26, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(216, 228, 242, 0.16);
+  border-radius: 12px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  padding: 12px 14px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px) scale(0.985);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.rating-popover.open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+.rpop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.rpop-head-left {
+  min-width: 0;
+  flex: 1;
+}
+.rpop-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rpop-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.rpop-score-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.1;
+  flex-shrink: 0;
+}
+.rpop-score {
+  font-size: 19px;
+  font-weight: 800;
+}
+.rpop-tier {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-top: 2px;
+}
+.rpop-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.rpop-close:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+.rpop-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.rpop-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+.rpop-lbl {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  min-width: 0;
+}
+.rpop-lbl strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rpop-lbl span {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.rpop-track {
+  display: grid;
+  grid-template-columns: 1fr 1px 1fr;
+  align-items: center;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.rpop-half {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+.rpop-half.rpop-neg {
+  justify-content: flex-end;
+}
+.rpop-half.rpop-pos {
+  justify-content: flex-start;
+}
+.rpop-zero {
+  width: 1px;
+  height: 100%;
+  background: rgba(216, 228, 242, 0.25);
+}
+.rpop-fill {
+  height: 100%;
+  min-width: 2px;
+}
+.rpop-fill.pos {
+  background: linear-gradient(90deg, rgba(46, 194, 126, 0.72), #34d399);
+  border-radius: 0 3px 3px 0;
+}
+.rpop-fill.neg {
+  background: linear-gradient(270deg, rgba(226, 85, 85, 0.72), #f87171);
+  border-radius: 3px 0 0 3px;
+}
+.rpop-delta {
+  text-align: right;
+  font-size: 11px;
+  font-weight: 700;
+}
+.rpop-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* #3 Performance vs. Lobby Rank */
+.vs-rank-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.vs-rank-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-top: 2px solid var(--vs-col, var(--border-subtle));
+  border-radius: 9px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vs-rank-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.vs-rank-card-top strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.vs-rank-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.vs-rank-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vs-rank-metrics span {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.vs-rank-metrics strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+.vs-rank-foot {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.vs-rank-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 8px 0;
+}
+
+/* #7 Operator Mastery Callout Chips */
+.op-callout-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.op-callout-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+.op-callout-chip.good {
+  border-color: rgba(46, 194, 126, 0.34);
+  background: rgba(46, 194, 126, 0.07);
+}
+.op-callout-chip.bad {
+  border-color: rgba(226, 85, 85, 0.32);
+  background: rgba(226, 85, 85, 0.07);
+}
+.op-callout-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+.op-callout-chip.good .op-callout-lbl { color: var(--good); }
+.op-callout-chip.bad .op-callout-lbl { color: var(--bad); }
+
+/* #6 Opponent Quick-Scout Modal & Inline Triggers */
+.scout-trigger-btn:not(.cmd-trigger-btn) {
+  background: rgba(47, 160, 234, 0.1);
+  border: 1px solid rgba(47, 160, 234, 0.28);
+  color: var(--def);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.scout-trigger-btn:not(.cmd-trigger-btn):hover {
+  background: rgba(47, 160, 234, 0.2);
+  border-color: rgba(47, 160, 234, 0.5);
+}
+.scout-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.scout-search-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.scout-search-bar input:focus {
+  outline: none;
+  border-color: var(--atk);
+}
+.scout-search-bar select {
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.scout-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+}
+.scout-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.scout-crest {
+  width: 54px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.scout-section {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+}
+.scout-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+}
+.scout-recent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.scout-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-subtle);
+  transition: background 0.14s ease;
+}
+.scout-recent-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+.scout-recent-row.res-win {
+  border-left-color: var(--good);
+}
+.scout-recent-row.res-loss {
+  border-left-color: var(--bad);
+}
+.scout-alert {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scout-alert-warn {
+  background: rgba(236, 154, 41, 0.12);
+  border: 1px solid rgba(236, 154, 41, 0.34);
+  color: var(--text-primary);
+}
+.scout-empty {
+  padding: 26px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 10px;
+  background: var(--bg-base);
+  border: 1px dashed var(--border-subtle);
+}
+
+@media (max-width: 760px) {
+  .vs-rank-strip { grid-template-columns: 1fr; }
+  .scout-recent-grid { grid-template-columns: 1fr; }
+  .scout-search-bar { flex-wrap: wrap; }
+}
+
+/* v24 Layout Polish at 1280px+ */
+.workspace-bar .analysis-toolbar {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workspace-bar .analysis-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.workspace-bar select {
+  max-width: 158px;
+  min-width: 78px;
+  flex-shrink: 1;
+}
+.h2h-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.h2h-banner-side {
+  min-width: 0;
+}
+.compact-table th,
+.compact-table td {
+  padding: 7px 6px;
+  font-size: 11.5px;
+}
+.compact-table .op-cell {
+  gap: 5px;
+}
+.scout-row-identity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.scout-row-identity .scout-trigger-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+
+

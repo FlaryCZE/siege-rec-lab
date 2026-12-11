@@ -12,13 +12,26 @@ import { createRequire } from 'node:module';
 
 import { parseCSV, normalizeRound, organizeDataset, mergeDatasets, removeMatchFromDataset, parseReplayDateTime } from '../js/parser.js';
 import { createDemoDataset } from '../js/sample-data.js';
-import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, formatRatingTooltip } from '../js/analytics.js';
+import {
+  computeAnalytics,
+  computeSiegeRating,
+  computeStatsCcPlayerRating,
+  formatRatingTooltip,
+  computeMatchAwards,
+  computeStatsCcMatchAwards,
+  registerRatingPopover,
+  getRatingPopoverEntry,
+  renderRatingPill,
+} from '../js/analytics.js';
 import {
   computePlayerProfile,
   resolveProfileLabelsInDataset,
   computeRankedSessions,
   computeSquadChemistry,
   evaluateCheaterRadar,
+  detectPlayerRole,
+  computeVsLobbyRankBreakdown,
+  computeScoutHistoryVsTarget,
 } from '../js/profiles.js';
 import { rpToRank, rankLabelToIconUrl } from '../js/storage.js';
 import { MAP_BLUEPRINTS, getMapBlueprintSpec, getMapFloorBands, pickBlueprintFloor, detectBombSite } from '../js/map-blueprints.js';
@@ -583,6 +596,87 @@ console.log('✓ CSV parser verified');
   assert.ok(flary.overall.rating > 0 && flary.attack.rating > 0 && flary.defense.rating > 0, 'Profile overall/atk/def must have Siege Rating');
   assert.ok(flary.seasons.every((s) => s.rating > 0) && flary.maps.every((m) => m.rating > 0), 'Every season and map row must have Siege Rating');
   console.log(`✓ SiegeGG-style Rating 2.0 verified: Avg=${avg.rating.toFixed(2)}, Support=${support.rating.toFixed(2)}, MVP=${mvp.rating.toFixed(2)}, Rough=${rough.rating.toFixed(2)}, stats.cc est=${ccEst.rating.toFixed(2)}`);
+}
+
+// 4f. Verify v24 features (#1 MVP/SVP, #2 Popover Registry, #3 Perf vs. Lobby Rank, #4 Role Detection, #6 Quick-Scout H2H, #7 Per-Operator Rating 2.0)
+{
+  // #1 MVP / SVP Awards on .rec match & stats.cc match
+  const m0 = demo.matches[0];
+  const m0An = computeAnalytics(m0.rounds);
+  const awards0 = computeMatchAwards(m0An.scoreboard, m0.finalScore);
+  assert.ok(awards0.mvp && awards0.svp, 'Expected both MVP and SVP crowned on non-draw demo match');
+  assert.notEqual(awards0.mvp, awards0.svp, 'MVP and SVP must be distinct players on opposing teams');
+  assert.equal(awards0.byPlayer.get(awards0.mvp), 'MVP');
+  assert.equal(awards0.byPlayer.get(awards0.svp), 'SVP');
+  assert.equal(typeof flary.mvpCount, 'number');
+  assert.equal(typeof flary.svpCount, 'number');
+
+  const ccAwards = computeStatsCcMatchAwards([
+    { profileId: 'a1', username: 'WinStar', team: 0, outcome: 'win', rounds: 6, kills: 11, deaths: 3, survivals: 3, openingKills: 2, openingDeaths: 0, trades: 2, clutchesWon: 1, multikills: { k2: 2, k3: 1, k4: 0, k5: 0 } },
+    { profileId: 'a2', username: 'WinSupp', team: 0, outcome: 'win', rounds: 6, kills: 4, deaths: 4, survivals: 2, openingKills: 0, openingDeaths: 1, trades: 1, clutchesWon: 0, multikills: {} },
+    { profileId: 'b1', username: 'LoseCarry', team: 1, outcome: 'loss', rounds: 6, kills: 9, deaths: 4, survivals: 2, openingKills: 1, openingDeaths: 0, trades: 1, clutchesWon: 0, multikills: { k2: 2 } },
+    { profileId: 'b2', username: 'LoseBot', team: 1, outcome: 'loss', rounds: 6, kills: 1, deaths: 6, survivals: 0, openingKills: 0, openingDeaths: 3, trades: 0, clutchesWon: 0, multikills: {} },
+  ], [4, 2], []);
+  assert.equal(ccAwards.mvp, 'a1', 'Expected WinStar to be stats.cc MVP');
+  assert.equal(ccAwards.svp, 'b1', 'Expected LoseCarry to be stats.cc SVP');
+
+  // #2 Rating Popover Registry & pill data-rating-pop attribute
+  const popId = registerRatingPopover(flary.overall.ratingDetail, { label: 'Flary.RJCT' });
+  assert.ok(popId.startsWith('rp_'), 'Popover ID must start with rp_');
+  const entry = getRatingPopoverEntry(popId);
+  assert.equal(entry.meta.label, 'Flary.RJCT');
+  const pillHtml = renderRatingPill(flary.overall.ratingDetail, { label: 'Flary.RJCT' });
+  assert.ok(pillHtml.includes('data-rating-pop="rp_'), 'renderRatingPill must include data-rating-pop');
+
+  // #3 Performance vs. Lobby Rank
+  const mockCcDetails = {
+    'cc-high': {
+      map: 'clubhouse',
+      scores: [4, 2],
+      players: [
+        { username: 'Flary.RJCT', team: 0, outcome: 'win', rounds: 6, kills: 8, deaths: 4, survivals: 2, rpAfter: 3900 },
+        { username: 'ChampOpp', team: 1, outcome: 'loss', rounds: 6, kills: 5, deaths: 5, survivals: 1, rpAfter: 4650 },
+      ],
+    },
+    'cc-low': {
+      map: 'oregon',
+      scores: [2, 4],
+      players: [
+        { username: 'Flary.RJCT', team: 0, outcome: 'loss', rounds: 6, kills: 5, deaths: 5, survivals: 1, rpAfter: 3900 },
+        { username: 'GoldOpp', team: 1, outcome: 'win', rounds: 6, kills: 7, deaths: 4, survivals: 2, rpAfter: 2700 },
+      ],
+    },
+  };
+  const vsLobby = computeVsLobbyRankBreakdown(demo, { name: 'Flary.RJCT', aliases: [] }, {
+    ccMatchDetailsMap: mockCcDetails,
+    liveRanks: { 'flary.rjct': { rankPoints: 3900 } },
+  });
+  assert.equal(vsLobby.totalRankedMatches, 2, 'Expected 2 ranked matches with lobby RP');
+  assert.equal(vsLobby.relative.tougher.matches, 1, 'Expected 1 tougher lobby match (+120 RP above player)');
+  assert.equal(vsLobby.relative.lower.matches, 1, 'Expected 1 lower lobby match (-120 RP below player)');
+  assert.equal(vsLobby.relative.tougher.winPct, 100);
+  assert.equal(vsLobby.relative.lower.winPct, 0);
+
+  // #4 Auto-Detected Playstyle & Role Badges
+  assert.ok(flary.role?.primary?.label, 'Player profile must attach auto-detected role');
+  const synthSupport = detectPlayerRole({
+    found: true,
+    overall: { rounds: 20, kills: 12, deaths: 12, kpr: 0.6, kd: 1.0, kostPct: 78, srvPct: 45, rating: 1.08, openingKills: 1, openingDeaths: 1, entryDiff: 0, plants: 8, disables: 3, trades: 2, clutchesWon: 0, camWatchSec: 400 },
+    attack: { rounds: 10, kd: 1.0, kostPct: 80, srvPct: 40 },
+    defense: { rounds: 10, kd: 1.0, kostPct: 76, srvPct: 50, disables: 3 },
+  });
+  assert.equal(synthSupport.primary.id, 'support', `Expected Hard Support role, got ${synthSupport.primary.id}`);
+
+  // #6 Opponent Quick-Scout H2H lookup (across both demo .rec and cached stats.cc)
+  const scoutHist = computeScoutHistoryVsTarget(demo, { name: 'Flary.RJCT', aliases: [] }, 'ChampOpp', '', mockCcDetails);
+  assert.equal(scoutHist.asOpponent.matches, 1, 'Expected 1 H2H opponent encounter vs ChampOpp');
+  assert.equal(scoutHist.asOpponent.wins, 1);
+
+  // #7 Per-Operator Siege Rating 2.0 in analytics.js & profiles.js
+  assert.ok(stats.operators.length > 0 && stats.operators.every((o) => typeof o.rating === 'number' && o.rating > 0 && o.ratingDetail), 'Every analytics operator row must carry 9-factor Siege Rating 2.0');
+  assert.ok(flary.operators.length > 0 && flary.operators.every((o) => typeof o.rating === 'number' && o.rating > 0 && typeof o.kostPct === 'number' && o.ratingDetail), 'Every profile operator row must carry 9-factor Siege Rating 2.0 & KOST%');
+
+  console.log(`✓ v24 features verified: MVP/SVP=${awards0.mvp}/${awards0.svp}, Role=${flary.role.primary.label}, vsLobby=${vsLobby.totalRankedMatches}M, OpsWithRating=${flary.operators.length}`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

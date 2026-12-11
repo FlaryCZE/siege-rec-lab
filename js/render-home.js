@@ -3,12 +3,12 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics, computeStatsCcPlayerRating, formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
-import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=23';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=23';
-import { renderOperatorIcon } from './operators.js?v=23';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=23';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=23';
+import { computeAnalytics, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
+import { computePlayerProfile, resolvePlayerInMatch, renderRoleBadge } from './profiles.js?v=24';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=24';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=24';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -203,6 +203,8 @@ export function renderHomeView(container, args) {
       }
     }
     const fs = m.finalScore || { team0: 0, team1: 0 };
+    const awards = computeMatchAwards(an.scoreboard, fs);
+    const award = perspLabel ? (awards.byPlayer.get(perspLabel) || null) : null;
     const myScore = perspTeam === 1 ? fs.team1 : fs.team0;
     const oppScore = perspTeam === 1 ? fs.team0 : fs.team1;
     let result = 'N';
@@ -223,6 +225,7 @@ export function renderHomeView(container, args) {
       mapLabel: cleanMapName(m.map),
       scoreText: perspTeam !== null ? `${myScore} – ${oppScore}` : `${fs.team0} – ${fs.team1}`,
       result,
+      award,
       queue,
       seasonKey: m.season || 'Unknown',
       timestamp: m.timestamp || 0,
@@ -454,7 +457,10 @@ export function renderHomeView(container, args) {
       <div class="op-show-card">
         <div class="op-show-ico">${renderOperatorIcon(op.operator, 28)}</div>
         <div class="op-show-copy">
-          <strong>${esc(op.operator)}</strong>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <strong>${esc(op.operator)}</strong>
+            ${op.ratingDetail ? renderRatingPill(op.ratingDetail, { compact: true, label: op.operator }) : ''}
+          </div>
           <div class="mono op-show-stats">
             <span style="color:${kdCol};font-weight:700">${kdVal.toFixed(2)} KD</span>
             <span>·</span>
@@ -466,6 +472,9 @@ export function renderHomeView(container, args) {
       </div>
     `;
   };
+  const homeRatingPopId = profile.found
+    ? registerRatingPopover(profile.overall.ratingDetail, { label: activePerspObj?.name || 'Siege Rating 2.0' })
+    : '';
 
   container.innerHTML = `
     <!-- Player Command Hero -->
@@ -478,6 +487,7 @@ export function renderHomeView(container, args) {
           <div class="home-hero-copy">
             <div class="home-hero-name-row">
               <h2 class="home-hero-name">${esc(activePerspObj?.name || 'Siege Rec Lab')}</h2>
+              ${profile.role ? renderRoleBadge(profile.role) : ''}
               ${streakLen >= 2 ? `<span class="home-streak ${streakType === 'W' ? 'streak-w' : 'streak-l'} mono">${streakLen}${streakType} Streak</span>` : ''}
               ${perspectiveList.length > 1 ? `
                 <select id="home-persp" class="home-persp-sel" aria-label="Switch active player">
@@ -533,10 +543,10 @@ export function renderHomeView(container, args) {
         <div class="stat-sub">${winRate !== null ? `${winRate}% Win Rate · ${allTimeline.length}M` : `${allTimeline.length} matches`}</div>
         ${winRate !== null ? `<div class="stat-micro-bar"><span style="width:${winRate}%;background:${winRate >= 50 ? 'var(--good)' : 'var(--bad)'}"></span></div>` : ''}
       </div>
-      <div class="stat-cell" ${profile.found ? `title="${esc(formatRatingTooltip(profile.overall.ratingDetail))}"` : ''}>
-        <div class="stat-label">Siege Rating</div>
+      <div class="stat-cell ${homeRatingPopId ? 'stat-cell-clickable' : ''}" ${homeRatingPopId ? `data-rating-pop="${homeRatingPopId}" role="button" tabindex="0" title="${esc(`${formatRatingTooltip(profile.overall.ratingDetail)}\n\nClick for interactive 9-factor breakdown`)}"` : ''}>
+        <div class="stat-label">Siege Rating ${homeRatingPopId ? '<span class="stat-pop-hint">ⓘ</span>' : ''}</div>
         <div class="stat-value" style="color:${profile.found ? profile.overall.ratingDetail.tier.color : 'var(--text-muted)'}">${profile.found ? profile.overall.rating.toFixed(2) : '—'}</div>
-        <div class="stat-sub">${profile.found ? `${profile.overall.ratingDetail.tier.label} · ${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff} Entry (${profile.overall.openingKills}/${profile.overall.openingDeaths})` : 'Import .rec for Rating 2.0'}</div>
+        <div class="stat-sub">${profile.found ? `${profile.overall.ratingDetail.tier.label}${profile.mvpCount ? ` · ${profile.mvpCount} MVP` : ` · ${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff} Entry`}` : 'Import .rec for Rating 2.0'}</div>
       </div>
       <div class="stat-cell">
         <div class="stat-label">K/D Ratio</div>
@@ -642,9 +652,14 @@ export function renderHomeView(container, args) {
                   ? (ccDetail ? computeLobbyRanksFromCcMatch(ccDetail) : null)
                   : (item.match?.lobbyRanks || (ccDetail ? computeLobbyRanksFromCcMatch(ccDetail, item.match) : null));
                 let itemRating = item.ratingDetail || null;
+                let itemAward = item.award || null;
                 if (!itemRating && item.isStatsCcOnly && ccDetail && activeHandles.size > 0) {
                   const meCc = (ccDetail.players || []).find((pl) => pl.username && activeHandles.has(String(pl.username).toLowerCase()));
-                  if (meCc) itemRating = computeStatsCcPlayerRating(meCc, ccDetail.rounds || []);
+                  if (meCc) {
+                    itemRating = computeStatsCcPlayerRating(meCc, ccDetail.rounds || []);
+                    const ccAw = computeStatsCcMatchAwards(ccDetail.players || [], ccDetail.scores, ccDetail.rounds || []);
+                    itemAward = ccAw.byKey.get(String(meCc.profileId || meCc.username || '').toLowerCase()) || null;
+                  }
                 }
                 return `
                   <div class="home-match-row ${resCls}" ${item.isStatsCcOnly ? `data-home-cc="${esc(item.statsCcMatchId)}"` : `data-home-inspect="${esc(item.match.key)}"`}>
@@ -665,7 +680,8 @@ export function renderHomeView(container, args) {
                     </div>
                     <div class="hmr-perf">
                       ${item.topOps.length ? `<div class="match-op-icons">${item.topOps.slice(0, 3).map((op) => `<span class="match-op-dot" title="${esc(op)}">${renderOperatorIcon(op, 16)}</span>`).join('')}</div>` : ''}
-                      ${itemRating?.rating != null ? renderRatingPill(itemRating, { compact: true }) : ''}
+                      ${renderAwardBadge(itemAward, { compact: true })}
+                      ${itemRating?.rating != null ? renderRatingPill(itemRating, { compact: true, label: `${item.mapLabel} (${item.scoreText})` }) : ''}
                       ${item.hasStats ? `<span class="mono hmr-kd" style="color:${kdCol}">${item.kills}–${item.deaths} <span style="opacity:0.75">(${item.kd.toFixed(2)})</span></span>` : '<span class="mono" style="color:var(--text-muted)">—</span>'}
                     </div>
                     <div class="hmr-right">
@@ -764,12 +780,12 @@ export function renderHomeView(container, args) {
                       ? renderRankIcon(rank.badge.label, 22)
                       : `<span class="squad-tab-mono mono">${esc(profObj.name.slice(0, 2).toUpperCase())}</span>`}
                     <div class="home-squad-copy">
-                      <strong>${esc(profObj.name)}</strong>
+                      <strong>${esc(profObj.name)}${st.mvpCount ? ` <span class="award-pill award-mvp award-compact mono" title="${st.mvpCount}× Match MVP">${st.mvpCount} MVP</span>` : ''}</strong>
                       <span class="mono">${rank.badge ? `${esc(rank.badge.label)} · ${rank.bestRp} RP` : 'Unranked'}</span>
                     </div>
                   </div>
                   <div class="mono home-squad-stat">
-                    ${st.found ? `${renderRatingPill(st.overall.ratingDetail, { compact: true })} <span style="color:var(--text-muted)">·</span> <strong>${st.overall.kd.toFixed(2)}</strong> <span>KD</span>` : '<span>→</span>'}
+                    ${st.found ? `${renderRatingPill(st.overall.ratingDetail, { compact: true, label: profObj.name })} <span style="color:var(--text-muted)">·</span> <strong>${st.overall.kd.toFixed(2)}</strong> <span>KD</span>` : '<span>→</span>'}
                   </div>
                 </button>
               `).join('')}
@@ -808,7 +824,7 @@ export function renderHomeView(container, args) {
   });
   container.querySelectorAll('[data-home-inspect]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.target.closest('[data-rating-pop]')) return;
       onInspectMatch(el.dataset.homeInspect);
     });
   });
@@ -820,7 +836,7 @@ export function renderHomeView(container, args) {
   });
   container.querySelectorAll('[data-home-cc]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.target.closest('[data-rating-pop]')) return;
       const id = el.dataset.homeCc;
       onOpenStatsCcMatch?.(id, ccById.get(id)?.ccMatch || null);
     });

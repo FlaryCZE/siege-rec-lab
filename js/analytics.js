@@ -1,7 +1,7 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
-import { detectBombSite } from './map-blueprints.js?v=23';
+import { detectBombSite } from './map-blueprints.js?v=24';
 
 // ---- SiegeGG-Style Rating 2.0 Engine ----
 // Standardized 9-factor composite rating centered at 1.00, modeled on SiegeGG's
@@ -208,14 +208,221 @@ export function formatRatingTooltip(ratingObj) {
   return lines.join('\n');
 }
 
-export function renderRatingPill(ratingObj, { compact = false, showLabel = false } = {}) {
+// ---- Interactive Rating Breakdown Popover Registry (#2) ----
+const ratingPopoverRegistry = new Map();
+let ratingPopoverSeq = 0;
+
+export function registerRatingPopover(ratingObj, meta = {}) {
+  if (!ratingObj || ratingObj.rating === null || ratingObj.rating === undefined) return '';
+  if (ratingPopoverRegistry.size > 1600) {
+    const keys = Array.from(ratingPopoverRegistry.keys());
+    for (let i = 0; i < 600; i++) ratingPopoverRegistry.delete(keys[i]);
+  }
+  const id = `rp_${++ratingPopoverSeq}`;
+  ratingPopoverRegistry.set(id, { ratingObj, meta });
+  return id;
+}
+
+export function getRatingPopoverEntry(id) {
+  return ratingPopoverRegistry.get(id) || null;
+}
+
+export function renderRatingPill(ratingObj, { compact = false, showLabel = false, label = '', sub = '' } = {}) {
   if (!ratingObj || ratingObj.rating === null || ratingObj.rating === undefined) {
     return '<span class="mono" style="color:var(--text-muted)">—</span>';
   }
   const tierId = ratingObj.tier?.id || 'avg';
   const tip = formatRatingTooltip(ratingObj);
+  const popId = registerRatingPopover(ratingObj, { label, sub });
   const estMark = ratingObj.mode === 'statscc' ? '<span class="rating-est" aria-hidden="true">~</span>' : '';
-  return `<span class="rating-pill rating-${tierId} ${compact ? 'rating-compact' : ''} mono" title="${escHtmlAttr(tip)}">${estMark}${ratingObj.rating.toFixed(2)}${showLabel ? ` <span class="rating-lbl">${escHtmlAttr(ratingObj.tier.label)}</span>` : ''}</span>`;
+  return `<span class="rating-pill rating-${tierId} ${compact ? 'rating-compact' : ''} mono" data-rating-pop="${popId}" role="button" tabindex="0" title="${escHtmlAttr(`${tip}\n\nClick for interactive breakdown`)}">${estMark}${ratingObj.rating.toFixed(2)}${showLabel ? ` <span class="rating-lbl">${escHtmlAttr(ratingObj.tier.label)}</span>` : ''}</span>`;
+}
+
+// ---- Match MVP / SVP Awards (#1) ----
+export function computeMatchAwards(scoreboard = [], finalScore = null) {
+  const byPlayer = new Map();
+  if (!Array.isArray(scoreboard) || scoreboard.length === 0 || !finalScore) {
+    return { mvp: null, svp: null, byPlayer };
+  }
+  const t0 = Number(finalScore.team0 ?? 0);
+  const t1 = Number(finalScore.team1 ?? 0);
+  if (t0 === t1) return { mvp: null, svp: null, byPlayer };
+  const winTeam = t0 > t1 ? 0 : 1;
+  const loseTeam = 1 - winTeam;
+
+  const rankSort = (a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.kd ?? 0) - (a.kd ?? 0) || (b.kills ?? 0) - (a.kills ?? 0);
+  const winners = scoreboard.filter((p) => p.team === winTeam && (p.rounds ?? 0) > 0).sort(rankSort);
+  const losers = scoreboard.filter((p) => p.team === loseTeam && (p.rounds ?? 0) > 0).sort(rankSort);
+
+  const mvp = winners[0]?.player || null;
+  const svp = losers[0]?.player || null;
+  if (mvp) byPlayer.set(mvp, 'MVP');
+  if (svp) byPlayer.set(svp, 'SVP');
+  return { mvp, svp, byPlayer };
+}
+
+export function computeStatsCcMatchAwards(players = [], scores = null, rounds = []) {
+  const byKey = new Map();
+  if (!Array.isArray(players) || players.length === 0) return { mvp: null, svp: null, byKey };
+  let winTeam = null;
+  if (Array.isArray(scores) && scores.length >= 2 && scores[0] !== scores[1]) {
+    winTeam = scores[0] > scores[1] ? 0 : 1;
+  } else {
+    const wPl = players.find((p) => String(p.outcome || '').toLowerCase() === 'win');
+    if (wPl && (wPl.team === 0 || wPl.team === 1)) winTeam = wPl.team;
+  }
+  if (winTeam === null) return { mvp: null, svp: null, byKey };
+  const loseTeam = 1 - winTeam;
+
+  const scored = players.map((pl) => {
+    const rd = pl._ratingDetail || computeStatsCcPlayerRating(pl, rounds);
+    const kd = pl.deaths > 0 ? pl.kills / pl.deaths : (pl.kills || 0);
+    const key = String(pl.profileId || pl.username || '').toLowerCase();
+    return { pl, key, rating: rd?.rating ?? 0, kd, kills: pl.kills || 0 };
+  });
+  const rankSort = (a, b) => b.rating - a.rating || b.kd - a.kd || b.kills - a.kills;
+  const winTop = scored.filter((x) => x.pl.team === winTeam && (x.pl.rounds || 0) > 0).sort(rankSort)[0] || null;
+  const loseTop = scored.filter((x) => x.pl.team === loseTeam && (x.pl.rounds || 0) > 0).sort(rankSort)[0] || null;
+
+  if (winTop?.key) byKey.set(winTop.key, 'MVP');
+  if (loseTop?.key) byKey.set(loseTop.key, 'SVP');
+  return { mvp: winTop?.key || null, svp: loseTop?.key || null, byKey };
+}
+
+export function renderAwardBadge(award, { compact = false } = {}) {
+  if (award !== 'MVP' && award !== 'SVP') return '';
+  const isMvp = award === 'MVP';
+  const tip = isMvp
+    ? 'Match MVP — Highest Siege Rating on winning team'
+    : 'Match SVP — Highest Siege Rating on losing team';
+  return `<span class="award-pill ${isMvp ? 'award-mvp' : 'award-svp'} ${compact ? 'award-compact' : ''} mono" title="${tip}">${award}</span>`;
+}
+
+let popoverBound = false;
+export function bindRatingPopoverDelegation() {
+  if (popoverBound || typeof document === 'undefined') return;
+  popoverBound = true;
+
+  let popEl = document.getElementById('rating-popover');
+  if (!popEl) {
+    popEl = document.createElement('div');
+    popEl.id = 'rating-popover';
+    popEl.className = 'rating-popover';
+    popEl.setAttribute('role', 'dialog');
+    popEl.setAttribute('aria-label', 'Siege Rating 2.0 Breakdown');
+    document.body.appendChild(popEl);
+  }
+
+  let activeAnchor = null;
+  const closePopover = () => {
+    popEl.classList.remove('open');
+    activeAnchor = null;
+  };
+
+  const openPopover = (anchorEl) => {
+    const id = anchorEl.getAttribute('data-rating-pop');
+    const entry = id ? getRatingPopoverEntry(id) : null;
+    if (!entry?.ratingObj || entry.ratingObj.rating === null) return;
+    if (activeAnchor === anchorEl && popEl.classList.contains('open')) {
+      closePopover();
+      return;
+    }
+    activeAnchor = anchorEl;
+    const { ratingObj, meta } = entry;
+    const activeComps = (ratingObj.components || []).filter((c) => c.active);
+    const maxAbs = Math.max(0.18, ...activeComps.map((c) => Math.abs(c.delta || 0)));
+    const title = meta?.label || (ratingObj.mode === 'statscc' ? 'stats.cc Rating Estimate' : 'Siege Rating 2.0');
+    const sub = meta?.sub || `${ratingObj.rounds} round${ratingObj.rounds === 1 ? '' : 's'} · ${ratingObj.mode === 'statscc' ? 'stats.cc (no plant telemetry)' : '9-factor .rec telemetry'}`;
+
+    popEl.innerHTML = `
+      <div class="rpop-head">
+        <div class="rpop-head-left">
+          <div class="rpop-title">${escHtmlAttr(title)}</div>
+          <div class="rpop-sub mono">${escHtmlAttr(sub)}</div>
+        </div>
+        <div class="rpop-score-wrap">
+          <span class="rpop-score mono" style="color:${ratingObj.tier?.color || 'var(--text-primary)'}">${ratingObj.mode === 'statscc' ? '~' : ''}${ratingObj.rating.toFixed(2)}</span>
+          <span class="rpop-tier mono" style="color:${ratingObj.tier?.color || 'var(--text-muted)'}">${escHtmlAttr(ratingObj.tier?.label || '')}</span>
+        </div>
+        <button type="button" class="rpop-close" aria-label="Close breakdown">✕</button>
+      </div>
+      <div class="rpop-bars">
+        ${activeComps.map((c) => {
+          const d = Number(c.delta || 0);
+          const pct = Math.min(100, (Math.abs(d) / maxAbs) * 100);
+          const sign = d >= 0 ? '+' : '';
+          const valCol = d > 0.005 ? 'var(--good)' : d < -0.005 ? 'var(--bad)' : 'var(--text-muted)';
+          return `
+            <div class="rpop-row">
+              <div class="rpop-lbl">
+                <strong>${escHtmlAttr(c.label)}</strong>
+                <span class="mono">${escHtmlAttr(c.display)}</span>
+              </div>
+              <div class="rpop-track">
+                <div class="rpop-half rpop-neg">
+                  ${d < 0 ? `<div class="rpop-fill neg" style="width:${pct.toFixed(1)}%"></div>` : ''}
+                </div>
+                <div class="rpop-zero"></div>
+                <div class="rpop-half rpop-pos">
+                  ${d > 0 ? `<div class="rpop-fill pos" style="width:${pct.toFixed(1)}%"></div>` : ''}
+                </div>
+              </div>
+              <div class="rpop-delta mono" style="color:${valCol}">${sign}${d.toFixed(2)}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      <div class="rpop-foot mono">
+        <span>Baseline 1.00 = average round</span>
+        <span>${ratingObj.mode === 'statscc' ? 'Objectives neutral' : 'Full 9-factor model'}</span>
+      </div>
+    `;
+
+    popEl.querySelector('.rpop-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closePopover();
+    });
+
+    popEl.classList.add('open');
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = Math.min(340, window.innerWidth - 20);
+    const popH = popEl.offsetHeight || 290;
+    let left = rect.left + rect.width / 2 - popW / 2;
+    left = Math.max(10, Math.min(window.innerWidth - popW - 10, left));
+    let top = rect.bottom + 8;
+    if (top + popH > window.innerHeight - 10) {
+      top = Math.max(10, rect.top - popH - 8);
+    }
+    popEl.style.left = `${Math.round(left)}px`;
+    popEl.style.top = `${Math.round(top)}px`;
+  };
+
+  document.addEventListener('click', (e) => {
+    const pill = e.target?.closest?.('[data-rating-pop]');
+    if (pill) {
+      e.stopPropagation();
+      openPopover(pill);
+      return;
+    }
+    if (popEl.classList.contains('open') && !e.target?.closest?.('#rating-popover')) {
+      closePopover();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && popEl.classList.contains('open')) {
+      closePopover();
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target?.hasAttribute?.('data-rating-pop')) {
+      e.preventDefault();
+      openPopover(e.target);
+    }
+  });
+
+  window.addEventListener('scroll', () => {
+    if (popEl.classList.contains('open')) closePopover();
+  }, { passive: true, capture: true });
 }
 
 export function getPhaseBounds(round) {
@@ -653,12 +860,28 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
           const opKey = `${p.operator}|${p.side}`;
           const os = operatorStats.get(opKey) || {
             operator: p.operator, side: p.side, picks: 0, wins: 0, kills: 0, deaths: 0, headshots: 0,
+            kostRounds: 0, survivedRounds: 0, openingKills: 0, openingDeaths: 0,
+            untradedOpeningKills: 0, untradedOpeningDeaths: 0, trades: 0, tradedDeaths: 0,
+            killsTraded: 0, clutchesWon: 0, plants: 0, disables: 0, teamKills: 0,
+            k2: 0, k3: 0, k4: 0, k5: 0,
           };
           os.picks++;
           if (p.team === winnerTeam) os.wins++;
           os.kills += st.kills;
           os.deaths += st.deaths;
           os.headshots += st.headshots;
+          os.openingKills += st.openingKills;
+          os.openingDeaths += st.openingDeaths;
+          os.untradedOpeningKills += st.openingKills;
+          os.untradedOpeningDeaths += st.openingDeaths;
+          os.trades += st.trades;
+          if (st.kills === 2) os.k2++;
+          else if (st.kills === 3) os.k3++;
+          else if (st.kills === 4) os.k4++;
+          else if (st.kills >= 5) os.k5++;
+          if (st.survived) os.survivedRounds++;
+          if (st.clutch > 0 && p.team === winnerTeam) os.clutchesWon++;
+          if (st.kills > 0 || st.survived || st.trades > 0) os.kostRounds++;
           operatorStats.set(opKey, os);
         }
       }
@@ -775,6 +998,9 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     // Process credited Siege kills & trades (within 5.0 seconds)
     const tradedVictimSet = new Set();
     const roundKillCounts = new Map();
+    const roundTradesByPl = new Map();
+    const roundKillsTradedByPl = new Map();
+    let firstBloodWasTraded = false;
     for (let i = 0; i < roundKills.length; i++) {
       const k = roundKills[i];
       const killerObj = r.playerMap.get(k.player);
@@ -811,6 +1037,9 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
           }
         }
       }
+      if (i === 0) firstBloodWasTraded = wasKillTraded;
+      if (isTrade && k.player) roundTradesByPl.set(k.player, (roundTradesByPl.get(k.player) || 0) + 1);
+      if (wasKillTraded && k.player) roundKillsTradedByPl.set(k.player, (roundKillsTradedByPl.get(k.player) || 0) + 1);
 
       const killerPos = k.player ? getPositionAt(r, k.player, k.t) : null;
       const victimPos = k.target ? getPositionAt(r, k.target, k.t) : null;
@@ -1030,7 +1259,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       if (clutchState.attempted.has(p.player)) ps.clutchesAttempted++;
       if (clutchState.won.has(p.player)) ps.clutchesWon++;
 
-      // Operator stats
+      // Operator stats (full 9-factor Rating 2.0 attribution)
       const opKey = `${p.operator}|${p.side}`;
       const os = operatorStats.get(opKey) || {
         operator: p.operator,
@@ -1040,15 +1269,60 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
         kills: 0,
         deaths: 0,
         headshots: 0,
+        kostRounds: 0,
+        survivedRounds: 0,
+        openingKills: 0,
+        openingDeaths: 0,
+        untradedOpeningKills: 0,
+        untradedOpeningDeaths: 0,
+        trades: 0,
+        tradedDeaths: 0,
+        killsTraded: 0,
+        clutchesWon: 0,
+        plants: 0,
+        disables: 0,
+        teamKills: 0,
+        k2: 0,
+        k3: 0,
+        k4: 0,
+        k5: 0,
       };
       os.picks++;
       if (p.team === winnerTeam) os.wins++;
-      for (const k of roundKills) {
+      if (!died) os.survivedRounds++;
+      if (kf && (kf.k || kf.o || kf.s || kf.t)) os.kostRounds++;
+      if (plantedEv && plantedEv.player === p.player) os.plants++;
+      if (disabledEv && disabledEv.player === p.player) os.disables++;
+      if (clutchState.won.has(p.player)) os.clutchesWon++;
+      if (tradedVictimSet.has(p.player)) os.tradedDeaths++;
+      os.trades += roundTradesByPl.get(p.player) || 0;
+      os.killsTraded += roundKillsTradedByPl.get(p.player) || 0;
+      const myOpKills = roundKillCounts.get(p.player) || 0;
+      if (myOpKills === 2) os.k2++;
+      else if (myOpKills === 3) os.k3++;
+      else if (myOpKills === 4) os.k4++;
+      else if (myOpKills >= 5) os.k5++;
+
+      for (let i = 0; i < roundKills.length; i++) {
+        const k = roundKills[i];
         if (k.player === p.player) {
           os.kills++;
           if (k.headshot) os.headshots++;
+          if (i === 0) {
+            os.openingKills++;
+            if (!firstBloodWasTraded) os.untradedOpeningKills++;
+          }
         }
-        if (k.target === p.player) os.deaths++;
+        if (k.target === p.player) {
+          os.deaths++;
+          if (i === 0) {
+            os.openingDeaths++;
+            if (!firstBloodWasTraded) os.untradedOpeningDeaths++;
+          }
+        }
+      }
+      for (const tk of roundTeamKills) {
+        if (tk.player === p.player && tk.target !== p.player) os.teamKills++;
       }
       for (const extraDeath of [...roundTeamKills, ...roundUnattributedDeaths]) {
         if (extraDeath.target === p.player) os.deaths++;
@@ -1331,13 +1605,22 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     .sort((a, b) => b.kills - a.kills || b.hsPct - a.hsPct);
 
   const operators = Array.from(operatorStats.values())
-    .map((o) => ({
-      ...o,
-      winRate: o.picks > 0 ? (o.wins / o.picks) * 100 : 0,
-      kd: o.deaths > 0 ? o.kills / o.deaths : o.kills,
-      hsPct: o.kills > 0 ? (o.headshots / o.kills) * 100 : 0,
-    }))
-    .sort((a, b) => b.picks - a.picks || b.winRate - a.winRate);
+    .map((o) => {
+      const ratingDetail = computeSiegeRating({ ...o, rounds: o.picks }, { mode: 'full' });
+      return {
+        ...o,
+        rounds: o.picks,
+        rating: ratingDetail.rating ?? 0,
+        ratingDetail,
+        winRate: o.picks > 0 ? (o.wins / o.picks) * 100 : 0,
+        kd: o.deaths > 0 ? o.kills / o.deaths : o.kills,
+        hsPct: o.kills > 0 ? (o.headshots / o.kills) * 100 : 0,
+        kostPct: o.picks > 0 ? (o.kostRounds / o.picks) * 100 : 0,
+        srvPct: o.picks > 0 ? (o.survivedRounds / o.picks) * 100 : 0,
+        entryDiff: (o.openingKills || 0) - (o.openingDeaths || 0),
+      };
+    })
+    .sort((a, b) => b.picks - a.picks || b.rating - a.rating || b.winRate - a.winRate);
 
   const bans = Array.from(banCounts.values()).sort((a, b) => b.count - a.count);
 

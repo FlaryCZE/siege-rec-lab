@@ -1,8 +1,8 @@
 // render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
 
-import { renderOperatorIcon } from './operators.js?v=23';
-import { renderRankIcon } from './storage.js?v=23';
-import { renderRatingPill } from './analytics.js?v=23';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { renderRankIcon } from './storage.js?v=24';
+import { renderRatingPill, computeMatchAwards, renderAwardBadge } from './analytics.js?v=24';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,6 +40,11 @@ export function renderOverview(container, {
   const { kpis, scoreboard, roundSummaries, operators, bans, bombSites = [] } = analytics;
   const sortKey = state.scoreboardSort?.key || 'rating';
   const sortDir = state.scoreboardSort?.dir || 'desc';
+
+  // Single-match MVP / SVP awards (#1)
+  const matchAwards = activeMatch?.finalScore
+    ? computeMatchAwards(scoreboard, activeMatch.finalScore)
+    : { byPlayer: new Map() };
 
   // Resolve logged lobby ranks (from single active match, or latest known rank per player across scoped matches)
   const activeLobbyRanks = activeMatch?.lobbyRanks || null;
@@ -154,7 +159,7 @@ export function renderOverview(container, {
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Player Telemetry Scoreboard</h2>
-          <div class="panel-sub">Click any player name to open their Profile · ★ Pin to Tracked Profiles · Click headers to sort</div>
+          <div class="panel-sub">Click any Rating pill for 9-factor breakdown · Click player names for Profiles · Click headers to sort</div>
         </div>
         ${activeLobbyRanks?.avgRank ? `
           <div class="lobby-rank-chip mono">
@@ -191,9 +196,11 @@ export function renderOverview(container, {
           <tbody>
             ${sortedBoard.map((p) => {
               const rawName = getRawName ? getRawName(p.player) : p.player;
+              const dispName = getDisplayName(p.player);
               const tracked = isTracked && isTracked(rawName);
               const isFocus = state.playerFilter === p.player || isRecordedBy(p.player) || tracked;
               const rk = hasAnyLobbyRank ? lookupPlayerRank(p) : null;
+              const award = matchAwards.byPlayer.get(p.player) || null;
               const opsHtml = p.topOps.length
                 ? `<div class="op-strip">${p.topOps.map((op) => `<span class="op-chip" title="${esc(op)}">${renderOperatorIcon(op, 18)}<span>${esc(op)}</span></span>`).join('')}</div>`
                 : '—';
@@ -203,7 +210,8 @@ export function renderOverview(container, {
                     <div class="player-cell">
                       <button class="star-btn ${tracked ? 'on' : ''}" data-track-name="${esc(rawName)}" title="${tracked ? 'Remove from tracked profiles' : 'Pin to tracked profiles'}">${tracked ? '★' : '☆'}</button>
                       <span class="team-dot t${p.team}"></span>
-                      <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(getDisplayName(p.player))}</strong>
+                      <strong class="link-inline" data-open-prof="${esc(rawName)}">${esc(dispName)}</strong>
+                      ${renderAwardBadge(award, { compact: true })}
                       ${isRecordedBy(p.player) ? '<span class="you-pill">YOU</span>' : ''}
                     </div>
                   </td>
@@ -215,7 +223,7 @@ export function renderOverview(container, {
                     </td>
                   ` : ''}
                   <td style="color:var(--text-secondary)">${opsHtml}</td>
-                  <td class="num">${renderRatingPill(p.ratingDetail)}</td>
+                  <td class="num">${renderRatingPill(p.ratingDetail, { label: dispName })}</td>
                   <td class="num">${p.rounds}</td>
                   <td class="num"><strong>${p.kills}</strong></td>
                   <td class="num">${p.deaths}</td>
@@ -285,33 +293,37 @@ export function renderOverview(container, {
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">Operator Pick &amp; Win Rates</h2>
-            <div class="panel-sub">From players.csv across filtered rounds</div>
+            <h2 class="panel-title">Operator Pick, Rating &amp; Impact</h2>
+            <div class="panel-sub">Siege Rating 2.0, KOST, and Entry impact per operator across filtered rounds</div>
           </div>
         </div>
-        <div class="table-wrap" style="max-height:340px;overflow-y:auto">
-          <table>
+        <div class="table-wrap" style="max-height:360px;overflow:auto">
+          <table class="compact-table">
             <thead>
               <tr>
                 <th>Operator</th>
                 <th>Side</th>
-                <th class="num">Picks</th>
+                <th class="num">Rnd</th>
                 <th class="num">Win %</th>
+                <th class="num" title="Per-operator Siege Rating 2.0">Rating</th>
                 <th class="num">K/D</th>
-                <th class="num">HS %</th>
+                <th class="num">KOST</th>
+                <th class="num">FK/FD</th>
               </tr>
             </thead>
             <tbody>
-              ${operators.slice(0, 16).map((op) => `
+              ${operators.slice(0, 18).map((op) => `
                 <tr>
                   <td>
                     <div class="op-cell">${renderOperatorIcon(op.operator, 20)}<strong>${esc(op.operator)}</strong></div>
                   </td>
-                  <td><span class="tag ${op.side === 'attack' ? 'tag-atk' : 'tag-def'}">${esc(op.side || '?')}</span></td>
+                  <td><span class="tag ${op.side === 'attack' ? 'tag-atk' : 'tag-def'}">${op.side === 'attack' ? 'ATK' : op.side === 'defense' ? 'DEF' : esc(op.side || '?')}</span></td>
                   <td class="num">${op.picks}</td>
                   <td class="num" style="color:${op.winRate >= 55 ? 'var(--good)' : op.winRate <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${op.winRate.toFixed(0)}%</td>
+                  <td class="num">${renderRatingPill(op.ratingDetail, { compact: true, label: op.operator })}</td>
                   <td class="num">${op.kd.toFixed(2)}</td>
-                  <td class="num">${op.hsPct.toFixed(0)}%</td>
+                  <td class="num">${(op.kostPct || 0).toFixed(0)}%</td>
+                  <td class="num" style="color:${(op.entryDiff || 0) > 0 ? 'var(--good)' : (op.entryDiff || 0) < 0 ? 'var(--bad)' : 'var(--text-muted)'}">${op.openingKills || 0}/${op.openingDeaths || 0}</td>
                 </tr>
               `).join('')}
             </tbody>

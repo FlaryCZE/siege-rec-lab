@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=23" />
-  <script src="./wasm/wasm_exec.js?v=23"></script>
+  <link rel="stylesheet" href="./styles.css?v=24" />
+  <script src="./wasm/wasm_exec.js?v=24"></script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -140,6 +140,10 @@
         </div>
 
         <div class="workspace-bar-right">
+          <button type="button" class="cmd-trigger-btn scout-trigger-btn" id="btn-open-scout" title="Quick-Scout any Siege opponent (stats.cc rank, bans &amp; H2H)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+            <span>Scout</span>
+          </button>
           <button type="button" class="cmd-trigger-btn" id="btn-cmd-palette" title="Quick jump to any page, player, or match (Ctrl+K)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <span>Quick Jump</span>
@@ -370,6 +374,31 @@
     </div>
   </div>
 
+  <!-- Opponent Quick-Scout Modal (#6) -->
+  <div class="modal-backdrop" id="scout-modal" role="dialog" aria-modal="true" aria-labelledby="scout-modal-title">
+    <div class="modal" style="max-width:760px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title" id="scout-modal-title">Opponent Quick-Scout</h2>
+          <div class="panel-sub">Live stats.cc rank, Ubisoft ban check &amp; past H2H encounters</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-scout-modal">Close</button>
+      </div>
+      <div class="panel-body" style="padding:14px 16px">
+        <form id="scout-form" class="scout-search-bar">
+          <input id="scout-input" type="text" placeholder="Enter Ubisoft / PSN / Xbox username…" autocomplete="off" spellcheck="false" />
+          <select id="scout-platform" aria-label="Platform">
+            <option value="uplay">PC (Uplay)</option>
+            <option value="psn">PlayStation</option>
+            <option value="xbl">Xbox</option>
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">Scout Player</button>
+        </form>
+        <div id="scout-modal-body"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Quick-Jump Command Palette (Ctrl+K / /) -->
   <div class="modal-backdrop cmd-backdrop" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Quick Jump Command Palette">
     <div class="cmd-box">
@@ -395,6 +424,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=23"></script>
+  <script type="module" src="./js/app.js?v=24"></script>
 </body>
 </html>

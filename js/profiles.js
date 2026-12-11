@@ -1,8 +1,20 @@
 // profiles.js — Multi-alias Player Profile analytics engine (e.g., Flary.RJCT, UncleRemix + TotallyNotRemix)
 // Computes per-season breakdowns, ATK/DEF splits, signature weapons/operators, maps, trends, and Ranked 2.0 RP.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills, computeSiegeRating } from './analytics.js?v=23';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=23';
+import {
+  getPhaseBounds,
+  getPositionAt,
+  getPostureAt,
+  getHealthAt,
+  dist3D,
+  resolveRoundKills,
+  computeAnalytics,
+  computeSiegeRating,
+  computeStatsCcPlayerRating,
+  computeMatchAwards,
+  getRatingTier,
+} from './analytics.js?v=24';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=24';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {
@@ -160,8 +172,26 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
   let matchesWon = 0;
   let matchesLost = 0;
   let matchesDrawn = 0;
+  let mvpCount = 0;
+  let svpCount = 0;
   let killDistSum = 0;
   let killDistCount = 0;
+
+  const ensureOpStat = (opName, side) => {
+    const opKey = `${opName}|${side}`;
+    let opStat = operators.get(opKey);
+    if (!opStat) {
+      opStat = {
+        ...emptySplit(),
+        operator: opName,
+        side,
+        picks: 0,
+        wins: 0,
+      };
+      operators.set(opKey, opStat);
+    }
+    return opStat;
+  };
 
   const sortedMatches = [...(dataset?.matches || [])]
     .filter((m) => seasonFilter === 'all' || (m.season || 'Unknown') === seasonFilter)
@@ -191,7 +221,15 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       if (r.isStatsCcFill && r.ccRoundStats) {
         const st = r.ccRoundStats.get(pl);
         if (!st || st.abandoned) continue;
-        for (const b of [overall, sideBucket, mSplit]) {
+        const validOp = pObj.operator && pObj.operator !== 'Disconnected' && pObj.operator !== 'Unknown';
+        const opStat = validOp ? ensureOpStat(pObj.operator, pObj.side) : null;
+        if (opStat) {
+          mOps.set(pObj.operator, (mOps.get(pObj.operator) || 0) + 1);
+          opStat.picks++;
+          if (wonRound) opStat.wins++;
+        }
+        const ccBuckets = opStat ? [overall, sideBucket, mSplit, opStat] : [overall, sideBucket, mSplit];
+        for (const b of ccBuckets) {
           b.rounds++;
           if (wonRound) b.roundWins++;
           b.kills += st.kills;
@@ -213,33 +251,24 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
           }
           if (st.kills > 0 || st.survived || st.trades > 0) b.kostRounds++;
         }
-        if (pObj.operator && pObj.operator !== 'Disconnected' && pObj.operator !== 'Unknown') {
-          mOps.set(pObj.operator, (mOps.get(pObj.operator) || 0) + 1);
-          const opKey = `${pObj.operator}|${pObj.side}`;
-          const opStat = operators.get(opKey) || { operator: pObj.operator, side: pObj.side, picks: 0, wins: 0, kills: 0, deaths: 0, headshots: 0 };
-          opStat.picks++;
-          if (wonRound) opStat.wins++;
-          opStat.kills += st.kills;
-          opStat.deaths += st.deaths;
-          opStat.headshots += st.headshots;
-          operators.set(opKey, opStat);
-        }
         continue;
       }
 
       const { endStart } = getPhaseBounds(r);
 
-      for (const b of [overall, sideBucket, mSplit]) {
+      const validOp = pObj.operator && pObj.operator !== 'Disconnected' && pObj.operator !== 'Unknown';
+      const opStat = validOp ? ensureOpStat(pObj.operator, pObj.side) : null;
+      if (opStat) {
+        mOps.set(pObj.operator, (mOps.get(pObj.operator) || 0) + 1);
+        opStat.picks++;
+        if (wonRound) opStat.wins++;
+      }
+      const roundBuckets = opStat ? [overall, sideBucket, mSplit, opStat] : [overall, sideBucket, mSplit];
+
+      for (const b of roundBuckets) {
         b.rounds++;
         if (wonRound) b.roundWins++;
       }
-      mOps.set(pObj.operator, (mOps.get(pObj.operator) || 0) + 1);
-
-      const opKey = `${pObj.operator}|${pObj.side}`;
-      const opStat = operators.get(opKey) || { operator: pObj.operator, side: pObj.side, picks: 0, wins: 0, kills: 0, deaths: 0, headshots: 0 };
-      opStat.picks++;
-      if (wonRound) opStat.wins++;
-      operators.set(opKey, opStat);
 
       const resolvedKills = resolveRoundKills(r);
       const roundKills = resolvedKills.kills;
@@ -255,8 +284,8 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       const disabled = roundDef.find((e) => e.target === 'disabled');
 
       let kFlag = false, oFlag = false, sFlag = false, tFlag = false;
-      if (planted?.player === pl) { oFlag = true; for (const b of [overall, sideBucket, mSplit]) b.plants++; }
-      if (disabled?.player === pl) { oFlag = true; for (const b of [overall, sideBucket, mSplit]) b.disables++; }
+      if (planted?.player === pl) { oFlag = true; for (const b of roundBuckets) b.plants++; }
+      if (disabled?.player === pl) { oFlag = true; for (const b of roundBuckets) b.disables++; }
 
       const alive = {
         0: new Set(r.players.filter((p) => p.team === 0).map((p) => p.player)),
@@ -270,7 +299,7 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
         if (alive[pObj.team]?.size === 1 && alive[pObj.team].has(pl) && alive[1 - pObj.team]?.size >= 2) clutchAtt = true;
       }
       if (clutchAtt) {
-        for (const b of [overall, sideBucket, mSplit]) {
+        for (const b of roundBuckets) {
           b.clutchesAttempted++;
           if (wonRound) b.clutchesWon++;
         }
@@ -282,8 +311,6 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
         if (k.player === pl) {
           kFlag = true;
           myRoundKills++;
-          opStat.kills++;
-          if (k.headshot) opStat.headshots++;
           const kPos = getPositionAt(r, pl, k.t);
           const vPos = getPositionAt(r, k.target, k.t);
           const dist = dist3D(kPos, vPos);
@@ -307,7 +334,7 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
               }
             }
           }
-          for (const b of [overall, sideBucket, mSplit]) {
+          for (const b of roundBuckets) {
             b.kills++;
             if (k.headshot) b.headshots++;
             if (i === 0) {
@@ -333,7 +360,6 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
         }
 
         if (k.target === pl) {
-          opStat.deaths++;
           let wasTraded = false;
           for (let j = i + 1; j < roundKills.length && roundKills[j].t - k.t <= 5.0; j++) {
             const nxt = roundKills[j];
@@ -341,7 +367,7 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
             if (nxt.target === k.player && nko && nko.team === pObj.team) { wasTraded = true; break; }
           }
           if (wasTraded) tFlag = true;
-          for (const b of [overall, sideBucket, mSplit]) {
+          for (const b of roundBuckets) {
             b.deaths++;
             if (i === 0) {
               b.openingDeaths++;
@@ -353,7 +379,7 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       }
 
       if (myRoundKills >= 2) {
-        for (const b of [overall, sideBucket, mSplit]) {
+        for (const b of roundBuckets) {
           if (myRoundKills === 2) b.k2++;
           else if (myRoundKills === 3) b.k3++;
           else if (myRoundKills === 4) b.k4++;
@@ -363,36 +389,35 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
 
       for (const tk of resolvedKills.teamKills) {
         if (tk.player === pl && tk.target !== pl) {
-          for (const b of [overall, sideBucket, mSplit]) b.teamKills++;
+          for (const b of roundBuckets) b.teamKills++;
         }
       }
       for (const extraDeath of roundExtraDeaths) {
         if (extraDeath.target === pl) {
-          opStat.deaths++;
-          for (const b of [overall, sideBucket, mSplit]) b.deaths++;
+          for (const b of roundBuckets) b.deaths++;
         }
       }
 
       if (!deathAt.has(pl)) {
         sFlag = true;
         const hpEnd = getHealthAt(r, pl, endStart);
-        for (const b of [overall, sideBucket, mSplit]) {
+        for (const b of roundBuckets) {
           b.survivedRounds++;
           if (hpEnd && hpEnd.health !== null) { b.surviveHpSum += hpEnd.health; b.surviveHpCount++; }
         }
       }
       if (kFlag || oFlag || sFlag || tFlag) {
-        for (const b of [overall, sideBucket, mSplit]) b.kostRounds++;
+        for (const b of roundBuckets) b.kostRounds++;
       }
-      for (const rl of r.reloads) if (rl.player === pl) for (const b of [overall, sideBucket, mSplit]) b.reloads++;
-      for (const pg of r.pings) if (pg.player === pl) for (const b of [overall, sideBucket, mSplit]) b.pings++;
+      for (const rl of r.reloads) if (rl.player === pl) for (const b of roundBuckets) b.reloads++;
+      for (const pg of r.pings) if (pg.player === pl) for (const b of roundBuckets) b.pings++;
 
       const wArr = r.watching.filter((w) => w.player === pl);
       const dT = deathAt.get(pl) ?? endStart;
       for (let i = 0; i < wArr.length; i++) {
         if (!wArr[i].object) continue;
         const dur = Math.max(0, Math.min(i + 1 < wArr.length ? wArr[i + 1].t : dT, dT) - wArr[i].t);
-        if (dur > 0 && dur <= 180) for (const b of [overall, sideBucket, mSplit]) b.camWatchSec += dur;
+        if (dur > 0 && dur <= 180) for (const b of roundBuckets) b.camWatchSec += dur;
       }
     }
 
@@ -405,6 +430,16 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     if (myScore > oppScore) { result = 'W'; matchesWon++; }
     else if (myScore < oppScore) { result = 'L'; matchesLost++; }
     else matchesDrawn++;
+
+    // Determine Match MVP / SVP award across all lobby players in this match
+    let award = null;
+    if (m.rounds.length > 0 && fs.team0 !== fs.team1) {
+      const mAn = computeAnalytics(m.rounds);
+      const awards = computeMatchAwards(mAn.scoreboard, fs);
+      award = awards.byPlayer.get(pl) || null;
+      if (award === 'MVP') mvpCount++;
+      else if (award === 'SVP') svpCount++;
+    }
 
     const addRatingCounters = (dst, src) => {
       dst.rounds += src.rounds;
@@ -468,6 +503,7 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
       dateLabel: m.dateLabel || m.datetime || m.key,
       timestamp: m.timestamp || 0,
       result,
+      award,
       scoreStr: `${myScore} – ${oppScore}`,
       playerLabel: pl,
       playedAs: resolved.matchedHandle || displayName,
@@ -528,7 +564,11 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
   const totalRpEntries = seasons.reduce((s, x) => s + x.rpEntries, 0);
 
   const totalMatches = matchHistory.length;
-  return {
+  const finalOverall = finalizeSplit(overall);
+  const finalAttack = finalizeSplit(atkSplit);
+  const finalDefense = finalizeSplit(defSplit);
+
+  const profileOut = {
     profile: profileObj,
     query: profileKeyName,
     displayName,
@@ -541,6 +581,8 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     matchesWon,
     matchesLost,
     matchesDrawn,
+    mvpCount,
+    svpCount,
     matchWinPct: totalMatches ? (matchesWon / totalMatches) * 100 : 0,
     avgKillDist: killDistCount ? killDistSum / killDistCount : null,
     totalNetRp,
@@ -548,15 +590,25 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     latestRank: latestSeason?.currentRank || null,
     latestSeason: latestSeason?.season || null,
     seasons,
-    overall: finalizeSplit(overall),
-    attack: finalizeSplit(atkSplit),
-    defense: finalizeSplit(defSplit),
+    overall: finalOverall,
+    attack: finalAttack,
+    defense: finalDefense,
     weapons: Array.from(weapons.values())
       .map((w) => ({ ...w, hsPct: w.kills ? (w.headshots / w.kills) * 100 : 0, avgDist: w.distCount ? w.distSum / w.distCount : null, adsPct: w.kills ? (w.adsKills / w.kills) * 100 : 0 }))
       .sort((a, b) => b.kills - a.kills || b.hsPct - a.hsPct),
     operators: Array.from(operators.values())
-      .map((o) => ({ ...o, winPct: o.picks ? (o.wins / o.picks) * 100 : 0, kd: o.deaths ? o.kills / o.deaths : o.kills, hsPct: o.kills ? (o.headshots / o.kills) * 100 : 0 }))
-      .sort((a, b) => b.picks - a.picks || b.winPct - a.winPct),
+      .map((o) => {
+        const opFinal = finalizeSplit(o);
+        return {
+          ...opFinal,
+          operator: o.operator,
+          side: o.side,
+          picks: o.picks,
+          wins: o.wins,
+          winPct: o.picks ? (o.wins / o.picks) * 100 : 0,
+        };
+      })
+      .sort((a, b) => b.picks - a.picks || b.rating - a.rating || b.winPct - a.winPct),
     maps: Array.from(maps.values())
       .map((mp) => {
         const ratingDetail = computeSiegeRating(mp, { mode: 'full' });
@@ -576,6 +628,8 @@ export function computePlayerProfile(dataset, profileOrQuery, { seasonFilter = '
     posture,
     matchHistory,
   };
+  profileOut.role = detectPlayerRole(profileOut);
+  return profileOut;
 }
 
 // ---- Ranked Sessions & Win/Loss Streak Tracker (#3) ----
@@ -1555,5 +1609,433 @@ export function computeMapBanPool(dataset, selectedProfiles, {
     sharedMatchesFound,
   };
 }
+
+// ---- Auto-Detected Playstyle & Role Badges (#4) ----
+export function detectPlayerRole(profile) {
+  const ov = profile?.overall;
+  if (!profile?.found || !ov || (ov.rounds || 0) < 3) return null;
+  const R = Math.max(1, ov.rounds);
+  const atk = profile.attack || ov;
+  const def = profile.defense || ov;
+
+  const entryAttemptsRate = ((ov.openingKills || 0) + (ov.openingDeaths || 0)) / R;
+  const fkRate = (ov.openingKills || 0) / R;
+  const objRate = ((ov.plants || 0) + (ov.disables || 0)) / R;
+  const tradeRate = (ov.trades || 0) / R;
+  const tradeKillShare = ov.kills > 0 ? (ov.trades || 0) / ov.kills : 0;
+  const clutchRate = (ov.clutchesWon || 0) / R;
+  const camPerRound = (ov.camWatchSec || 0) / R;
+  const mkRate = ((ov.k2 || 0) + (ov.k3 || 0) * 2 + (ov.k4 || 0) * 3 + (ov.k5 || 0) * 4) / R;
+
+  const candidates = [
+    {
+      id: 'entry',
+      label: 'Entry Fragger',
+      color: '#ec9a29',
+      score: entryAttemptsRate * 2.6 + fkRate * 3.2 + Math.max(-0.2, (ov.entryDiff || 0) / R) * 1.4,
+      summary: `${ov.openingKills} FK / ${ov.openingDeaths} FD (${Math.round(entryAttemptsRate * 100)}% opening duel rate)`,
+    },
+    {
+      id: 'support',
+      label: 'Hard Support',
+      color: '#38bdf8',
+      score: objRate * 7.5 + Math.max(0, (ov.kostPct - 58) / 40) * 0.65 + Math.min(0.6, camPerRound / 22),
+      summary: `${ov.plants}P/${ov.disables}D objectives · ${ov.kostPct.toFixed(0)}% KOST`,
+    },
+    {
+      id: 'refragger',
+      label: 'Refragger',
+      color: '#2ec27e',
+      score: tradeRate * 6.8 + tradeKillShare * 2.2 + Math.max(0, (ov.kostPct - 60) / 45) * 0.4,
+      summary: `${ov.trades} trade kills (${Math.round(tradeKillShare * 100)}% of frags) · ${ov.kostPct.toFixed(0)}% KOST`,
+    },
+    {
+      id: 'anchor',
+      label: 'Site Anchor',
+      color: '#60a5fa',
+      score: (def.rounds >= 2 ? ((def.srvPct / 100) * 1.65 + (def.kostPct / 100) * 0.75 + ((def.disables || 0) / Math.max(1, def.rounds)) * 3.0 - entryAttemptsRate * 0.9) : 0),
+      summary: `${def.srvPct.toFixed(0)}% DEF survival · ${def.kostPct.toFixed(0)}% DEF KOST`,
+    },
+    {
+      id: 'clutch',
+      label: 'Clutch Finisher',
+      color: '#facc15',
+      score: clutchRate * 13.5 + (ov.srvPct / 100) * 0.7 + ((ov.clutchesWon || 0) >= 2 ? 0.35 : 0),
+      summary: `${ov.clutchesWon}× 1vX clutch wins · ${ov.srvPct.toFixed(0)}% survival`,
+    },
+    {
+      id: 'star',
+      label: 'Star Fragger',
+      color: '#a78bfa',
+      score: Math.max(0, ov.kpr - 0.55) * 2.1 + Math.max(0, (ov.rating || 1) - 0.95) * 1.4 + mkRate * 1.1,
+      summary: `${ov.kpr.toFixed(2)} KPR · ${ov.kd.toFixed(2)} K/D · ${(ov.multikillsTotal || 0)} multikills`,
+    },
+  ];
+
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates[0];
+  const second = candidates[1] || null;
+
+  // Fallback to Tactical Flex if no specialist signal stands out strongly
+  const primary = top && top.score >= 0.85
+    ? top
+    : {
+        id: 'flex',
+        label: 'Tactical Flex',
+        color: '#94a3b8',
+        score: top?.score || 0.7,
+        summary: `Balanced ${atk.kd.toFixed(2)} ATK / ${def.kd.toFixed(2)} DEF K/D · ${ov.kostPct.toFixed(0)}% KOST`,
+      };
+
+  return {
+    primary,
+    secondary: second && second.score >= 0.80 && second.id !== primary.id ? second : null,
+  };
+}
+
+export function renderRoleBadge(roleObj, { compact = false } = {}) {
+  const r = roleObj?.primary || roleObj;
+  if (!r?.label) return '';
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const tip = r.summary ? `Auto-detected playstyle: ${r.label} — ${r.summary}` : `Playstyle: ${r.label}`;
+  return `<span class="role-badge role-${esc(r.id || 'flex')} ${compact ? 'role-compact' : ''} mono" style="--role-col:${esc(r.color || '#94a3b8')}" title="${esc(tip)}">${esc(r.label)}</span>`;
+}
+
+// ---- Performance vs. Lobby Rank (#3) ----
+const LOBBY_TIERS = [
+  { id: 'champion', label: 'Champion+', iconLabel: 'Champion V', minRp: 4500, color: '#e24b75' },
+  { id: 'diamond',  label: 'Diamond',   iconLabel: 'Diamond III', minRp: 4000, color: '#7f8ff4' },
+  { id: 'emerald',  label: 'Emerald',   iconLabel: 'Emerald III', minRp: 3500, color: '#2ec27e' },
+  { id: 'platinum', label: 'Platinum',  iconLabel: 'Platinum III', minRp: 3000, color: '#45c5d4' },
+  { id: 'gold',     label: 'Gold',      iconLabel: 'Gold III', minRp: 2500, color: '#e6b83a' },
+  { id: 'lower',    label: 'Silver & Below', iconLabel: 'Silver III', minRp: 0, color: '#aeb8c4' },
+];
+
+function classifyLobbyTier(avgRp) {
+  for (const t of LOBBY_TIERS) {
+    if (avgRp >= t.minRp) return t;
+  }
+  return LOBBY_TIERS[LOBBY_TIERS.length - 1];
+}
+
+export function computeVsLobbyRankBreakdown(dataset, profileObj, {
+  seasonFilter = 'all',
+  ccMatchDetailsMap = {},
+  liveRanks = {},
+  ccToRecKey = {},
+} = {}) {
+  if (!profileObj?.name) return { totalRankedMatches: 0, tiers: [], relative: null, playerRefRp: null };
+  const handlesLower = new Set(allProfileHandles(profileObj).map((h) => h.toLowerCase()));
+
+  // Player's current reference RP from liveRanks (fallback when a match doesn't have player's own rpAfter)
+  let playerRefRp = null;
+  for (const h of allProfileHandles(profileObj)) {
+    const lr = liveRanks?.[h.toLowerCase()];
+    if (!lr) continue;
+    const best = Math.max(
+      Number(lr.rankPoints || 0),
+      Number(lr.queues?.solo?.rankPoints || 0),
+      Number(lr.queues?.flex?.rankPoints || 0),
+    );
+    if (best > 0 && (playerRefRp === null || best > playerRefRp)) playerRefRp = best;
+  }
+
+  const makeBucket = (meta) => ({
+    ...meta,
+    matches: 0,
+    wins: 0,
+    losses: 0,
+    kills: 0,
+    deaths: 0,
+    roundsWeighted: 0,
+    ratingWeightedSum: 0,
+    avgRpSum: 0,
+  });
+
+  const tierMap = new Map(LOBBY_TIERS.map((t) => [t.id, makeBucket(t)]));
+  const relBuckets = {
+    tougher: makeBucket({ id: 'tougher', label: 'Tougher Lobbies', sub: '+120 RP above you', color: 'var(--atk)' }),
+    even:    makeBucket({ id: 'even',    label: 'At Your Rank',    sub: 'Within ±120 RP',    color: 'var(--def)' }),
+    lower:   makeBucket({ id: 'lower',   label: 'Lower Lobbies',   sub: '−120 RP below you', color: 'var(--good)' }),
+  };
+
+  const seenCcIds = new Set();
+  const seenRecKeys = new Set();
+  let totalRankedMatches = 0;
+
+  const recordSample = ({ avgRp, myRp, isWin, isLoss, kills, deaths, rating, rounds }) => {
+    if (!Number.isFinite(avgRp) || avgRp <= 0) return;
+    totalRankedMatches++;
+    const t = classifyLobbyTier(avgRp);
+    const tb = tierMap.get(t.id);
+    const apply = (b) => {
+      b.matches++;
+      if (isWin) b.wins++;
+      else if (isLoss) b.losses++;
+      b.kills += kills || 0;
+      b.deaths += deaths || 0;
+      b.avgRpSum += avgRp;
+      if (rating !== null && rating !== undefined && Number.isFinite(rating) && rounds > 0) {
+        b.ratingWeightedSum += rating * rounds;
+        b.roundsWeighted += rounds;
+      }
+    };
+    apply(tb);
+    const refRp = myRp && myRp > 0 ? myRp : playerRefRp;
+    if (refRp && refRp > 0) {
+      const diff = avgRp - refRp;
+      if (diff >= 120) apply(relBuckets.tougher);
+      else if (diff <= -120) apply(relBuckets.lower);
+      else apply(relBuckets.even);
+    }
+  };
+
+  // 1. Local / Cloud .rec matches (with persisted lobbyRanks or cached stats.cc match details)
+  for (const m of dataset?.matches || []) {
+    if (!m || m.isStatsCcOnly) continue;
+    if (seasonFilter !== 'all' && (m.season || 'Unknown') !== seasonFilter) continue;
+    const resolved = resolvePlayerInMatch(m, profileObj);
+    if (!resolved) continue;
+
+    let avgRp = m.lobbyRanks?.avgRp || 0;
+    let myRp = m.lobbyRanks?.byLabel?.[resolved.label]?.rpAfter
+      || m.lobbyRanks?.byName?.[String(resolved.matchedHandle || '').toLowerCase()]?.rpAfter
+      || null;
+
+    if ((!avgRp || avgRp <= 0) && m.matchId && ccMatchDetailsMap[m.matchId]) {
+      const detail = ccMatchDetailsMap[m.matchId];
+      const rps = (detail.players || []).map((p) => Number(p.rpAfter || 0)).filter((v) => v > 0);
+      if (rps.length > 0) avgRp = Math.round(rps.reduce((s, v) => s + v, 0) / rps.length);
+      const meCc = (detail.players || []).find((p) => p.username && handlesLower.has(String(p.username).toLowerCase()));
+      if (meCc?.rpAfter > 0) myRp = Number(meCc.rpAfter);
+    }
+    if (!avgRp || avgRp <= 0) continue;
+
+    seenRecKeys.add(m.key);
+    if (m.matchId) seenCcIds.add(m.matchId);
+
+    const an = computeAnalytics(m.rounds);
+    const ps = an.scoreboard.find((x) => x.player === resolved.label);
+    let myTeam = ps?.team ?? null;
+    if (myTeam === null) {
+      for (const r of m.rounds) {
+        const po = r.playerMap?.get(resolved.label);
+        if (po && (po.team === 0 || po.team === 1)) { myTeam = po.team; break; }
+      }
+    }
+    const fs = m.finalScore || { team0: 0, team1: 0 };
+    const mySc = myTeam === 1 ? fs.team1 : fs.team0;
+    const oppSc = myTeam === 1 ? fs.team0 : fs.team1;
+    recordSample({
+      avgRp,
+      myRp,
+      isWin: myTeam !== null && mySc > oppSc,
+      isLoss: myTeam !== null && mySc < oppSc,
+      kills: ps?.kills ?? 0,
+      deaths: ps?.deaths ?? 0,
+      rating: ps?.ratingDetail?.rating ?? null,
+      rounds: ps?.rounds ?? m.rounds.length,
+    });
+  }
+
+  // 2. Cached stats.cc-only matches (not already covered by a .rec match)
+  for (const [mid, detail] of Object.entries(ccMatchDetailsMap || {})) {
+    if (!detail || !Array.isArray(detail.players) || seenCcIds.has(mid)) continue;
+    if (ccToRecKey?.[mid] && seenRecKeys.has(ccToRecKey[mid])) continue;
+    if (seasonFilter !== 'all' && detail.season && detail.season !== seasonFilter) continue;
+    const me = detail.players.find((p) => p.username && handlesLower.has(String(p.username).toLowerCase()));
+    if (!me) continue;
+    const rps = detail.players.map((p) => Number(p.rpAfter || 0)).filter((v) => v > 0);
+    if (!rps.length) continue;
+    const avgRp = Math.round(rps.reduce((s, v) => s + v, 0) / rps.length);
+    const out = String(me.outcome || '').toLowerCase();
+    const rd = computeStatsCcPlayerRating(me, detail.rounds || []);
+    recordSample({
+      avgRp,
+      myRp: me.rpAfter > 0 ? Number(me.rpAfter) : null,
+      isWin: out === 'win',
+      isLoss: out === 'loss',
+      kills: Number(me.kills || 0),
+      deaths: Number(me.deaths || 0),
+      rating: rd?.rating ?? null,
+      rounds: Number(me.rounds || detail.rounds?.length || 1),
+    });
+  }
+
+  const finalizeBucket = (b) => {
+    const dec = b.wins + b.losses;
+    const avgRating = b.roundsWeighted > 0 ? b.ratingWeightedSum / b.roundsWeighted : null;
+    return {
+      ...b,
+      winPct: dec > 0 ? (b.wins / dec) * 100 : 0,
+      kd: b.deaths > 0 ? b.kills / b.deaths : b.kills,
+      avgLobbyRp: b.matches > 0 ? Math.round(b.avgRpSum / b.matches) : null,
+      avgRating,
+      ratingTier: getRatingTier(avgRating),
+    };
+  };
+
+  const tiers = Array.from(tierMap.values()).filter((b) => b.matches > 0).map(finalizeBucket);
+  const relative = {
+    tougher: finalizeBucket(relBuckets.tougher),
+    even: finalizeBucket(relBuckets.even),
+    lower: finalizeBucket(relBuckets.lower),
+  };
+  const hasRelative = relative.tougher.matches + relative.even.matches + relative.lower.matches > 0;
+
+  return {
+    totalRankedMatches,
+    tiers,
+    relative: hasRelative ? relative : null,
+    playerRefRp,
+  };
+}
+
+// ---- Opponent Quick-Scout Historical H2H Lookup (#6) ----
+export function computeScoutHistoryVsTarget(dataset, activeProfileObj, targetName, targetProfileId = '', ccMatchDetailsMap = {}) {
+  const targetLower = String(targetName || '').trim().toLowerCase();
+  const targetPidLower = String(targetProfileId || '').trim().toLowerCase();
+  const myHandles = new Set(activeProfileObj ? allProfileHandles(activeProfileObj).map((h) => h.toLowerCase()) : []);
+
+  const asOpponent = { matches: 0, wins: 0, losses: 0, myKills: 0, myDeaths: 0, targetKills: 0, targetDeaths: 0 };
+  const asTeammate = { matches: 0, wins: 0, losses: 0, myKills: 0, myDeaths: 0, targetKills: 0, targetDeaths: 0 };
+  const encounters = [];
+  const seenIds = new Set();
+
+  if (!targetLower && !targetPidLower) {
+    return { totalMatches: 0, asOpponent, asTeammate, encounters };
+  }
+
+  const matchesTarget = (name, pid) => {
+    if (targetPidLower && pid && String(pid).toLowerCase() === targetPidLower) return true;
+    if (targetLower && name && String(name).toLowerCase() === targetLower) return true;
+    return false;
+  };
+
+  // 1. Scan local/cloud .rec matches
+  for (const m of dataset?.matches || []) {
+    if (!m || m.isStatsCcOnly) continue;
+    let targetLabel = null;
+    for (const [lbl, nm] of (m.identities || new Map()).entries()) {
+      if (matchesTarget(nm, '')) { targetLabel = lbl; break; }
+    }
+    if (!targetLabel && targetPidLower) {
+      for (const r of m.rounds || []) {
+        const hit = (r.identity?.players || []).find((ip) => matchesTarget(ip.name, ip.profile_id));
+        if (hit) { targetLabel = hit.player; break; }
+      }
+    }
+    if (!targetLabel) continue;
+
+    if (m.matchId) seenIds.add(m.matchId);
+    const an = computeAnalytics(m.rounds);
+    const tStats = an.scoreboard.find((p) => p.player === targetLabel);
+    const myRes = activeProfileObj ? resolvePlayerInMatch(m, activeProfileObj) : null;
+    const myStats = myRes ? an.scoreboard.find((p) => p.player === myRes.label) : null;
+    if (!tStats) continue;
+
+    const sameTeam = Boolean(myStats && myStats.team === tStats.team);
+    const fs = m.finalScore || { team0: 0, team1: 0 };
+    const refTeam = myStats ? myStats.team : tStats.team;
+    const mySc = refTeam === 1 ? fs.team1 : fs.team0;
+    const oppSc = refTeam === 1 ? fs.team0 : fs.team1;
+    const result = mySc > oppSc ? 'W' : mySc < oppSc ? 'L' : 'D';
+
+    if (myStats && myRes.label !== targetLabel) {
+      const bucket = sameTeam ? asTeammate : asOpponent;
+      bucket.matches++;
+      if (result === 'W') bucket.wins++;
+      else if (result === 'L') bucket.losses++;
+      bucket.myKills += myStats.kills;
+      bucket.myDeaths += myStats.deaths;
+      bucket.targetKills += tStats.kills;
+      bucket.targetDeaths += tStats.deaths;
+    }
+
+    encounters.push({
+      source: 'rec',
+      matchKey: m.key,
+      matchId: m.matchId || null,
+      map: canonicalMapName(m.map),
+      dateLabel: m.dateLabel || '',
+      timestamp: m.timestamp || 0,
+      relation: myStats ? (sameTeam ? 'teammate' : 'opponent') : 'lobby',
+      result,
+      scoreStr: `${mySc} – ${oppSc}`,
+      targetKills: tStats.kills,
+      targetDeaths: tStats.deaths,
+      targetRating: tStats.rating,
+      myKills: myStats?.kills ?? null,
+      myDeaths: myStats?.deaths ?? null,
+    });
+  }
+
+  // 2. Scan cached stats.cc 10-player scoreboards
+  for (const [mid, detail] of Object.entries(ccMatchDetailsMap || {})) {
+    if (!detail || !Array.isArray(detail.players) || seenIds.has(mid)) continue;
+    const targetPl = detail.players.find((p) => matchesTarget(p.username, p.profileId));
+    if (!targetPl) continue;
+    const myPl = myHandles.size > 0
+      ? detail.players.find((p) => p.username && myHandles.has(String(p.username).toLowerCase()))
+      : null;
+    if (myPl && myPl === targetPl) continue;
+
+    const sameTeam = Boolean(myPl && myPl.team === targetPl.team);
+    const refPl = myPl || targetPl;
+    const out = String(refPl.outcome || '').toLowerCase();
+    const result = out === 'win' ? 'W' : out === 'loss' ? 'L' : 'D';
+    const scores = Array.isArray(detail.scores) && detail.scores.length >= 2 ? detail.scores : null;
+    const scoreStr = scores ? `${scores[refPl.team] ?? scores[0]} – ${scores[1 - refPl.team] ?? scores[1]}` : '—';
+    const tRating = computeStatsCcPlayerRating(targetPl, detail.rounds || []).rating;
+
+    if (myPl) {
+      const bucket = sameTeam ? asTeammate : asOpponent;
+      bucket.matches++;
+      if (result === 'W') bucket.wins++;
+      else if (result === 'L') bucket.losses++;
+      bucket.myKills += Number(myPl.kills || 0);
+      bucket.myDeaths += Number(myPl.deaths || 0);
+      bucket.targetKills += Number(targetPl.kills || 0);
+      bucket.targetDeaths += Number(targetPl.deaths || 0);
+    }
+
+    encounters.push({
+      source: 'statscc',
+      matchKey: null,
+      matchId: mid,
+      map: canonicalMapName(detail.map),
+      dateLabel: detail.startedAt ? new Date(detail.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '',
+      timestamp: Date.parse(detail.startedAt || detail.endedAt || '') || 0,
+      relation: myPl ? (sameTeam ? 'teammate' : 'opponent') : 'lobby',
+      result,
+      scoreStr,
+      targetKills: Number(targetPl.kills || 0),
+      targetDeaths: Number(targetPl.deaths || 0),
+      targetRating: tRating,
+      myKills: myPl ? Number(myPl.kills || 0) : null,
+      myDeaths: myPl ? Number(myPl.deaths || 0) : null,
+    });
+  }
+
+  encounters.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+  return {
+    totalMatches: encounters.length,
+    asOpponent: {
+      ...asOpponent,
+      winPct: asOpponent.wins + asOpponent.losses > 0 ? (asOpponent.wins / (asOpponent.wins + asOpponent.losses)) * 100 : 0,
+      myKd: asOpponent.myDeaths > 0 ? asOpponent.myKills / asOpponent.myDeaths : asOpponent.myKills,
+      targetKd: asOpponent.targetDeaths > 0 ? asOpponent.targetKills / asOpponent.targetDeaths : asOpponent.targetKills,
+    },
+    asTeammate: {
+      ...asTeammate,
+      winPct: asTeammate.wins + asTeammate.losses > 0 ? (asTeammate.wins / (asTeammate.wins + asTeammate.losses)) * 100 : 0,
+      myKd: asTeammate.myDeaths > 0 ? asTeammate.myKills / asTeammate.myDeaths : asTeammate.myKills,
+      targetKd: asTeammate.targetDeaths > 0 ? asTeammate.targetKills / asTeammate.targetDeaths : asTeammate.targetKills,
+    },
+    encounters: encounters.slice(0, 10),
+  };
+}
+
 
 

@@ -9,12 +9,14 @@ import {
   computeSquadChemistry,
   evaluateCheaterRadar,
   computeTradeAndComboSynergy,
-} from './profiles.js?v=23';
-import { formatRatingTooltip, renderRatingPill } from './analytics.js?v=23';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=23';
-import { renderOperatorIcon } from './operators.js?v=23';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=23';
-import { profileSubtabHref } from './router.js?v=23';
+  computeVsLobbyRankBreakdown,
+  renderRoleBadge,
+} from './profiles.js?v=24';
+import { formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=24';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=24';
+import { profileSubtabHref } from './router.js?v=24';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -133,6 +135,7 @@ export function renderProfilesView(container, args) {
     onOpenStatsCcMatch,
     onUploadReplayForMatch,
     onScanCheaterRadar,
+    onScoutPlayer,
   } = args;
 
   const tracked = state.trackedProfiles || [];
@@ -172,10 +175,17 @@ export function renderProfilesView(container, args) {
   allCcGames.sort((a, b) => Date.parse(b.startedAt || b.endedAt || 0) - Date.parse(a.startedAt || a.endedAt || 0));
 
   const ccDetailsMap = getAllCachedStatsCcMatches();
+  const mergedCcDetails = { ...ccDetailsMap, ...(state.ccMatchDetails || {}) };
   const sessionInfo = computeRankedSessions(allCcGames);
-  const squadInfo = computeSquadChemistry(dataset, activeProfileObj, ccDetailsMap, allCcGames);
-  const radarInfo = evaluateCheaterRadar(dataset, activeProfileObj, allCcGames, ccDetailsMap, state.banCache?.byProfileId || {});
+  const squadInfo = computeSquadChemistry(dataset, activeProfileObj, mergedCcDetails, allCcGames);
+  const radarInfo = evaluateCheaterRadar(dataset, activeProfileObj, allCcGames, mergedCcDetails, state.banCache?.byProfileId || {});
   const synergyInfo = computeTradeAndComboSynergy(dataset, activeProfileObj, { seasonFilter });
+  const vsLobbyInfo = computeVsLobbyRankBreakdown(dataset, activeProfileObj, {
+    seasonFilter,
+    ccMatchDetailsMap: mergedCcDetails,
+    liveRanks,
+    ccToRecKey: state.ccToRecKey || {},
+  });
 
   const subTab = state.profileSubTab;
   const qFilter = state.profileQueueFilter;
@@ -256,6 +266,7 @@ export function renderProfilesView(container, args) {
           <div class="profile-identity">
             <div class="profile-name-row">
               <h2 class="profile-name">${esc(activeProfileObj.name)}</h2>
+              ${profile.role ? renderRoleBadge(profile.role) : ''}
               ${seasonFilter !== 'all' ? `<button class="match-flag flag-def" id="prof-clear-season" style="cursor:pointer">${esc(seasonFilter)} ✕</button>` : ''}
             </div>
             <div class="profile-sub-row">
@@ -263,6 +274,8 @@ export function renderProfilesView(container, args) {
                 <span class="mono"><strong style="color:var(--good)">${profile.matchesWon}W</strong>–<strong style="color:var(--bad)">${profile.matchesLost}L</strong> (${profile.matchWinPct.toFixed(0)}%)</span>
                 <span>·</span>
                 <span class="mono">${profile.matchesCount}M · ${profile.overall.rounds}R</span>
+                ${profile.mvpCount > 0 ? `<span>·</span><span class="mono" style="display:inline-flex;align-items:center;gap:4px">${renderAwardBadge('MVP', { compact: true })}<strong>${profile.mvpCount}×</strong></span>` : ''}
+                ${profile.svpCount > 0 ? `<span>·</span><span class="mono" style="display:inline-flex;align-items:center;gap:4px">${renderAwardBadge('SVP', { compact: true })}<strong>${profile.svpCount}×</strong></span>` : ''}
               ` : '<span style="color:var(--text-muted)">No local replay telemetry yet</span>'}
               ${(activeProfileObj.aliases || []).map((al) => `
                 <span>·</span>
@@ -340,7 +353,7 @@ export function renderProfilesView(container, args) {
           ? renderNoReplaysCard(activeProfileObj, dataset, seasonFilter)
           : subTab === 'dna'
             ? renderCombatDnaTab(profile)
-            : renderOverviewSubTab(profile, activeLiveRanks)}
+            : renderOverviewSubTab(profile, activeLiveRanks, vsLobbyInfo, activeProfileObj)}
   `;
 
   // Wire events
@@ -480,9 +493,17 @@ export function renderProfilesView(container, args) {
 
   container.querySelectorAll('[data-inspect-match]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-open-cc-match]') || e.target.closest('[data-upload-cc-match]')) return;
+      if (e.target.closest('[data-open-cc-match]') || e.target.closest('[data-upload-cc-match]') || e.target.closest('[data-rating-pop]')) return;
       e.stopPropagation();
       onInspectMatch(el.dataset.inspectMatch);
+    });
+  });
+
+  container.querySelectorAll('[data-scout-player]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = btn.dataset.scoutPlayer;
+      if (target) onScoutPlayer?.(target);
     });
   });
 }
@@ -629,10 +650,15 @@ function renderNoReplaysCard(activeProfileObj, dataset, seasonFilter) {
   `;
 }
 
-function renderOverviewSubTab(p, activeLiveRanks) {
+function renderOverviewSubTab(p, activeLiveRanks, vsLobbyInfo = null, activeProfileObj = null) {
   const ov = p.overall;
   const atk = p.attack;
   const def = p.defense;
+  const profName = activeProfileObj?.name || p.player || 'Player';
+  const profRatingPopId = registerRatingPopover(ov.ratingDetail, {
+    label: `${profName} — Overall`,
+    sub: `${p.matchesCount} matches · ${ov.rounds} rounds · 9-factor .rec telemetry`,
+  });
 
   // Map season code -> best stats.cc rank for read-only Season Breakdown table
   const ccSeasonRankMap = new Map();
@@ -645,10 +671,18 @@ function renderOverviewSubTab(p, activeLiveRanks) {
     }
   }
 
+  // Operator Mastery best/worst callouts (#7)
+  const opsAll = p.operators || [];
+  const eligibleOps = opsAll.filter((o) => o.picks >= 2 && o.ratingDetail?.rating != null);
+  const poolOps = eligibleOps.length >= 2 ? eligibleOps : opsAll.filter((o) => o.picks >= 1 && o.ratingDetail?.rating != null);
+  const byOpRating = [...poolOps].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  const bestOp = byOpRating[0] || null;
+  const worstOp = byOpRating.length >= 2 ? byOpRating[byOpRating.length - 1] : null;
+
   return `
     <div class="stat-ribbon stat-ribbon-5">
-      <div class="stat-cell" title="${esc(formatRatingTooltip(ov.ratingDetail))}">
-        <div class="stat-label">Siege Rating</div>
+      <div class="stat-cell stat-cell-clickable" ${profRatingPopId ? `data-rating-pop="${profRatingPopId}" role="button" tabindex="0"` : ''} title="${esc(`${formatRatingTooltip(ov.ratingDetail)}\n\nClick for interactive 9-factor breakdown`)}">
+        <div class="stat-label">Siege Rating <span class="stat-pop-hint" aria-hidden="true">ⓘ</span></div>
         <div class="stat-value" style="color:${ov.ratingDetail.tier.color}">${ov.rating.toFixed(2)}</div>
         <div class="stat-sub">${ov.ratingDetail.tier.label} · ${ov.multikillsTotal || 0} MK · ${ov.kpr.toFixed(2)} KPR</div>
       </div>
@@ -674,9 +708,9 @@ function renderOverviewSubTab(p, activeLiveRanks) {
       </div>
     </div>
 
-    ${(p.operators && p.operators.length > 0) ? (() => {
-      const topAtk = p.operators.filter((o) => o.side === 'attack').slice(0, 3);
-      const topDef = p.operators.filter((o) => o.side === 'defense').slice(0, 3);
+    ${(opsAll.length > 0) ? (() => {
+      const topAtk = opsAll.filter((o) => o.side === 'attack').slice(0, 3);
+      const topDef = opsAll.filter((o) => o.side === 'defense').slice(0, 3);
       const opTile = (op) => {
         const kdVal = op.deaths > 0 ? op.kills / op.deaths : op.kills;
         const wrVal = op.picks > 0 ? Math.round((op.wins / op.picks) * 100) : 0;
@@ -685,7 +719,10 @@ function renderOverviewSubTab(p, activeLiveRanks) {
           <div class="op-show-card">
             <div class="op-show-ico">${renderOperatorIcon(op.operator, 28)}</div>
             <div class="op-show-copy">
-              <strong>${esc(op.operator)}</strong>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <strong>${esc(op.operator)}</strong>
+                ${op.ratingDetail ? renderRatingPill(op.ratingDetail, { compact: true, label: `${profName} on ${op.operator}` }) : ''}
+              </div>
               <div class="mono op-show-stats">
                 <span style="color:${kdCol};font-weight:700">${kdVal.toFixed(2)} KD</span>
                 <span>·</span>
@@ -702,7 +739,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
           <div class="panel-header">
             <div>
               <h2 class="panel-title">Signature Operators</h2>
-              <div class="panel-sub">Top Attackers &amp; Defenders across imported replays</div>
+              <div class="panel-sub">Top Attackers &amp; Defenders across imported replays with per-operator Siege Rating 2.0</div>
             </div>
           </div>
           <div class="op-showcase">
@@ -756,7 +793,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
                   <td class="num">${s.matches}</td>
                   <td class="num">${s.wins}–${s.losses}</td>
                   <td class="num" style="color:${s.winPct >= 55 ? 'var(--good)' : s.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${s.winPct.toFixed(0)}%</td>
-                  <td class="num">${renderRatingPill(s.ratingDetail)}</td>
+                  <td class="num">${renderRatingPill(s.ratingDetail, { label: `${profName} · ${s.season}` })}</td>
                   <td class="num" style="color:${s.kd >= 1.1 ? 'var(--good)' : s.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${s.kd.toFixed(2)}</td>
                   <td class="num">${s.hsPct.toFixed(0)}%</td>
                   <td class="num">${s.kostPct.toFixed(0)}%</td>
@@ -777,6 +814,84 @@ function renderOverviewSubTab(p, activeLiveRanks) {
       </div>
     </div>
 
+    ${vsLobbyInfo && vsLobbyInfo.totalRankedMatches > 0 ? `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Performance vs. Lobby Rank</h2>
+            <div class="panel-sub">Splits across ${vsLobbyInfo.totalRankedMatches} ranked match${vsLobbyInfo.totalRankedMatches === 1 ? '' : 'es'} with verified lobby RP (relative to your rank ±120 RP)</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          ${vsLobbyInfo.relative ? `
+            <div class="vs-rank-strip">
+              ${[vsLobbyInfo.relative.tougher, vsLobbyInfo.relative.even, vsLobbyInfo.relative.lower].map((b) => `
+                <div class="vs-rank-card" style="--vs-col:${b.color}">
+                  <div class="vs-rank-card-top">
+                    <strong>${esc(b.label)}</strong>
+                    <span class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(b.sub)}</span>
+                  </div>
+                  ${b.matches > 0 ? `
+                    <div class="vs-rank-metrics mono">
+                      <div>
+                        <span>Win %</span>
+                        <strong style="color:${b.winPct >= 55 ? 'var(--good)' : b.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${b.winPct.toFixed(0)}%</strong>
+                      </div>
+                      <div>
+                        <span>Rating</span>
+                        <strong style="color:${b.ratingTier?.color || 'var(--text-primary)'}">${b.avgRating !== null ? b.avgRating.toFixed(2) : '—'}</strong>
+                      </div>
+                      <div>
+                        <span>K/D</span>
+                        <strong style="color:${b.kd >= 1.1 ? 'var(--good)' : b.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${b.kd.toFixed(2)}</strong>
+                      </div>
+                    </div>
+                    <div class="vs-rank-foot mono">${b.wins}W–${b.losses}L · ${b.matches}M${b.avgLobbyRp ? ` · avg ${b.avgLobbyRp} RP` : ''}</div>
+                  ` : `
+                    <div class="vs-rank-empty mono">No matches in this bracket yet</div>
+                  `}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <div class="table-wrap" style="margin-top:${vsLobbyInfo.relative ? '14px' : '0'}">
+            <table>
+              <thead>
+                <tr>
+                  <th>Lobby Tier</th>
+                  <th class="num">Matches</th>
+                  <th class="num">W–L</th>
+                  <th class="num">Win %</th>
+                  <th class="num">Avg Lobby RP</th>
+                  <th class="num">Siege Rating</th>
+                  <th class="num">K/D</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${vsLobbyInfo.tiers.map((t) => `
+                  <tr>
+                    <td>
+                      <span class="rank-inline" style="color:${t.color};font-weight:600">
+                        ${renderRankIcon(t.iconLabel, 18)}
+                        <span>${esc(t.label)}</span>
+                      </span>
+                    </td>
+                    <td class="num mono">${t.matches}</td>
+                    <td class="num mono">${t.wins}–${t.losses}</td>
+                    <td class="num mono" style="color:${t.winPct >= 55 ? 'var(--good)' : t.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${t.winPct.toFixed(0)}%</td>
+                    <td class="num mono" style="color:var(--text-secondary)">${t.avgLobbyRp ? `${t.avgLobbyRp} RP` : '—'}</td>
+                    <td class="num mono" style="color:${t.ratingTier?.color || 'var(--text-primary)'};font-weight:700">${t.avgRating !== null ? t.avgRating.toFixed(2) : '—'}</td>
+                    <td class="num mono" style="color:${t.kd >= 1.1 ? 'var(--good)' : t.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${t.kd.toFixed(2)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    ` : ''}
+
     <div class="grid-2">
       <div class="panel">
         <div class="panel-header">
@@ -789,7 +904,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
           <div class="split-grid">
             <div class="split-box atk">
               <div class="split-box-head">
-                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-atk">ATTACK</span>${atk.rounds ? renderRatingPill(atk.ratingDetail, { compact: true }) : ''}</div>
+                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-atk">ATTACK</span>${atk.rounds ? renderRatingPill(atk.ratingDetail, { compact: true, label: `${profName} · Attack` }) : ''}</div>
                 <span class="mono">${atk.rounds}R · ${atk.roundWinPct.toFixed(0)}% W</span>
               </div>
               <div class="split-metrics">
@@ -803,7 +918,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
             </div>
             <div class="split-box def">
               <div class="split-box-head">
-                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-def">DEFENSE</span>${def.rounds ? renderRatingPill(def.ratingDetail, { compact: true }) : ''}</div>
+                <div style="display:flex;align-items:center;gap:6px"><span class="tag tag-def">DEFENSE</span>${def.rounds ? renderRatingPill(def.ratingDetail, { compact: true, label: `${profName} · Defense` }) : ''}</div>
                 <span class="mono">${def.rounds}R · ${def.roundWinPct.toFixed(0)}% W</span>
               </div>
               <div class="split-metrics">
@@ -830,6 +945,78 @@ function renderOverviewSubTab(p, activeLiveRanks) {
       </div>
     </div>
 
+    ${opsAll.length > 0 ? `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Operator Mastery &amp; Impact</h2>
+            <div class="panel-sub">Full per-operator 9-factor Siege Rating 2.0, KOST%, and Opening Duel impact across ${opsAll.length} operators</div>
+          </div>
+          ${(bestOp || worstOp) ? `
+            <div class="op-callout-strip">
+              ${bestOp ? `
+                <div class="op-callout-chip good">
+                  <span class="mono op-callout-lbl">BEST</span>
+                  ${renderOperatorIcon(bestOp.operator, 18)}
+                  <strong>${esc(bestOp.operator)}</strong>
+                  ${renderRatingPill(bestOp.ratingDetail, { compact: true, label: `${profName} on ${bestOp.operator}` })}
+                </div>
+              ` : ''}
+              ${worstOp && worstOp.operator !== bestOp?.operator ? `
+                <div class="op-callout-chip bad">
+                  <span class="mono op-callout-lbl">LOWEST</span>
+                  ${renderOperatorIcon(worstOp.operator, 18)}
+                  <strong>${esc(worstOp.operator)}</strong>
+                  ${renderRatingPill(worstOp.ratingDetail, { compact: true, label: `${profName} on ${worstOp.operator}` })}
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Operator</th>
+                <th>Side</th>
+                <th class="num">Rnd</th>
+                <th class="num">Win %</th>
+                <th class="num" title="Per-operator 9-factor Siege Rating 2.0 — click any pill for breakdown">Rating</th>
+                <th class="num">K/D</th>
+                <th class="num">KOST</th>
+                <th class="num">FK/FD</th>
+                <th class="num">HS %</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${opsAll.map((op) => {
+                const entryStr = `${op.openingKills || 0}/${op.openingDeaths || 0}`;
+                const entryCol = (op.entryDiff || 0) > 0 ? 'var(--good)' : (op.entryDiff || 0) < 0 ? 'var(--bad)' : 'var(--text-muted)';
+                return `
+                  <tr>
+                    <td>
+                      <span class="op-inline">
+                        ${renderOperatorIcon(op.operator, 20)}
+                        <strong>${esc(op.operator)}</strong>
+                      </span>
+                    </td>
+                    <td><span class="tag ${op.side === 'attack' ? 'tag-atk' : 'tag-def'}">${op.side === 'attack' ? 'ATK' : 'DEF'}</span></td>
+                    <td class="num mono">${op.picks}</td>
+                    <td class="num mono" style="color:${op.winPct >= 55 ? 'var(--good)' : op.winPct < 45 ? 'var(--bad)' : 'var(--text-primary)'}">${op.winPct.toFixed(0)}%</td>
+                    <td class="num">${renderRatingPill(op.ratingDetail, { compact: true, label: `${profName} on ${op.operator}` })}</td>
+                    <td class="num mono" style="color:${op.kd >= 1.15 ? 'var(--good)' : op.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${op.kd.toFixed(2)}</td>
+                    <td class="num mono">${(op.kostPct ?? 0).toFixed(0)}%</td>
+                    <td class="num mono" style="color:${entryCol}">${entryStr}</td>
+                    <td class="num mono">${(op.hsPct ?? 0).toFixed(0)}%</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+
     <div class="panel">
       <div class="panel-header">
         <div>
@@ -848,7 +1035,7 @@ function renderOverviewSubTab(p, activeLiveRanks) {
                 <td><strong>${esc(m.map.replace(/Y\d+$/, ''))}</strong></td>
                 <td class="num">${m.wins}–${m.losses}</td>
                 <td class="num">${m.roundWinPct.toFixed(0)}%</td>
-                <td class="num">${renderRatingPill(m.ratingDetail)}</td>
+                <td class="num">${renderRatingPill(m.ratingDetail, { label: `${profName} on ${m.map.replace(/Y\d+$/, '')}` })}</td>
                 <td class="num" style="color:${m.kd >= 1.1 ? 'var(--good)' : m.kd < 0.85 ? 'var(--bad)' : 'var(--text-primary)'}">${m.kd.toFixed(2)}</td>
                 <td class="num">${m.hsPct.toFixed(0)}%</td>
                 <td class="num">${m.kostPct.toFixed(0)}%</td>
@@ -1358,8 +1545,11 @@ function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, synergyInfo, s
                   ${frequentTeammates.map((tm) => `
                     <tr>
                       <td>
-                        <strong>${esc(tm.username)}</strong>
-                        ${tm.samePartyMatches > 0 ? `<span class="tag tag-def" style="font-size:9.5px;padding:1px 4px;margin-left:4px" title="In same party / recurring squadmate">SQUAD</span>` : ''}
+                        <div class="scout-row-identity">
+                          <strong>${esc(tm.username)}</strong>
+                          ${tm.samePartyMatches > 0 ? `<span class="tag tag-def" style="font-size:9.5px;padding:1px 4px" title="In same party / recurring squadmate">SQUAD</span>` : ''}
+                          <button type="button" class="scout-trigger-btn mono" data-scout-player="${esc(tm.username)}" title="Quick-Scout ${esc(tm.username)}">Scout</button>
+                        </div>
                       </td>
                       <td class="num">${tm.matches}</td>
                       <td class="num">${tm.wins}–${tm.losses}</td>
@@ -1391,8 +1581,11 @@ function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, synergyInfo, s
                   ${recurringOpponents.map((op) => `
                     <tr>
                       <td>
-                        <strong>${esc(op.username)}</strong>
-                        ${op.winPct <= 35 && op.matches >= 2 ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px;margin-left:4px">NEMESIS</span>' : ''}
+                        <div class="scout-row-identity">
+                          <strong>${esc(op.username)}</strong>
+                          ${op.winPct <= 35 && op.matches >= 2 ? '<span class="tag tag-bad" style="font-size:9.5px;padding:1px 4px">NEMESIS</span>' : ''}
+                          <button type="button" class="scout-trigger-btn mono" data-scout-player="${esc(op.username)}" title="Quick-Scout ${esc(op.username)}">Scout</button>
+                        </div>
                       </td>
                       <td class="num">${op.matches}</td>
                       <td class="num">${op.wins}–${op.losses}</td>

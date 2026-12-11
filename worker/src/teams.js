@@ -19,10 +19,11 @@ async function account(req, env) {
   check(/^Bearer \S+$/.test(authorization || ''), 401, 'Sign in first.');
   const result = await fetch(env.SUPABASE_URL + '/auth/v1/user', {
     headers: { authorization, apikey: env.SUPABASE_PUBLISHABLE_KEY },
-    redirect: 'error',
-  });
+    // Older Pages runtimes support manual and follow. Never forward a bearer on redirects.
+    redirect: 'manual',
+  }).catch(() => check(false,503,'Cannot reach the sign-in service. Try again shortly.'));
   check(result.ok, 401, 'Please sign in again.');
-  const user = await result.json();
+  const user = await result.json().catch(() => check(false,503,'Sign-in service returned an unexpected response.'));
   // Supabase verified this exact bearer above. Require an OAuth session and a single
   // Discord identity. Do not infer identity from user-editable metadata or email.
   let claims;
@@ -89,7 +90,10 @@ async function route(req, env) {
   const db = env.TEAM_DB, bucket = env.REPLAY_BUCKET;
   const trial = env.REPLAY_STORAGE === 'd1';
   check(db && (trial || bucket) && env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY, 503, 'Teams unavailable.');
-  const { uid, discordId } = await account(req, env);
+  const { uid, discordId } = await account(req, env).catch(error => {
+    if (error.status) throw error;
+    check(false,503,'Could not verify the Discord session.');
+  });
   const sql = (query, ...values) => db.prepare(query).bind(...values);
   const rows = async (...args) => (await sql(...args).all()).results;
   const path = new URL(req.url).pathname;
@@ -98,9 +102,10 @@ async function route(req, env) {
 
   const mayCreate = async () => !trial || !!await sql('SELECT 1 FROM trial_creators WHERE discord_id=?',discordId).first();
   if (path === '/teams' && method === 'GET') {
-    const teams = await rows('SELECT t.id,t.name,m.role FROM teams t JOIN members m ON m.team=t.id WHERE m.uid=? AND m.discord_id=? ORDER BY t.name', uid, discordId);
-    const invites = await rows('SELECT t.id,t.name,i.role,i.expires FROM teams t JOIN invites i ON i.team=t.id WHERE i.discord_id=? AND i.expires>?', discordId, now);
-    return { discordId, teams, invites, canCreate:await mayCreate() };
+    const teams = await rows('SELECT t.id,t.name,m.role FROM teams t JOIN members m ON m.team=t.id WHERE m.uid=? AND m.discord_id=? ORDER BY t.name', uid, discordId).catch(() => check(false,503,'Team membership lookup failed.'));
+    const invites = await rows('SELECT t.id,t.name,i.role,i.expires FROM teams t JOIN invites i ON i.team=t.id WHERE i.discord_id=? AND i.expires>?', discordId, now).catch(() => check(false,503,'Invitation lookup failed.'));
+    const canCreate = await mayCreate().catch(() => check(false,503,'Creator lookup failed.'));
+    return { discordId, teams, invites, canCreate };
   }
   if (path === '/teams' && method === 'POST') {
     check(await mayCreate(),403,'Shared team creation is restricted during this trial.');

@@ -130,6 +130,8 @@ function login(name,method='oauth') {
 const auth = globalThis.fetch;
 globalThis.fetch = async (url,options) => {
   if (url === env.SUPABASE_URL + '/auth/v1/user') {
+    assert.equal(options.redirect,'manual');
+    if (options.headers.authorization === 'Bearer redirect') return Response.redirect('https://other.example/');
     const user = sessions.get(options.headers.authorization.split(' ')[1]);
     return Response.json(user || {},{status:user ? 200 : 401});
   }
@@ -143,6 +145,7 @@ try {
   const [owner,editor,viewer,other] = ['owner','editor','viewer','other'].map(name=>login(name));
   const denied = (promise,status=403) => assert.rejects(promise,e=>e.status===status);
   await denied(sharedStore('invalid').list(),401);
+  await denied(sharedStore('redirect').list(),401);
   assert.equal((await worker.fetch(new Request(env.APP_ORIGIN+'/teams',{headers:{'X-Sync-Secret':'legacy'}}),env)).status,401);
   await denied(login('email').list());
   await denied(login('owner','otp').list());

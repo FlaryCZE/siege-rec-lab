@@ -2770,12 +2770,174 @@ tbody tr.clickable-row:hover {
   gap: 12px;
 }
 
+/* Head-to-Head Compare & Radar (#5) */
+.cmp-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.cmp-dot-a { background: var(--atk); }
+.cmp-dot-b { background: var(--def); }
+
+.h2h-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.h2h-banner-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.h2h-banner-side.a strong { color: var(--atk); }
+.h2h-banner-side.b { text-align: right; }
+.h2h-banner-side.b strong { color: var(--def); }
+
+.h2h-metric-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.h2h-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) 60px;
+  align-items: center;
+  gap: 10px;
+}
+
+.h2h-val-a,
+.h2h-val-b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.h2h-val-a { text-align: right; }
+.h2h-val-b { text-align: left; }
+.h2h-val-a.winner-a { color: var(--atk); font-weight: 700; }
+.h2h-val-b.winner-b { color: var(--def); font-weight: 700; }
+
+.h2h-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.h2h-bar-a-track,
+.h2h-bar-b-track {
+  height: 7px;
+  background: var(--bg-input);
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+}
+
+.h2h-bar-a-track { justify-content: flex-end; }
+.h2h-bar-b-track { justify-content: flex-start; }
+
+.h2h-bar-a-fill {
+  height: 100%;
+  background: var(--atk);
+  border-radius: 3px;
+}
+
+.h2h-bar-b-fill {
+  height: 100%;
+  background: var(--def);
+  border-radius: 3px;
+}
+
+.h2h-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+.h2h-op-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+/* Map Ban Assistant Cards (#4) */
+.ban-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ban-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ban-card-pick { border-left-color: var(--good); }
+.ban-card-ban { border-left-color: var(--bad); }
+
+.ban-card-top,
+.ban-card-mid,
+.ban-card-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ban-card-bot {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Discord Share Recap Card Preview (#7) */
+.share-card-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .kpi-grid, .kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .grid-sidebar-left, .grid-sidebar-right, .info-grid-3 { grid-template-columns: 1fr; }
   .match-card-main { grid-template-columns: 82px minmax(0, 1fr); }
   .match-actions-col { grid-column: 1 / -1; justify-content: flex-start; }
+  .ban-card-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 760px) {
@@ -2791,6 +2953,8 @@ tbody tr.clickable-row:hover {
   .mechanics-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pacing-row { grid-template-columns: 1fr; gap: 6px; }
   .pacing-row > div:last-child { text-align: left !important; }
+  .h2h-bars { grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr); }
+  .h2h-row { grid-template-columns: 48px minmax(0, 1fr) 48px; gap: 6px; }
   .info-stat-stack { width: 100%; }
   .canvas-stage canvas { height: 420px; }
   .bar-row { grid-template-columns: 100px minmax(0, 1fr) 64px; }

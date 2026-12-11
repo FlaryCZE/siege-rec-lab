@@ -1,17 +1,34 @@
-// render-pacing.js — Time-to-Plant Distribution, Round Pacing Bars, First Blood Timing & Bombsite Clusters
+// render-pacing.js — Throw & Clutch Audit (#1), Time-to-Plant Distribution, Round Pacing Bars & Bombsite Clusters
+
+import { renderOperatorIcon } from './operators.js?v=16';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-export function renderPacingView(container, { analytics, getDisplayName, onOpenReplay }) {
+function fmtActionClock(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `+${m}:${String(r).padStart(2, '0')}`;
+}
+
+export function renderPacingView(container, args) {
+  const { analytics, state, getDisplayName, onOpenReplay } = args;
   if (!analytics.roundSummaries.length) {
-    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder to analyze time-to-plant, action pacing, and bombsite clusters.</div></div>`;
+    container.innerHTML = `<div class="panel"><div class="empty-state" style="padding:44px 20px">Import your <code>MatchReplay</code> folder to analyze throw/clutch swings, time-to-plant, action pacing, and bombsite clusters.</div></div>`;
     return;
   }
-  const { kpis, plantTimings, roundSummaries, siteClusters } = analytics;
+  const { kpis, plantTimings, roundSummaries, siteClusters, roundSwings = [] } = analytics;
   const fmtSec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}s`);
   const maxActionDur = Math.max(180, ...roundSummaries.map((r) => r.actionDuration));
+
+  const swingFilter = state?.pacingSwingFilter || 'all';
+  const throwsCount = roundSwings.filter((s) => s.type === 'throw').length;
+  const clutchesCount = roundSwings.filter((s) => s.type === 'clutch').length;
+  const visibleSwings = swingFilter === 'all'
+    ? roundSwings
+    : roundSwings.filter((s) => s.type === swingFilter);
 
   // Build 30s action-phase plant timing buckets (0-30s, 30-60s, ..., 150-180s+)
   const buckets = [
@@ -39,29 +56,102 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
   container.innerHTML = `
     <div class="kpi-grid kpi-grid-5">
       <div class="kpi-card">
+        <div class="kpi-label">Man-Adv Throws</div>
+        <div class="kpi-value" style="color:${throwsCount ? 'var(--bad)' : 'var(--good)'}">${throwsCount}</div>
+        <div class="kpi-sub">≥2-man leads lost (5v3, 4v2…)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">1vX Clutches Won</div>
+        <div class="kpi-value" style="color:${clutchesCount ? 'var(--good)' : 'var(--text-primary)'}">${clutchesCount}</div>
+        <div class="kpi-sub">1v2+ solo round conversions</div>
+      </div>
+      <div class="kpi-card">
         <div class="kpi-label">Avg Time to Plant</div>
         <div class="kpi-value">${fmtSec(kpis.avgPlantSec)}</div>
-        <div class="kpi-sub">Seconds into Action Phase</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Median / Fastest</div>
-        <div class="kpi-value">${fmtSec(kpis.medianPlantSec)}</div>
-        <div class="kpi-sub">Fastest: ${fmtSec(kpis.fastestPlantSec)}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Plant Completion</div>
-        <div class="kpi-value">${kpis.plantCompleted} / ${Math.max(kpis.plantAttempts, kpis.plantCompleted)}</div>
-        <div class="kpi-sub">${Math.max(0, kpis.plantAttempts - kpis.plantCompleted)} denied / aborted</div>
+        <div class="kpi-sub">Fastest: ${fmtSec(kpis.fastestPlantSec)} · ${kpis.plantCompleted}P</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Post-Plant ATK Win</div>
         <div class="kpi-value" style="color:var(--atk)">${kpis.postPlantWinPct !== null ? `${kpis.postPlantWinPct.toFixed(0)}%` : '—'}</div>
-        <div class="kpi-sub">Once defuser is down</div>
+        <div class="kpi-sub">${kpis.plantCompleted}/${Math.max(kpis.plantAttempts, kpis.plantCompleted)} attempts completed</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Avg First Blood</div>
         <div class="kpi-value">${fmtSec(avgFbSec)}</div>
         <div class="kpi-sub">Opening duel timing</div>
+      </div>
+    </div>
+
+    <!-- Throw & Clutch Audit (#1) -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Throw &amp; Clutch Audit</h2>
+          <div class="panel-sub">Every ≥2-man advantage throw and 1vX clutch — click Jump to open 2D Replay right before the swing</div>
+        </div>
+        <div class="segmented" role="group" aria-label="Filter round swings">
+          <button data-swing-filter="all" class="${swingFilter === 'all' ? 'active' : ''}">All (${roundSwings.length})</button>
+          <button data-swing-filter="throw" class="${swingFilter === 'throw' ? 'active-atk' : ''}">Throws (${throwsCount})</button>
+          <button data-swing-filter="clutch" class="${swingFilter === 'clutch' ? 'active-def' : ''}">Clutches (${clutchesCount})</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height:320px;overflow-y:auto">
+        ${visibleSwings.length ? `
+          <table>
+            <thead>
+              <tr>
+                <th>Swing</th>
+                <th>Round</th>
+                <th>Situation</th>
+                <th>Key Player</th>
+                <th>Outcome</th>
+                <th class="num">Swing Time</th>
+                <th class="num">Review</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${visibleSwings.map((sw) => {
+                const isClutch = sw.type === 'clutch';
+                const mapClean = String(sw.map || '').replace(/Y\d+$/i, '');
+                const dispPlayer = sw.player ? getDisplayName(sw.player) : '—';
+                const opKnown = sw.playerOp && !/^(unknown|disconnected)$/i.test(sw.playerOp);
+                return `
+                  <tr class="clickable-row" data-open-round="${esc(sw.roundId)}" data-jump-t="${sw.jumpTime.toFixed(1)}">
+                    <td>
+                      <span class="tag ${isClutch ? 'tag-good' : 'tag-bad'}">${isClutch ? 'CLUTCH' : 'THROW'}</span>
+                    </td>
+                    <td>
+                      <strong>${esc(mapClean)} R${sw.roundNum}</strong>
+                      ${sw.bombSite ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted)">${esc(sw.bombSite.short)}</div>` : ''}
+                    </td>
+                    <td>
+                      <span class="mono" style="font-weight:700;color:${isClutch ? 'var(--good)' : 'var(--bad)'}">${esc(sw.situation)}</span>
+                      <span class="tag ${isClutch ? (sw.winnerSide === 'attack' ? 'tag-atk' : 'tag-def') : (sw.loserSide === 'attack' ? 'tag-atk' : 'tag-def')}" style="margin-left:5px;font-size:9.5px;padding:1px 5px">
+                        ${isClutch ? `${sw.winnerSide.toUpperCase()} WON` : `${sw.loserSide.toUpperCase()} THREW`}
+                      </span>
+                    </td>
+                    <td>
+                      <div class="op-cell">
+                        ${opKnown ? renderOperatorIcon(sw.playerOp, 18) : ''}
+                        <strong>${esc(dispPlayer)}</strong>
+                        ${sw.killsInSwing > 0 ? `<span class="tag tag-neutral mono" style="font-size:10px;padding:1px 5px">${sw.killsInSwing}K</span>` : ''}
+                      </div>
+                    </td>
+                    <td style="font-size:12px;color:var(--text-secondary)">${esc(sw.winCondition)}</td>
+                    <td class="num" style="color:var(--text-secondary)">${fmtActionClock(sw.secFromAction)}</td>
+                    <td class="num">
+                      <button class="btn btn-xs btn-atk-soft" data-open-round="${esc(sw.roundId)}" data-jump-t="${sw.jumpTime.toFixed(1)}" title="Open 2D Replay 3s before the swing">Jump ↗</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        ` : `
+          <div class="empty-state" style="padding:22px">
+            No ${swingFilter === 'throw' ? 'man-advantage throws' : swingFilter === 'clutch' ? '1v2+ clutches' : 'major throws or clutches'} detected in the filtered rounds.
+          </div>
+        `}
       </div>
     </div>
 
@@ -99,7 +189,7 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
                 </thead>
                 <tbody>
                   ${plantTimings.map((pt) => `
-                    <tr class="clickable-row" data-open-round="${esc(pt.roundId)}">
+                    <tr class="clickable-row" data-open-round="${esc(pt.roundId)}" data-jump-t="${Math.max(0, pt.t - 3).toFixed(1)}">
                       <td class="mono">${esc(pt.map.replace(/Y\d+$/, ''))} R${pt.roundNum}</td>
                       <td><strong>${esc(getDisplayName(pt.player))}</strong></td>
                       <td class="num" style="color:var(--atk)">${pt.secFromAction.toFixed(1)}s</td>
@@ -190,7 +280,18 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
     </div>
   `;
 
+  container.querySelectorAll('[data-swing-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (state) state.pacingSwingFilter = btn.dataset.swingFilter;
+      renderPacingView(container, args);
+    });
+  });
+
   container.querySelectorAll('[data-open-round]').forEach((el) => {
-    el.addEventListener('click', () => onOpenReplay(el.dataset.openRound));
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const jt = el.dataset.jumpT !== undefined ? Number(el.dataset.jumpT) : null;
+      onOpenReplay(el.dataset.openRound, Number.isFinite(jt) ? jt : null);
+    });
   });
 }

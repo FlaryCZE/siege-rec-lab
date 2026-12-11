@@ -340,8 +340,8 @@ console.log('✓ CSV parser verified');
   assert.equal(radar.refundExpectedMatches, 1);
   assert.equal(radar.estimatedRpRefund, 24);
 
-  // Hash Sublink Router tests
-  const { parseHashRoute, buildHashFromState, buildPageTitle, profileSubtabHref } = await import('../js/router.js');
+  // Hash Sublink Router tests (including Compare & Map Bans #4/#5)
+  const { parseHashRoute, buildHashFromState, buildPageTitle, profileSubtabHref, compareSubtabHref } = await import('../js/router.js');
   const rDefault = parseHashRoute('');
   assert.equal(rDefault.tab, 'matchlog');
   assert.equal(rDefault.isEmptyHash, true);
@@ -356,11 +356,21 @@ console.log('✓ CSV parser verified');
   assert.equal(rAlias.tab, 'profiles');
   assert.equal(rAlias.profileSubTab, 'squad');
 
-  const rReplay = parseHashRoute('#/replay?match=Match-2026&round=Match-2026-R05&side=attack');
+  const rCmp = parseHashRoute('#/compare/bans?season=Y11S4');
+  assert.equal(rCmp.tab, 'compare');
+  assert.equal(rCmp.compareSubTab, 'bans');
+  const rBanAlias = parseHashRoute('#/veto');
+  assert.equal(rBanAlias.tab, 'compare');
+  assert.equal(rBanAlias.compareSubTab, 'bans');
+  assert.equal(compareSubtabHref('h2h'), '#/compare');
+  assert.equal(compareSubtabHref('bans'), '#/compare/bans');
+
+  const rReplay = parseHashRoute('#/replay?match=Match-2026&round=Match-2026-R05&side=attack&t=82.5');
   assert.equal(rReplay.tab, 'replay');
   assert.equal(rReplay.match, 'Match-2026');
   assert.equal(rReplay.round, 'Match-2026-R05');
   assert.equal(rReplay.side, 'attack');
+  assert.equal(rReplay.replayTime, 82.5);
 
   const rModal = parseHashRoute('#/matchlog?sb=3c4b3c00-f754-4288-96de-89d32d8766b5');
   assert.equal(rModal.tab, 'matchlog');
@@ -375,7 +385,96 @@ console.log('✓ CSV parser verified');
   assert.equal(profileSubtabHref('Flary.RJCT', 'ranked'), '#/profiles/Flary.RJCT/ranked');
   assert.ok(buildPageTitle({ activeTab: 'profiles', activeProfile: 'Flary.RJCT', profileSubTab: 'squad' }).includes('Squad & Radar'));
 
-  console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry, Cheater Radar & Hash Router verified`);
+  // Throw & Clutch Audit (#1) + Opening Death Tag (#6)
+  const swingRound = normalizeRound({
+    matchKey: 'Match-Swing-Test',
+    roundKey: 'round-01',
+    roundInfo: {
+      map: 'Oregon',
+      season: 'Y11S4',
+      winner_team: 1,
+      phases: [{ name: 'prep', t: 0 }, { name: 'action', t: 45 }, { name: 'end', t: 160 }],
+    },
+    identity: {
+      players: [
+        { player: 'P1', username: 'Flary.RJCT', team: 0 },
+        { player: 'P2', username: 'UncleRemix', team: 0 },
+        { player: 'P3', username: 'Mate3', team: 0 },
+        { player: 'P4', username: 'Mate4', team: 0 },
+        { player: 'P5', username: 'Mate5', team: 0 },
+        { player: 'P6', username: 'ClutchKing', team: 1 },
+        { player: 'P7', username: 'Def2', team: 1 },
+        { player: 'P8', username: 'Def3', team: 1 },
+        { player: 'P9', username: 'Def4', team: 1 },
+        { player: 'P10', username: 'Def5', team: 1 },
+      ],
+    },
+    tables: {
+      players: [
+        ['player', 'team', 'side', 'operator'],
+        ['P1', 0, 'attack', 'Ash'],
+        ['P2', 0, 'attack', 'Thermite'],
+        ['P3', 0, 'attack', 'Buck'],
+        ['P4', 0, 'attack', 'Ace'],
+        ['P5', 0, 'attack', 'Iana'],
+        ['P6', 1, 'defense', 'Smoke'],
+        ['P7', 1, 'defense', 'Mute'],
+        ['P8', 1, 'defense', 'Jager'],
+        ['P9', 1, 'defense', 'Bandit'],
+        ['P10', 1, 'defense', 'Azami'],
+      ],
+      events: [
+        ['t', 'type', 'player', 'target', 'weapon', 'headshot'],
+        // Team 0 gets 4 kills -> 5v1 lead; P6 kills all 5 -> 5v1 throw + 1v5 clutch!
+        [55, 'kill', 'P1', 'P7', 'R4-C', 'true'],
+        [60, 'kill', 'P2', 'P8', '556XI', 'false'],
+        [65, 'kill', 'P3', 'P9', 'C8-SFW', 'false'],
+        [70, 'kill', 'P4', 'P10', 'AK-12', 'true'],
+        [90, 'kill', 'P6', 'P1', 'SMG-11', 'true'],
+        [93, 'kill', 'P6', 'P2', 'SMG-11', 'true'],
+        [98, 'kill', 'P6', 'P3', 'SMG-11', 'false'],
+        [105, 'kill', 'P6', 'P4', 'SMG-11', 'true'],
+        [112, 'kill', 'P6', 'P5', 'SMG-11', 'true'],
+      ],
+      positions: [
+        ['t', 'player', 'x', 'y', 'z'],
+        [55, 'P1', 1, 2, 0],
+        [55, 'P7', 5, 2, 0],
+      ],
+    },
+  });
+  const swingAn = computeAnalytics([swingRound]);
+  assert.ok(swingAn.roundSwings.some((s) => s.type === 'throw' && s.situation === '5v1'), 'Expected 5v1 throw detected');
+  assert.ok(swingAn.roundSwings.some((s) => s.type === 'clutch' && s.situation === '1v5' && s.player === 'P6'), 'Expected 1v5 clutch detected');
+  assert.equal(swingAn.deathPoints[0].isOpening, true, 'Expected first death tagged isOpening=true');
+
+  // Trade & Entry Synergy (#6) + Map Ban Assistant (#4)
+  const { computeTradeAndComboSynergy, computeMapBanPool } = await import('../js/profiles.js');
+  const syn = computeTradeAndComboSynergy(demo, { name: 'Flary.RJCT', aliases: [] });
+  assert.ok(syn.totalRounds > 0, 'Expected synergy rounds computed on demo');
+  assert.ok(syn.topCombos.length > 0, 'Expected duo operator combos detected on demo');
+
+  const banPool = computeMapBanPool(
+    { matches: [] },
+    [{ name: 'Flary.RJCT', aliases: [] }],
+    {
+      liveRanks: {
+        'flary.rjct': {
+          recentMatches: [
+            { id: 'b1', map: 'oregon', outcome: 'win', kills: 9, deaths: 3, season: 'Y11S4' },
+            { id: 'b2', map: 'oregon', outcome: 'win', kills: 8, deaths: 4, season: 'Y11S4' },
+            { id: 'b3', map: 'oregon', outcome: 'win', kills: 7, deaths: 4, season: 'Y11S4' },
+            { id: 'b4', map: 'lair', outcome: 'loss', kills: 3, deaths: 7, season: 'Y11S4' },
+            { id: 'b5', map: 'lair', outcome: 'loss', kills: 4, deaths: 8, season: 'Y11S4' },
+          ],
+        },
+      },
+    },
+  );
+  assert.equal(banPool.comfortPicks[0].map, 'Oregon', 'Expected Oregon as top comfort pick');
+  assert.equal(banPool.autoBans[0].map, 'Lair', 'Expected Lair as top auto-ban');
+
+  console.log(`✓ Ranked 3.0 badges (42 WebPs), Operator SVGs (79 ops), 17 Maps (${webpCount} WebPs), Bomb Sites, Sessions, Squad Chemistry, Cheater Radar, Swings, Synergy, Map Bans & Hash Router verified`);
 }
 
 // 5. Verify Go WASM recexport.wasm binary in Node

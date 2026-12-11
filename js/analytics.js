@@ -1,7 +1,7 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
-import { detectBombSite } from './map-blueprints.js?v=15';
+import { detectBombSite } from './map-blueprints.js?v=16';
 
 export function getPhaseBounds(round) {
   let prepStart = 0;
@@ -262,6 +262,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
   const operatorStats = new Map();
   const banCounts = new Map();
   const roundSummaries = [];
+  const roundSwings = [];
   const killRecords = [];
   const deathPoints = [];
   const killPoints = [];
@@ -610,6 +611,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
           killer: k.player,
           weapon: k.weapon || 'Unknown',
           headshot: k.headshot,
+          isOpening: i === 0,
           roundId: r.id,
           roundNum: r.roundNum,
           map: r.info.map,
@@ -625,6 +627,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
           victim: k.target,
           weapon: k.weapon || 'Unknown',
           headshot: k.headshot,
+          isOpening: i === 0,
           roundId: r.id,
           roundNum: r.roundNum,
           map: r.info.map,
@@ -994,6 +997,9 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       bombSiteMap.set(bKey, bs);
     }
 
+    const swings = detectRoundSwings(r, roundKills, deathTimeByPlayer, winnerTeam, atkTeam, defTeam, actionStart, winCondition, bombSite);
+    for (const sw of swings) roundSwings.push(sw);
+
     roundSummaries.push({
       id: r.id,
       matchKey: r.matchKey,
@@ -1136,6 +1142,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
     floorBands,
     scoreboard,
     roundSummaries,
+    roundSwings,
     killRecords,
     deathPoints,
     killPoints,
@@ -1185,4 +1192,111 @@ function detectClutches(round, roundKills, deathTimeByPlayer, winnerTeam) {
     }
   }
   return { attempted, won };
+}
+
+function detectRoundSwings(round, roundKills, deathTimeByPlayer, winnerTeam, atkTeam, defTeam, actionStart, winCondition, bombSite) {
+  if (winnerTeam !== 0 && winnerTeam !== 1) return [];
+  const loserTeam = 1 - winnerTeam;
+  const alive = { 0: new Set(), 1: new Set() };
+  for (const p of round.players) {
+    if (p.team === 0 || p.team === 1) alive[p.team].add(p.player);
+  }
+  if (alive[0].size < 2 || alive[1].size < 2) return [];
+
+  const sideOf = (tm) => (tm === atkTeam ? 'attack' : tm === defTeam ? 'defense' : 'unknown');
+  const deathsSorted = Array.from(deathTimeByPlayer.entries()).sort((a, b) => a[1] - b[1]);
+
+  let peakLoserDiff = 0;
+  let peakLoserAlive = 0;
+  let peakWinnerAlive = 0;
+  let peakLeadTime = null;
+  let firstCollapseTime = null;
+
+  let clutchInfo = null; // { player, oppCount, t }
+
+  for (const [victim, t] of deathsSorted) {
+    const pObj = round.playerMap.get(victim);
+    if (!pObj || (pObj.team !== 0 && pObj.team !== 1)) continue;
+    alive[pObj.team].delete(victim);
+
+    const lAlive = alive[loserTeam].size;
+    const wAlive = alive[winnerTeam].size;
+    const diff = lAlive - wAlive;
+
+    // Record peak advantage held by the eventual LOSING team
+    if (diff >= 2 && (diff > peakLoserDiff || (diff === peakLoserDiff && lAlive > peakLoserAlive))) {
+      peakLoserDiff = diff;
+      peakLoserAlive = lAlive;
+      peakWinnerAlive = wAlive;
+      peakLeadTime = t;
+      firstCollapseTime = null; // reset until they lose someone after peak
+    } else if (peakLeadTime !== null && firstCollapseTime === null && pObj.team === loserTeam) {
+      firstCollapseTime = t;
+    }
+
+    // Record first moment the winning team dropped to 1vX (X >= 2)
+    if (wAlive === 1 && lAlive >= 2 && !clutchInfo) {
+      const lastPlayer = Array.from(alive[winnerTeam])[0];
+      clutchInfo = { player: lastPlayer, oppCount: lAlive, t };
+    }
+  }
+
+  // Find top killer for the winning team after the swing moment
+  const swings = [];
+  const base = {
+    roundId: round.id,
+    matchKey: round.matchKey,
+    roundNum: round.roundNum,
+    map: round.info.map,
+    season: round.info.season,
+    winCondition,
+    bombSite,
+    winnerTeam,
+    winnerSide: sideOf(winnerTeam),
+    loserTeam,
+    loserSide: sideOf(loserTeam),
+  };
+
+  if (clutchInfo) {
+    const postKills = roundKills.filter((k) => k.player === clutchInfo.player && k.t >= clutchInfo.t - 0.2).length;
+    const swingTime = clutchInfo.t;
+    swings.push({
+      ...base,
+      type: 'clutch',
+      severity: clutchInfo.oppCount,
+      situation: `1v${clutchInfo.oppCount}`,
+      player: clutchInfo.player,
+      playerOp: round.playerMap.get(clutchInfo.player)?.operator || '',
+      killsInSwing: postKills,
+      swingTime,
+      jumpTime: Math.max(actionStart, swingTime - 3),
+      secFromAction: Math.max(0, swingTime - actionStart),
+    });
+  }
+
+  if (peakLoserDiff >= 2 && peakLeadTime !== null) {
+    const swingTime = firstCollapseTime ?? peakLeadTime;
+    // Identify who sparked the comeback for the winning team
+    const killerCounts = new Map();
+    for (const k of roundKills) {
+      if (k.t >= peakLeadTime - 0.1 && round.playerMap.get(k.player)?.team === winnerTeam) {
+        killerCounts.set(k.player, (killerCounts.get(k.player) || 0) + 1);
+      }
+    }
+    const topSwingKiller = Array.from(killerCounts.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+    swings.push({
+      ...base,
+      type: 'throw',
+      severity: peakLoserDiff,
+      situation: `${peakLoserAlive}v${peakWinnerAlive}`,
+      player: topSwingKiller ? topSwingKiller[0] : (clutchInfo?.player || ''),
+      playerOp: topSwingKiller ? (round.playerMap.get(topSwingKiller[0])?.operator || '') : '',
+      killsInSwing: topSwingKiller ? topSwingKiller[1] : 0,
+      swingTime,
+      jumpTime: Math.max(actionStart, swingTime - 3.5),
+      secFromAction: Math.max(0, swingTime - actionStart),
+    });
+  }
+
+  return swings;
 }

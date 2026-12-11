@@ -1,11 +1,11 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=15';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=15';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=15';
-import { renderOperatorIcon } from './operators.js?v=15';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=15';
+import { computeAnalytics } from './analytics.js?v=16';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=16';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=16';
+import { renderOperatorIcon } from './operators.js?v=16';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=16';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -94,6 +94,7 @@ export function renderMatchLogView(container, args) {
     onPickRecFiles,
     onOpenStatsCcMatch,
     onUploadReplayForMatch,
+    onShareMatchCard,
   } = args;
 
   const allMatches = dataset?.matches || [];
@@ -410,6 +411,7 @@ export function renderMatchLogView(container, args) {
             ${renderReadOnlyRpPill(item.perspMeta)}
             <button class="btn btn-sm" data-open-cc-match="${esc(item.statsCcMatchId)}">Scoreboard</button>
             <button class="btn btn-sm btn-atk-soft" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload Replay</button>
+            <button class="btn btn-sm btn-ghost" data-share-cc-match="${esc(item.statsCcMatchId)}" title="Create Discord-ready Match Recap PNG">Card</button>
           </div>
         </div>
       </div>
@@ -676,6 +678,71 @@ export function renderMatchLogView(container, args) {
       } : { id });
     });
   });
+  const recItemByKey = new Map(enrichedRec.map((r) => [r.match.key, r]));
+  container.querySelectorAll('[data-share-rec-match]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const item = recItemByKey.get(b.dataset.shareRecMatch);
+      if (!item || !onShareMatchCard) return;
+      const badge = item.perspMeta ? resolveRankBadge(item.perspMeta.rpAfter, item.perspMeta.rankLabel) : null;
+      const scoreText = item.perspTeam !== null ? `${item.myScore} – ${item.oppScore}` : `${item.match.finalScore.team0} – ${item.match.finalScore.team1}`;
+      onShareMatchCard({
+        map: item.mapLabel,
+        result: item.result,
+        scoreText,
+        queueLabel: item.queue === 'solo' ? 'Solo/Duo' : item.queue === 'flex' ? 'Flex' : (item.match.matchType || 'Ranked'),
+        season: item.seasonKey,
+        dateLabel: item.match.dateLabel,
+        playerName: item.perspDisplay || 'Match Overview',
+        kills: item.perspStats?.kills ?? item.an.kpis.totalKills,
+        deaths: item.perspStats?.deaths ?? 0,
+        kd: item.perspStats?.kd ?? 0,
+        hsPct: item.perspStats?.hsPct ?? item.an.kpis.hsPct,
+        kostPct: item.perspStats?.kostPct ?? null,
+        fkFd: item.perspStats ? `${item.perspStats.openingKills}/${item.perspStats.openingDeaths}` : '',
+        rpDelta: item.rpDelta,
+        rpAfter: item.perspMeta?.rpAfter ?? null,
+        rankLabel: badge?.label || null,
+        rankColor: badge?.color || null,
+        operators: item.perspStats?.topOps || [],
+        roundPips: item.an.roundSummaries.map((rs) => ({
+          side: rs.winnerSide,
+          won: item.perspTeam !== null ? rs.winnerTeam === item.perspTeam : rs.winnerSide === 'attack',
+        })),
+        statsCcMatchId: item.statsCcMatchId,
+        matchKey: item.match.key,
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-share-cc-match]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const item = ccOnlyPreviewById.get(b.dataset.shareCcMatch);
+      if (!item || !onShareMatchCard) return;
+      onShareMatchCard({
+        map: item.mapLabel,
+        result: item.result,
+        scoreText: item.scoreText,
+        queueLabel: item.queue === 'solo' ? 'Solo/Duo' : 'Flex',
+        season: item.seasonKey,
+        dateLabel: item.dateLabel,
+        playerName: item.perspDisplay,
+        kills: item.kills,
+        deaths: item.deaths,
+        kd: item.kd,
+        hsPct: null,
+        kostPct: null,
+        rpDelta: item.rpDelta,
+        rpAfter: item.perspMeta?.rpAfter ?? null,
+        rankLabel: item.rankBadge?.label || null,
+        rankColor: item.rankBadge?.color || null,
+        operators: [],
+        roundPips: [],
+        statsCcMatchId: item.statsCcMatchId,
+      });
+    });
+  });
 }
 
 function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcMatchId = null, queue = null }) {
@@ -710,16 +777,19 @@ function renderExpandedMatchBox(match, an, { getDisplayName, isTracked, statsCcM
 
   return `
     <div class="match-drawer">
-      ${statsCcMatchId ? `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <span class="mono" style="font-size:11px;color:var(--text-muted)">
-            ${match.ccFillRoundCount > 0
-              ? `Stitched ${match.recRoundCount} .rec round(s) + ${match.ccFillRoundCount} missing round(s) backfilled from stats.cc`
-              : 'Verified & paired with official stats.cc Ranked match'}
-          </span>
-          <button class="btn btn-sm" data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}" style="padding:3px 9px;font-size:11.5px">Full stats.cc Scoreboard (Ranks &amp; RP) ↗</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <span class="mono" style="font-size:11px;color:var(--text-muted)">
+          ${match.ccFillRoundCount > 0
+            ? `Stitched ${match.recRoundCount} .rec round(s) + ${match.ccFillRoundCount} missing round(s) backfilled from stats.cc`
+            : statsCcMatchId
+              ? 'Verified & paired with official stats.cc Ranked match'
+              : `${match.rounds.length} decoded .rec round(s)`}
+        </span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-xs btn-atk-soft" data-share-rec-match="${esc(match.key)}" title="Generate Discord-ready Match Recap PNG">Share Recap Card</button>
+          ${statsCcMatchId ? `<button class="btn btn-xs" data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}">Full stats.cc Scoreboard ↗</button>` : ''}
         </div>
-      ` : ''}
+      </div>
       <div class="round-strip" style="margin-bottom:12px">
         ${an.roundSummaries.map((rs) => rs.isStatsCcFill ? `
           <button class="round-chip cc-fill-chip" style="min-width:102px;padding:6px 8px" ${statsCcMatchId ? `data-open-cc-match="${esc(statsCcMatchId)}" data-cc-map="${esc(match.map)}" data-cc-queue="${esc(queue || '')}"` : 'disabled'} title="Round ${rs.roundNum} backfilled from stats.cc (disconnected — click to view stats.cc scoreboard)">

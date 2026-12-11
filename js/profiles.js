@@ -1,8 +1,8 @@
 // profiles.js — Multi-alias Player Profile analytics engine (e.g., Flary.RJCT, UncleRemix + TotallyNotRemix)
 // Computes per-season breakdowns, ATK/DEF splits, signature weapons/operators, maps, trends, and Ranked 2.0 RP.
 
-import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=15';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=15';
+import { getPhaseBounds, getPositionAt, getPostureAt, getHealthAt, dist3D, resolveRoundKills } from './analytics.js?v=16';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=16';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {
@@ -1010,4 +1010,453 @@ export function evaluateCheaterRadar(dataset, profileObj, ccGames = [], ccMatchD
     flaggedMatches,
   };
 }
+
+// ---- Map Name Normalizer (unifies .rec map names & stats.cc map slugs) ----
+const MAP_CANON_ALIASES = {
+  clubhouse: 'Clubhouse',
+  'club-house': 'Clubhouse',
+  nighthavenlabs: 'Nighthaven Labs',
+  'nighthaven-labs': 'Nighthaven Labs',
+  emeraldplains: 'Emerald Plains',
+  'emerald-plains': 'Emerald Plains',
+  themepark: 'Theme Park',
+  'theme-park': 'Theme Park',
+  kafedostoyevsky: 'Kafe Dostoyevsky',
+  'kafe-dostoyevsky': 'Kafe Dostoyevsky',
+  kafe: 'Kafe Dostoyevsky',
+  skyscrapers: 'Skyscraper',
+  skyscraper: 'Skyscraper',
+  stadiumbravo: 'Stadium Bravo',
+  'stadium-bravo': 'Stadium Bravo',
+  coastline: 'Coastline',
+  oregon: 'Oregon',
+  bank: 'Bank',
+  border: 'Border',
+  chalet: 'Chalet',
+  consulate: 'Consulate',
+  villa: 'Villa',
+  kanal: 'Kanal',
+  lair: 'Lair',
+  outback: 'Outback',
+  labs: 'Nighthaven Labs',
+};
+
+export function canonicalMapName(raw) {
+  const s = String(raw || '').trim().replace(/Y\d+$/i, '');
+  if (!s) return 'Unknown';
+  const compact = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (MAP_CANON_ALIASES[compact]) return MAP_CANON_ALIASES[compact];
+  const hyphen = s.toLowerCase().replace(/[\s_]+/g, '-');
+  if (MAP_CANON_ALIASES[hyphen]) return MAP_CANON_ALIASES[hyphen];
+  return s
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+// ---- Trade & Entry Synergy Matrix (#6) ----
+export function computeTradeAndComboSynergy(dataset, profileObj, { seasonFilter = 'all' } = {}) {
+  const matches = (dataset?.matches || []).filter(
+    (m) => m && !m.isStatsCcOnly && (seasonFilter === 'all' || (m.season || 'Unknown') === seasonFilter),
+  );
+  const handlesLower = new Set(allProfileHandles(profileObj).map((h) => h.toLowerCase()));
+
+  const tradedMe = new Map(); // teammateNameLower -> { username, trades, myDeathsWith }
+  const iTraded = new Map();  // teammateNameLower -> { username, trades, mateDeathsWith }
+  const duoCombos = new Map(); // myOp|mateOp|side -> { myOp, mateOp, side, rounds, wins, teammates: Map }
+  const fdByMap = new Map();  // rawMap -> { map, canonMap, firstDeaths, rounds }
+
+  let totalRounds = 0;
+  let totalMyDeaths = 0;
+  let totalMyDeathsTraded = 0;
+  let totalMyTrades = 0;
+  let totalFirstDeaths = 0;
+  let totalFirstKills = 0;
+
+  const ensureTradePeer = (map, username) => {
+    const k = username.toLowerCase();
+    if (!map.has(k)) map.set(k, { username, trades: 0, opportunities: 0 });
+    return map.get(k);
+  };
+
+  for (const m of matches) {
+    const resolved = resolvePlayerInMatch(m, profileObj);
+    if (!resolved) continue;
+    const myLabel = resolved.label;
+
+    for (const r of m.rounds || []) {
+      if (r.isStatsCcFill) continue;
+      const myPlayer = r.playerMap?.get(myLabel);
+      if (!myPlayer || (myPlayer.team !== 0 && myPlayer.team !== 1)) continue;
+      totalRounds++;
+
+      const myTeam = myPlayer.team;
+      const wonRound = r.info.winner_team === myTeam;
+      const rawMap = r.info.map || m.map || 'Unknown';
+      const fdEntry = fdByMap.get(rawMap) || { map: rawMap, canonMap: canonicalMapName(rawMap), firstDeaths: 0, rounds: 0 };
+      fdEntry.rounds++;
+      fdByMap.set(rawMap, fdEntry);
+
+      const teammates = (r.players || []).filter((p) => p.team === myTeam && p.player !== myLabel);
+      const nameOf = (lbl) => m.identities?.get(lbl) || lbl;
+
+      // Duo operator combos (valid operators only)
+      const myOp = myPlayer.operator && !/^(unknown|disconnected)$/i.test(myPlayer.operator) ? myPlayer.operator : '';
+      if (myOp) {
+        for (const mate of teammates) {
+          const mateOp = mate.operator && !/^(unknown|disconnected)$/i.test(mate.operator) ? mate.operator : '';
+          if (!mateOp) continue;
+          const mateName = nameOf(mate.player);
+          if (handlesLower.has(mateName.toLowerCase())) continue;
+          const cKey = `${myOp}|${mateOp}|${myPlayer.side || ''}`;
+          const rec = duoCombos.get(cKey) || {
+            myOp,
+            mateOp,
+            side: myPlayer.side || '',
+            rounds: 0,
+            wins: 0,
+            teammates: new Map(),
+          };
+          rec.rounds++;
+          if (wonRound) rec.wins++;
+          rec.teammates.set(mateName, (rec.teammates.get(mateName) || 0) + 1);
+          duoCombos.set(cKey, rec);
+        }
+      }
+
+      // Kill / Trade timeline (<= 5.0s)
+      const { kills } = resolveRoundKills(r);
+      if (kills.length > 0) {
+        if (kills[0].player === myLabel) totalFirstKills++;
+        if (kills[0].target === myLabel) {
+          totalFirstDeaths++;
+          fdEntry.firstDeaths++;
+        }
+      }
+
+      // Track alive teammates at each death for realistic trade-rate denominators
+      const deadAt = new Map();
+      for (const k of kills) {
+        if (k.target && !deadAt.has(k.target)) deadAt.set(k.target, k.t);
+      }
+
+      for (let i = 0; i < kills.length; i++) {
+        const k = kills[i];
+        // Case A: I died -> did a teammate trade my killer within 5s?
+        if (k.target === myLabel && k.player) {
+          totalMyDeaths++;
+          const killerLbl = k.player;
+          for (const mate of teammates) {
+            const mateDeadT = deadAt.get(mate.player);
+            if (mateDeadT !== undefined && mateDeadT < k.t) continue; // mate already dead
+            const mateName = nameOf(mate.player);
+            if (handlesLower.has(mateName.toLowerCase())) continue;
+            ensureTradePeer(tradedMe, mateName).opportunities++;
+          }
+          let wasTraded = false;
+          for (let j = i + 1; j < kills.length; j++) {
+            const next = kills[j];
+            if (next.t - k.t > 5.0) break;
+            if (next.target === killerLbl && next.player && next.player !== myLabel) {
+              const avengerObj = r.playerMap?.get(next.player);
+              if (avengerObj && avengerObj.team === myTeam) {
+                const avengerName = nameOf(next.player);
+                if (!handlesLower.has(avengerName.toLowerCase())) {
+                  ensureTradePeer(tradedMe, avengerName).trades++;
+                }
+                wasTraded = true;
+                break;
+              }
+            }
+          }
+          if (wasTraded) totalMyDeathsTraded++;
+        }
+
+        // Case B: Teammate died while I was alive -> did I trade their killer within 5s?
+        const victimObj = r.playerMap?.get(k.target);
+        if (victimObj && victimObj.team === myTeam && k.target !== myLabel && k.player) {
+          const myDeadT = deadAt.get(myLabel);
+          if (myDeadT === undefined || myDeadT >= k.t) {
+            const mateName = nameOf(k.target);
+            if (!handlesLower.has(mateName.toLowerCase())) {
+              ensureTradePeer(iTraded, mateName).opportunities++;
+            }
+            for (let j = i + 1; j < kills.length; j++) {
+              const next = kills[j];
+              if (next.t - k.t > 5.0) break;
+              if (next.target === k.player && next.player === myLabel) {
+                totalMyTrades++;
+                if (!handlesLower.has(mateName.toLowerCase())) {
+                  ensureTradePeer(iTraded, mateName).trades++;
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Merge tradedMe & iTraded into a unified teammate Trade Matrix
+  const allPeerKeys = new Set([...tradedMe.keys(), ...iTraded.keys()]);
+  const tradePeers = [];
+  for (const k of allPeerKeys) {
+    const a = tradedMe.get(k);
+    const b = iTraded.get(k);
+    const username = a?.username || b?.username || k;
+    const theyTradedMe = a?.trades || 0;
+    const myDeathsWith = a?.opportunities || 0;
+    const iTradedThem = b?.trades || 0;
+    const theirDeathsWith = b?.opportunities || 0;
+    if (theyTradedMe === 0 && iTradedThem === 0 && myDeathsWith + theirDeathsWith < 2) continue;
+    tradePeers.push({
+      username,
+      theyTradedMe,
+      myDeathsWith,
+      theyTradeRate: myDeathsWith > 0 ? (theyTradedMe / myDeathsWith) * 100 : 0,
+      iTradedThem,
+      theirDeathsWith,
+      iTradeRate: theirDeathsWith > 0 ? (iTradedThem / theirDeathsWith) * 100 : 0,
+      totalTrades: theyTradedMe + iTradedThem,
+    });
+  }
+  tradePeers.sort((a, b) => b.totalTrades - a.totalTrades || b.theyTradedMe - a.theyTradedMe || (b.myDeathsWith + b.theirDeathsWith) - (a.myDeathsWith + a.theirDeathsWith));
+
+  const topCombos = Array.from(duoCombos.values())
+    .filter((c) => c.rounds >= 2)
+    .map((c) => {
+      const topMate = Array.from(c.teammates.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+      return {
+        myOp: c.myOp,
+        mateOp: c.mateOp,
+        side: c.side,
+        rounds: c.rounds,
+        wins: c.wins,
+        winPct: c.rounds > 0 ? (c.wins / c.rounds) * 100 : 0,
+        topMate,
+      };
+    })
+    .sort((a, b) => b.winPct - a.winPct || b.rounds - a.rounds)
+    .slice(0, 8);
+
+  const firstDeathsByMap = Array.from(fdByMap.values())
+    .map((x) => ({ ...x, fdPct: x.rounds > 0 ? (x.firstDeaths / x.rounds) * 100 : 0 }))
+    .filter((x) => x.firstDeaths > 0)
+    .sort((a, b) => b.firstDeaths - a.firstDeaths || b.fdPct - a.fdPct);
+
+  return {
+    totalRounds,
+    totalMyDeaths,
+    totalMyDeathsTraded,
+    myDeathTradeRate: totalMyDeaths > 0 ? (totalMyDeathsTraded / totalMyDeaths) * 100 : 0,
+    totalMyTrades,
+    totalFirstDeaths,
+    totalFirstKills,
+    tradePeers: tradePeers.slice(0, 10),
+    topCombos,
+    firstDeathsByMap,
+    topFirstDeathMap: firstDeathsByMap[0]?.map || null,
+  };
+}
+
+// ---- Stack Map Ban Assistant (#4) ----
+export function computeMapBanPool(dataset, selectedProfiles, {
+  liveRanks = {},
+  ccToRecKey = {},
+  seasonFilter = 'all',
+  sharedOnly = false,
+} = {}) {
+  const profiles = (selectedProfiles || []).filter((p) => p && p.name);
+  if (!profiles.length) {
+    return { maps: [], comfortPicks: [], autoBans: [], totalMatches: 0, sharedMatchesFound: 0 };
+  }
+
+  const mapAcc = new Map();
+  const ensureMap = (canonName) => {
+    if (!mapAcc.has(canonName)) {
+      mapAcc.set(canonName, {
+        map: canonName,
+        matches: 0,
+        wins: 0,
+        losses: 0,
+        kills: 0,
+        deaths: 0,
+        atkRounds: 0,
+        atkWins: 0,
+        defRounds: 0,
+        defWins: 0,
+        recMatches: 0,
+        ccMatches: 0,
+      });
+    }
+    return mapAcc.get(canonName);
+  };
+
+  // Track which matches have already been counted (deduping across selected stack members & .rec vs stats.cc)
+  const countedRecKeys = new Set();
+  const countedCcIds = new Set();
+  let sharedMatchesFound = 0;
+
+  // 1. Scan imported .rec matches
+  const recMatches = (dataset?.matches || []).filter(
+    (m) => m && !m.isStatsCcOnly && (seasonFilter === 'all' || (m.season || 'Unknown') === seasonFilter),
+  );
+  for (const m of recMatches) {
+    const present = [];
+    for (const prof of profiles) {
+      const res = resolvePlayerInMatch(m, prof);
+      if (res) present.push({ prof, label: res.label });
+    }
+    if (!present.length) continue;
+    if (profiles.length >= 2 && present.length >= 2) sharedMatchesFound++;
+    if (sharedOnly && profiles.length >= 2 && present.length < 2) continue;
+
+    countedRecKeys.add(m.key);
+    if (m.matchId) countedCcIds.add(m.matchId);
+
+    // Determine stack team (use first present stack member)
+    const firstLbl = present[0].label;
+    let stackTeam = null;
+    for (const r of m.rounds || []) {
+      const po = r.playerMap?.get(firstLbl);
+      if (po && (po.team === 0 || po.team === 1)) { stackTeam = po.team; break; }
+    }
+    if (stackTeam === null) continue;
+
+    const canon = canonicalMapName(m.map);
+    const entry = ensureMap(canon);
+    entry.matches++;
+    entry.recMatches++;
+
+    const fs = m.finalScore || { team0: 0, team1: 0 };
+    const mySc = stackTeam === 1 ? fs.team1 : fs.team0;
+    const oppSc = stackTeam === 1 ? fs.team0 : fs.team1;
+    if (mySc > oppSc) entry.wins++;
+    else if (mySc < oppSc) entry.losses++;
+
+    const presentLabels = new Set(present.map((x) => x.label));
+    for (const r of m.rounds || []) {
+      const p0 = r.playerMap?.get(firstLbl);
+      const stackSide = p0?.side || '';
+      const wonRnd = r.info.winner_team === stackTeam;
+      if (stackSide === 'attack') {
+        entry.atkRounds++;
+        if (wonRnd) entry.atkWins++;
+      } else if (stackSide === 'defense') {
+        entry.defRounds++;
+        if (wonRnd) entry.defWins++;
+      }
+
+      if (r.isStatsCcFill && r.ccRoundStats) {
+        for (const lbl of presentLabels) {
+          const st = r.ccRoundStats.get(lbl);
+          if (st && !st.abandoned) {
+            entry.kills += st.kills || 0;
+            entry.deaths += st.deaths || 0;
+          }
+        }
+      } else {
+        const { kills, teamKills, unattributedDeaths } = resolveRoundKills(r);
+        for (const k of kills) {
+          if (presentLabels.has(k.player)) entry.kills++;
+          if (presentLabels.has(k.target)) entry.deaths++;
+        }
+        for (const extra of [...teamKills, ...unattributedDeaths]) {
+          if (presentLabels.has(extra.target)) entry.deaths++;
+        }
+      }
+    }
+  }
+
+  // 2. Supplement with synced stats.cc Ranked matches not already in .rec
+  const ccByMatchId = new Map();
+  for (const prof of profiles) {
+    for (const h of allProfileHandles(prof)) {
+      const lr = liveRanks?.[h.toLowerCase()];
+      if (!lr || !Array.isArray(lr.recentMatches)) continue;
+      for (const rm of lr.recentMatches) {
+        if (!rm?.id) continue;
+        const rmSeason = rm.season || lr.seasonId || 'Y11S4';
+        if (seasonFilter !== 'all' && rmSeason !== seasonFilter) continue;
+        if (ccToRecKey?.[rm.id] && countedRecKeys.has(ccToRecKey[rm.id])) continue;
+        if (countedCcIds.has(rm.id)) continue;
+        if (!ccByMatchId.has(rm.id)) ccByMatchId.set(rm.id, []);
+        ccByMatchId.get(rm.id).push({ rm, prof });
+      }
+    }
+  }
+
+  for (const [ccId, list] of ccByMatchId.entries()) {
+    const distinctProfs = new Set(list.map((x) => x.prof.name.toLowerCase())).size;
+    if (profiles.length >= 2 && distinctProfs >= 2) sharedMatchesFound++;
+    if (sharedOnly && profiles.length >= 2 && distinctProfs < 2) continue;
+    countedCcIds.add(ccId);
+
+    const primary = list[0].rm;
+    const canon = canonicalMapName(primary.map);
+    const entry = ensureMap(canon);
+    entry.matches++;
+    entry.ccMatches++;
+    if (primary.outcome === 'win') entry.wins++;
+    else if (primary.outcome === 'loss') entry.losses++;
+    for (const { rm } of list) {
+      entry.kills += Number(rm.kills || 0);
+      entry.deaths += Number(rm.deaths || 0);
+    }
+  }
+
+  // Bayesian smoothed win score: (wins + 1.5) / (decided + 3.0) so 1-0 doesn't beat 6-1
+  const maps = Array.from(mapAcc.values()).map((e) => {
+    const decided = e.wins + e.losses;
+    const winPct = decided > 0 ? (e.wins / decided) * 100 : 50;
+    const smoothed = ((e.wins + 1.5) / (decided + 3)) * 100;
+    const kd = e.deaths > 0 ? e.kills / e.deaths : e.kills;
+    const atkWinPct = e.atkRounds > 0 ? (e.atkWins / e.atkRounds) * 100 : null;
+    const defWinPct = e.defRounds > 0 ? (e.defWins / e.defRounds) * 100 : null;
+    let sideBias = '—';
+    if (atkWinPct !== null && defWinPct !== null) {
+      const diff = atkWinPct - defWinPct;
+      if (diff >= 10) sideBias = `ATK +${Math.round(diff)}%`;
+      else if (diff <= -10) sideBias = `DEF +${Math.round(-diff)}%`;
+      else sideBias = 'Balanced';
+    }
+    const confidence = e.matches >= 5 ? 'High' : e.matches >= 2 ? 'Med' : 'Low';
+    return {
+      ...e,
+      winPct,
+      smoothed,
+      kd,
+      atkWinPct,
+      defWinPct,
+      sideBias,
+      confidence,
+    };
+  });
+
+  maps.sort((a, b) => b.smoothed - a.smoothed || b.matches - a.matches || b.kd - a.kd);
+
+  const comfortPicks = maps.filter((m) => m.winPct >= 50).slice(0, 3);
+  const pickSet = new Set(comfortPicks.map((m) => m.map));
+  const autoBans = [...maps]
+    .filter((m) => !pickSet.has(m.map) && (m.losses > 0 || m.winPct < 55))
+    .sort((a, b) => a.smoothed - b.smoothed || b.losses - a.losses || a.kd - b.kd)
+    .slice(0, 3);
+  const banSet = new Set(autoBans.map((m) => m.map));
+
+  for (const m of maps) {
+    m.verdict = pickSet.has(m.map) ? 'PICK' : banSet.has(m.map) ? 'BAN' : 'NEUTRAL';
+  }
+
+  return {
+    maps,
+    comfortPicks,
+    autoBans,
+    totalMatches: maps.reduce((s, m) => s + m.matches, 0),
+    sharedMatchesFound,
+  };
+}
+
 

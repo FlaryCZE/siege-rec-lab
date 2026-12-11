@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=15';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=15';
-import { createDemoDataset } from './sample-data.js?v=15';
-import { computeAnalytics } from './analytics.js?v=15';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=16';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=16';
+import { createDemoDataset } from './sample-data.js?v=16';
+import { computeAnalytics } from './analytics.js?v=16';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,7 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=15';
+} from './storage.js?v=16';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,19 +20,21 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=15';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=15';
-import { renderMatchLogView } from './render-matchlog.js?v=15';
-import { renderProfilesView } from './render-profiles.js?v=15';
-import { renderOverview } from './render-overview.js?v=15';
-import { renderHeatmapView } from './render-heatmap.js?v=15';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=15';
-import { renderWeaponsView } from './render-weapons.js?v=15';
-import { renderPacingView } from './render-pacing.js?v=15';
-import { renderIntelView } from './render-intel.js?v=15';
-import { renderInfoView } from './render-info.js?v=15';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=15';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=15';
+} from './cloud.js?v=16';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=16';
+import { renderMatchLogView } from './render-matchlog.js?v=16';
+import { renderProfilesView } from './render-profiles.js?v=16';
+import { renderOverview } from './render-overview.js?v=16';
+import { renderHeatmapView } from './render-heatmap.js?v=16';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=16';
+import { renderWeaponsView } from './render-weapons.js?v=16';
+import { renderPacingView } from './render-pacing.js?v=16';
+import { renderIntelView } from './render-intel.js?v=16';
+import { renderInfoView } from './render-info.js?v=16';
+import { renderCompareView } from './render-compare.js?v=16';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=16';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=16';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=16';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -89,12 +91,25 @@ const state = {
     floor: 'all',
     radius: 34,
     intensity: 0.95,
+    onlyOpening: false,
     showMarkers: true,
     showSightlines: true,
     showPanels: true,
     showCameras: true,
     showBlueprint: true,
     blueprintOpacity: 0.65,
+  },
+  pacingSwingFilter: 'all',
+  compare: {
+    subTab: 'h2h',
+    mode: 'players',
+    playerA: '',
+    playerB: '',
+    seasonPlayer: '',
+    seasonA: '',
+    seasonB: '',
+    banStack: [],
+    banSharedOnly: false,
   },
   replay: {
     roundId: null,
@@ -800,10 +815,10 @@ function syncSelectors() {
 
 const ANALYSIS_TABS = new Set(['overview', 'heatmap', 'replay', 'weapons', 'pacing', 'intel']);
 
-function openReplay(roundId) {
+function openReplay(roundId, jumpTimeSec = null) {
   closeOverlaySilently();
   state.replay.roundId = roundId;
-  state.replay.t = null;
+  state.replay.t = Number.isFinite(jumpTimeSec) ? Math.max(0, jumpTimeSec) : null;
   state.replay.playing = false;
   state.activeTab = 'replay';
   syncRoute({ push: true });
@@ -828,13 +843,14 @@ function openMatchHeatmap(matchKey) {
   closeOverlaySilently();
   state.matchFilter = matchKey;
   state.heatmap.map = null;
+  state.heatmap.onlyOpening = false;
   state.activeTab = 'heatmap';
   syncSelectors();
   syncRoute({ push: true });
   renderActiveView();
 }
 
-function openPlayerHeatmap(profileObj) {
+function openPlayerHeatmap(profileObj, { onlyOpening = false, mapName = null } = {}) {
   closeOverlaySilently();
   state.matchFilter = 'all';
   const tracked = findTrackedProfile(profileObj?.name || profileObj);
@@ -845,10 +861,110 @@ function openPlayerHeatmap(profileObj) {
     state.playerFilter = labels.size ? Array.from(labels)[0] : 'all';
   }
   state.heatmap.layer = 'deaths';
+  state.heatmap.onlyOpening = Boolean(onlyOpening);
+  state.heatmap.map = mapName || null;
   state.activeTab = 'heatmap';
   syncSelectors();
   syncRoute({ push: true });
   renderActiveView();
+}
+
+function openFirstDeathsHeatmap(profileObj, mapName = null) {
+  openPlayerHeatmap(profileObj, { onlyOpening: true, mapName });
+}
+
+function handleShareMatchCard(data) {
+  const cleanMap = String(data?.map || 'match').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const shareHash = data?.statsCcMatchId
+    ? `#/matchlog?sb=${encodeURIComponent(data.statsCcMatchId)}`
+    : buildHashFromState(state, activeOverlay);
+  const shareUrl = `${window.location.origin}${window.location.pathname}${shareHash}`;
+  openShareCardModal({
+    kind: 'match',
+    data,
+    filename: `siege-rec-lab-${cleanMap}-recap.png`,
+    shareUrl,
+  });
+}
+
+function handleShareProfileCard(profileObj, profile, activeLiveRanks) {
+  const name = profileObj?.name || 'Player';
+  let bestRp = 0;
+  let bestLabel = null;
+  let liveWins = 0;
+  let liveLosses = 0;
+  let liveK = 0;
+  let liveD = 0;
+  let seasonId = state.seasonFilter !== 'all' ? state.seasonFilter : '';
+  for (const { data } of activeLiveRanks || []) {
+    if (!seasonId && data.seasonId) seasonId = data.seasonId;
+    liveWins += Number(data.wins || 0);
+    liveLosses += Number(data.losses || 0);
+    liveK += Number(data.kills || 0);
+    liveD += Number(data.deaths || 0);
+    for (const c of [
+      { rp: Number(data.rankPoints || 0), label: data.rankLabel },
+      { rp: Number(data.queues?.solo?.rankPoints || 0), label: data.queues?.solo?.rankLabel },
+      { rp: Number(data.queues?.flex?.rankPoints || 0), label: data.queues?.flex?.rankLabel },
+    ]) {
+      if (c.rp > bestRp) { bestRp = c.rp; bestLabel = c.label; }
+    }
+  }
+
+  const useReplay = Boolean(profile?.found);
+  const wins = useReplay ? profile.matchesWon : liveWins;
+  const losses = useReplay ? profile.matchesLost : liveLosses;
+  const winPct = wins + losses > 0 ? (wins / (wins + losses)) * 100 : 0;
+  const kd = useReplay ? profile.overall.kd : (liveD > 0 ? liveK / liveD : liveK);
+  const kdSub = useReplay ? `${profile.overall.kills}K / ${profile.overall.deaths}D (${profile.overall.kpr.toFixed(2)} KPR)` : `${liveK}K / ${liveD}D Ranked`;
+  const bestMap = useReplay && profile.maps?.length
+    ? [...profile.maps].sort((a, b) => b.roundWinPct - a.roundWinPct || b.matches - a.matches)[0]
+    : null;
+
+  const rankColor = (lbl) => {
+    const s = String(lbl || '').toLowerCase();
+    if (s.includes('champion') || s.includes('legend')) return '#e24b75';
+    if (s.includes('diamond')) return '#7f8ff4';
+    if (s.includes('emerald')) return '#2ec27e';
+    if (s.includes('platinum')) return '#45c5d4';
+    if (s.includes('gold')) return '#e6b83a';
+    if (s.includes('silver')) return '#aeb8c4';
+    if (s.includes('bronze')) return '#c4864b';
+    return '#b86842';
+  };
+
+  const shareHash = buildHashFromState({
+    activeTab: 'profiles',
+    activeProfile: name,
+    profileSubTab: state.profileSubTab || 'overview',
+    seasonFilter: state.seasonFilter,
+  });
+  const shareUrl = `${window.location.origin}${window.location.pathname}${shareHash}`;
+
+  openShareCardModal({
+    kind: 'profile',
+    data: {
+      playerName: name,
+      seasonLabel: seasonId ? `${seasonId} SEASON RECAP` : 'CAREER RECAP',
+      subtitle: useReplay ? `${profile.matchesCount} Replays · ${profile.overall.rounds} Rounds Analyzed` : 'Verified stats.cc Ranked Profile',
+      rankLabel: bestLabel,
+      rankColor: bestLabel ? rankColor(bestLabel) : null,
+      rankSub: bestRp ? `${bestRp} RP · stats.cc` : '',
+      wins,
+      losses,
+      winPct,
+      kd,
+      kdSub,
+      hsPct: useReplay ? profile.overall.hsPct : null,
+      entrySub: useReplay ? `Entry ${profile.overall.entryDiff >= 0 ? '+' : ''}${profile.overall.entryDiff} (${profile.overall.openingKills}/${profile.overall.openingDeaths})` : '',
+      kostPct: useReplay ? profile.overall.kostPct : null,
+      clutchSub: useReplay ? `${profile.overall.clutchesWon}× 1vX · ${profile.overall.srvPct.toFixed(0)}% SRV` : '',
+      operators: useReplay ? (profile.operators || []).slice(0, 4).map((o) => o.operator) : [],
+      bestMapLabel: bestMap ? `${String(bestMap.map).replace(/Y\d+$/i, '')} (${bestMap.wins}W–${bestMap.losses}L · ${bestMap.kd.toFixed(2)} KD)` : '',
+    },
+    filename: `siege-rec-lab-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-recap.png`,
+    shareUrl,
+  });
 }
 
 function showScoreboardModalDom(matchId, preview = null) {
@@ -860,6 +976,7 @@ function showScoreboardModalDom(matchId, preview = null) {
     onOpenProfile: openProfile,
     onOpenCloud: openCloudModal,
     onUploadReplay: openUploadForMatch,
+    onShareMatchCard: handleShareMatchCard,
     onRequestClose: () => requestCloseOverlay('scoreboard'),
   });
 }
@@ -937,6 +1054,7 @@ function renderActiveView() {
       onPickRecFiles: pickRecFiles,
       onOpenStatsCcMatch: openStatsCcMatch,
       onUploadReplayForMatch: openUploadForMatch,
+      onShareMatchCard: handleShareMatchCard,
     });
   } else if (state.activeTab === 'profiles') {
     renderProfilesView(container, {
@@ -980,12 +1098,25 @@ function renderActiveView() {
       onSetSeason: setSeasonFilter,
       onInspectMatch: inspectMatch,
       onOpenPlayerHeatmap: openPlayerHeatmap,
+      onOpenFirstDeathsHeatmap: openFirstDeathsHeatmap,
+      onShareProfileCard: handleShareProfileCard,
       onPickFolder: pickFolder,
       onSyncLiveRank: (handles) => handleSyncLiveRanks(handles),
       onOpenCloud: openCloudModal,
       onOpenStatsCcMatch: openStatsCcMatch,
       onUploadReplayForMatch: openUploadForMatch,
       onScanCheaterRadar: handleScanCheaterRadar,
+    });
+  } else if (state.activeTab === 'compare') {
+    renderCompareView(container, {
+      dataset: state.dataset,
+      state,
+      onSelectCompareSubTab: (sub) => {
+        state.compare.subTab = sub === 'bans' ? 'bans' : 'h2h';
+        syncRoute({ push: true });
+        renderActiveView();
+      },
+      onOpenProfile: openProfile,
     });
   } else if (state.activeTab === 'overview') {
     renderOverview(container, {
@@ -1013,7 +1144,7 @@ function renderActiveView() {
   } else if (state.activeTab === 'weapons') {
     renderWeaponsView(container, { analytics, rounds, state, getDisplayName });
   } else if (state.activeTab === 'pacing') {
-    renderPacingView(container, { analytics, getDisplayName, onOpenReplay: openReplay });
+    renderPacingView(container, { analytics, state, getDisplayName, onOpenReplay: openReplay });
   } else if (state.activeTab === 'intel') {
     renderIntelView(container, { analytics, rounds, getDisplayName });
   } else if (state.activeTab === 'info') {
@@ -1309,13 +1440,16 @@ function applyRouteFromHash(rawHash, { initial = false } = {}) {
     if (route.profileSubTab) {
       state.profileSubTab = route.profileSubTab;
     }
+    if (route.compareSubTab) {
+      state.compare.subTab = route.compareSubTab;
+    }
     state.seasonFilter = route.season || 'all';
     state.matchFilter = route.match || 'all';
     state.sideFilter = route.side || 'all';
     state.playerFilter = route.player || 'all';
     if (route.round) {
       state.replay.roundId = route.round;
-      state.replay.t = null;
+      state.replay.t = route.replayTime !== null ? route.replayTime : null;
       state.replay.playing = false;
     }
 
@@ -1465,6 +1599,12 @@ async function initUI() {
     if (e.target.id === 'statscc-match-modal') requestCloseOverlay('scoreboard');
   });
   document.getElementById('btn-close-sb-modal')?.addEventListener('click', () => requestCloseOverlay('scoreboard'));
+
+  // Share Recap Card modal events
+  document.getElementById('share-card-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'share-card-modal') closeShareCardModal();
+  });
+  document.getElementById('btn-close-share-card')?.addEventListener('click', closeShareCardModal);
 
   document.getElementById('btn-export-backup')?.addEventListener('click', () => {
     downloadBackupJSON({
@@ -1641,7 +1781,8 @@ async function initUI() {
   const hasFilesDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
   const isImportModalOpen = () => document.getElementById('import-modal')?.classList.contains('open');
   const isCloudModalOpen = () => document.getElementById('cloud-modal')?.classList.contains('open');
-  const isAnyModalOpen = () => isImportModalOpen() || isCloudModalOpen() || isStatsCcMatchModalOpen();
+  const isShareCardOpen = () => document.getElementById('share-card-modal')?.classList.contains('open');
+  const isAnyModalOpen = () => isImportModalOpen() || isCloudModalOpen() || isStatsCcMatchModalOpen() || isShareCardOpen();
 
   window.addEventListener('dragenter', (e) => {
     if (hasFilesDrag(e)) {
@@ -1668,6 +1809,7 @@ async function initUI() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (isShareCardOpen()) { closeShareCardModal(); return; }
       if (isStatsCcMatchModalOpen()) { requestCloseOverlay('scoreboard'); return; }
       if (isCloudModalOpen()) { closeCloudModal(); return; }
       if (isImportModalOpen()) { closeModal(); return; }

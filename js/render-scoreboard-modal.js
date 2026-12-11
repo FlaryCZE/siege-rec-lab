@@ -1,9 +1,9 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=15';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=15';
-import { renderOperatorIcon } from './operators.js?v=15';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=16';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=16';
+import { renderOperatorIcon } from './operators.js?v=16';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -439,6 +439,7 @@ export async function openStatsCcMatchModal({
   onOpenProfile,
   onOpenCloud,
   onUploadReplay,
+  onShareMatchCard,
   onRequestClose,
 }) {
   const backdrop = document.getElementById('statscc-match-modal');
@@ -480,6 +481,7 @@ export async function openStatsCcMatchModal({
     }
     if (actionsEl) {
       actionsEl.innerHTML = `
+        ${loadedMatch && onShareMatchCard ? `<button class="btn btn-sm btn-atk-soft" id="sb-share-card" title="Generate Discord-ready Match Recap PNG">Share Card</button>` : ''}
         ${recKey
           ? `<button class="btn btn-primary btn-sm" id="sb-inspect-rec">Inspect .rec ↗</button>`
           : (onUploadReplay ? `<button class="btn btn-primary btn-sm" id="sb-upload-rec">Upload Replay</button>` : '')}
@@ -487,6 +489,48 @@ export async function openStatsCcMatchModal({
         <button class="btn btn-sm btn-ghost" id="sb-copy-id" title="Copy stats.cc match UUID">Copy ID</button>
         <button class="btn btn-sm btn-ghost" id="btn-close-sb-modal">Close</button>
       `;
+      actionsEl.querySelector('#sb-share-card')?.addEventListener('click', () => {
+        if (!loadedMatch || !onShareMatchCard) return;
+        const { trackedHandles, activeHandles } = buildHandleSets(state);
+        const players = loadedMatch.players || [];
+        const fp = players.find((p) => !p.hidden && activeHandles.has(String(p.username || '').toLowerCase()))
+          || players.find((p) => !p.hidden && trackedHandles.has(String(p.username || '').toLowerCase()))
+          || players[0];
+        const scores = Array.isArray(loadedMatch.scores) && loadedMatch.scores.length >= 2 ? loadedMatch.scores : [0, 0];
+        const myTeam = fp ? fp.team : 0;
+        const mySc = scores[myTeam] ?? scores[0];
+        const oppSc = scores[1 - myTeam] ?? scores[1];
+        const res = fp?.outcome === 'win' || mySc > oppSc ? 'W' : fp?.outcome === 'loss' || mySc < oppSc ? 'L' : 'D';
+        const kd = fp && fp.deaths > 0 ? fp.kills / fp.deaths : (fp?.kills || 0);
+        const hsPct = fp && fp.kills > 0 ? (fp.headshots / fp.kills) * 100 : null;
+        const badge = fp ? resolveRankBadge(fp.rpAfter, fp.rankLabel) : null;
+        onShareMatchCard({
+          map: mapLabel,
+          result: res,
+          scoreText: `${mySc} – ${oppSc}`,
+          queueLabel: queue === 'solo' ? 'Solo/Duo' : queue === 'flex' ? 'Flex' : (loadedMatch.playlist || 'Ranked'),
+          season: loadedMatch.season || '',
+          dateLabel: formatDateTime(loadedMatch.startedAt || loadedMatch.endedAt),
+          playerName: fp?.username || 'Player',
+          kills: fp?.kills ?? 0,
+          deaths: fp?.deaths ?? 0,
+          assists: fp?.assists ?? 0,
+          kd,
+          hsPct,
+          kostPct: null,
+          fkFd: fp ? `${fp.openingKills || 0}/${fp.openingDeaths || 0}` : '',
+          rpDelta: typeof fp?.rpDelta === 'number' && Math.abs(fp.rpDelta) < 500 ? fp.rpDelta : null,
+          rpAfter: fp?.rpAfter ?? null,
+          rankLabel: badge?.label || null,
+          rankColor: badge?.color || null,
+          operators: (fp?.operators || []).slice(0, 4).map((o) => o.name),
+          roundPips: (loadedMatch.rounds || []).map((r) => {
+            const rp = (r.players || []).find((x) => fp && x.profileId === fp.profileId);
+            return { side: normSide(rp?.side) || 'attack', won: r.winnerTeam === myTeam };
+          }),
+          statsCcMatchId: matchId,
+        });
+      });
       actionsEl.querySelector('#btn-close-sb-modal')?.addEventListener('click', () => {
         if (onRequestClose) onRequestClose();
         else closeStatsCcMatchModal();
@@ -515,6 +559,10 @@ export async function openStatsCcMatchModal({
     }
   };
 
+  let loadedMatch = null;
+  let wasCached = false;
+  let selectedRoundNum = null;
+
   renderHeader(preview);
   bodyEl.innerHTML = renderLoadingBody(preview);
   backdrop.classList.add('open');
@@ -528,10 +576,6 @@ export async function openStatsCcMatchModal({
     });
     return;
   }
-
-  let loadedMatch = null;
-  let wasCached = false;
-  let selectedRoundNum = null;
 
   const paintMatch = () => {
     if (!loadedMatch) return;

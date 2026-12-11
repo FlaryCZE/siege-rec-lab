@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=15" />
-  <script src="./wasm/wasm_exec.js?v=15"></script>
+  <link rel="stylesheet" href="./styles.css?v=16" />
+  <script src="./wasm/wasm_exec.js?v=16"></script>
 </head>
 <body>
   <header class="topbar">
@@ -48,6 +48,7 @@
       <div class="tabs">
         <a class="tab-btn active" href="#/matchlog" data-tab="matchlog">Match Log</a>
         <a class="tab-btn" href="#/profiles" data-tab="profiles">Profiles</a>
+        <a class="tab-btn" href="#/compare" data-tab="compare">Compare</a>
         <span class="nav-sep" aria-hidden="true"></span>
         <a class="tab-btn" href="#/overview" data-tab="overview">Overview</a>
         <a class="tab-btn" href="#/heatmap" data-tab="heatmap">Heatmaps</a>
@@ -88,6 +89,7 @@
 
     <section class="view-section active" id="view-matchlog"></section>
     <section class="view-section" id="view-profiles"></section>
+    <section class="view-section" id="view-compare"></section>
     <section class="view-section" id="view-overview"></section>
     <section class="view-section" id="view-heatmap"></section>
     <section class="view-section" id="view-replay"></section>
@@ -274,6 +276,25 @@
     </div>
   </div>
 
+  <!-- Discord-Ready Match & Season Recap Card Modal -->
+  <div class="modal-backdrop" id="share-card-modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title">
+    <div class="modal" style="max-width:780px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title" id="share-card-title">Discord Recap Card</h2>
+          <div class="panel-sub mono" id="share-card-status">1200×630 high-DPI PNG</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" id="btn-share-copy-img">Copy Image</button>
+          <button class="btn btn-sm" id="btn-share-download">Download PNG</button>
+          <button class="btn btn-sm btn-ghost" id="btn-share-copy-link">Copy Link</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-share-card">Close</button>
+        </div>
+      </div>
+      <div class="panel-body" id="share-card-preview" style="padding:14px"></div>
+    </div>
+  </div>
+
   <!-- Full-window drag overlay -->
   <div class="global-drag-overlay" id="global-drag-overlay">
     <div>
@@ -282,6 +303,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=15"></script>
+  <script type="module" src="./js/app.js?v=16"></script>
 </body>
 </html>

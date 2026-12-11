@@ -9,7 +9,7 @@ import {
   pickBlueprintFloor,
   getBlueprintImage,
   drawCalibratedBlueprint,
-} from './map-blueprints.js?v=15';
+} from './map-blueprints.js?v=16';
 
 const blueprintCache = new Map(); // mapName -> { img, scale, ox, oy, rot, opacity }
 
@@ -105,6 +105,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
           <div class="control-group">
             <div class="control-label"><span>Overlays</span></div>
             ${mapSpec ? `<label class="checkbox-row"><input type="checkbox" id="hm-builtin-bp" ${showBuiltInBp ? 'checked' : ''} /> Show ${mapSpec.name} blueprint</label>` : ''}
+            <label class="checkbox-row" id="hm-opening-row" style="${state.heatmap.layer === 'deaths' || state.heatmap.layer === 'kills' ? '' : 'display:none'}"><input type="checkbox" id="hm-only-opening" ${state.heatmap.onlyOpening ? 'checked' : ''} /> First Deaths / Opening Kills only</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-markers" ${state.heatmap.showMarkers ? 'checked' : ''} /> Show exact event markers</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-sightlines" ${state.heatmap.showSightlines ? 'checked' : ''} /> Show kill sightlines</label>
             <label class="checkbox-row"><input type="checkbox" id="hm-panels" ${state.heatmap.showPanels ? 'checked' : ''} /> Show wall panels (panels.csv)</label>
@@ -219,26 +220,28 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
     if (layer === 'deaths') {
       for (const d of analytics.deathPoints) {
         if (d.map !== activeMap) continue;
+        if (state.heatmap.onlyOpening && !d.isOpening) continue;
         if (sf !== 'all' && d.side !== sf) continue;
         if (!matchP(d.player)) continue;
         if (!filterByFloor(d.z)) continue;
         pts.push({
-          x: d.x, y: d.y, z: d.z, weight: 1.0, color: '#e25555',
+          x: d.x, y: d.y, z: d.z, weight: 1.0, color: d.isOpening ? '#ff6b6b' : '#e25555',
           link: d.killerPos,
-          title: `${getDisplayName(d.player)} (${d.operator}) died`,
+          title: `${getDisplayName(d.player)} (${d.operator}) ${d.isOpening ? 'FIRST DEATH' : 'died'}`,
           meta: `Killed by ${getDisplayName(d.killer)} · ${d.weapon}${d.headshot ? ' (HS)' : ''} · R${d.roundNum}`,
         });
       }
     } else if (layer === 'kills') {
       for (const k of analytics.killPoints) {
         if (k.map !== activeMap) continue;
+        if (state.heatmap.onlyOpening && !k.isOpening) continue;
         if (sf !== 'all' && k.side !== sf) continue;
         if (!matchP(k.player)) continue;
         if (!filterByFloor(k.z)) continue;
         pts.push({
           x: k.x, y: k.y, z: k.z, weight: 1.0, color: '#ec9a29',
           link: k.victimPos,
-          title: `${getDisplayName(k.player)} (${k.operator}) kill`,
+          title: `${getDisplayName(k.player)} (${k.operator}) ${k.isOpening ? 'FIRST KILL' : 'kill'}`,
           meta: `Eliminated ${getDisplayName(k.victim)} · ${k.weapon}${k.headshot ? ' (HS)' : ''} · R${k.roundNum}`,
         });
       }
@@ -542,7 +545,16 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
     state.heatmap.map = e.target.value;
     renderHeatmapView(container, { analytics, rounds, state, getDisplayName });
   });
-  bind('#hm-layer', (e) => { state.heatmap.layer = e.target.value; draw(); });
+  bind('#hm-layer', (e) => {
+    state.heatmap.layer = e.target.value;
+    const row = container.querySelector('#hm-opening-row');
+    if (row) row.style.display = (state.heatmap.layer === 'deaths' || state.heatmap.layer === 'kills') ? '' : 'none';
+    draw();
+  });
+  container.querySelector('#hm-only-opening')?.addEventListener('change', (e) => {
+    state.heatmap.onlyOpening = e.target.checked;
+    draw();
+  });
   bind('#hm-floor', (e) => { state.heatmap.floor = e.target.value; draw(); });
   bind('#hm-radius', (e) => {
     state.heatmap.radius = Number(e.target.value);

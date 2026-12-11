@@ -8,11 +8,12 @@ import {
   computeRankedSessions,
   computeSquadChemistry,
   evaluateCheaterRadar,
-} from './profiles.js?v=15';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=15';
-import { renderOperatorIcon } from './operators.js?v=15';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=15';
-import { profileSubtabHref } from './router.js?v=15';
+  computeTradeAndComboSynergy,
+} from './profiles.js?v=16';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=16';
+import { renderOperatorIcon } from './operators.js?v=16';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=16';
+import { profileSubtabHref } from './router.js?v=16';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -123,6 +124,8 @@ export function renderProfilesView(container, args) {
     onSetSeason,
     onInspectMatch,
     onOpenPlayerHeatmap,
+    onOpenFirstDeathsHeatmap,
+    onShareProfileCard,
     onPickFolder,
     onSyncLiveRank,
     onOpenCloud,
@@ -171,6 +174,7 @@ export function renderProfilesView(container, args) {
   const sessionInfo = computeRankedSessions(allCcGames);
   const squadInfo = computeSquadChemistry(dataset, activeProfileObj, ccDetailsMap, allCcGames);
   const radarInfo = evaluateCheaterRadar(dataset, activeProfileObj, allCcGames, ccDetailsMap, state.banCache?.byProfileId || {});
+  const synergyInfo = computeTradeAndComboSynergy(dataset, activeProfileObj, { seasonFilter });
 
   const subTab = state.profileSubTab;
   const qFilter = state.profileQueueFilter;
@@ -258,6 +262,7 @@ export function renderProfilesView(container, args) {
               ? `<button class="btn btn-sm btn-primary" id="prof-sync-rank" ${state.rankSyncing ? 'disabled' : ''}>${state.rankSyncing ? 'Syncing…' : 'Refresh Live Rank'}</button>`
               : `<button class="btn btn-sm btn-primary" id="prof-open-cloud">Connect Live Rank</button>`}
             <button class="btn btn-sm" id="prof-pin-toggle">${isPinned ? '★ Tracked' : '☆ Track'}</button>
+            ${(profile.found || activeLiveRanks.length > 0) ? `<button class="btn btn-sm btn-ghost" id="prof-share-card" title="Generate Discord-ready Season Flex PNG card">Share Card</button>` : ''}
             ${profile.found ? `<button class="btn btn-sm btn-ghost" id="prof-open-hm">Heatmap</button>` : ''}
           </div>
         </div>
@@ -290,7 +295,7 @@ export function renderProfilesView(container, args) {
     ${subTab === 'ranked'
       ? renderRankedAndRpTab(profile, activeLiveRanks, allCcGames, state, qFilter, sessionInfo)
       : subTab === 'squad'
-        ? renderSquadAndRadarTab(activeProfileObj, squadInfo, radarInfo, state, cloudConnected, allCcGames)
+        ? renderSquadAndRadarTab(activeProfileObj, squadInfo, radarInfo, synergyInfo, state, cloudConnected, allCcGames)
         : !profile.found
           ? renderNoReplaysCard(activeProfileObj, dataset, seasonFilter)
           : subTab === 'dna'
@@ -354,6 +359,14 @@ export function renderProfilesView(container, args) {
     onSyncLiveRank?.(allProfileHandles(activeProfileObj));
   });
   container.querySelector('#prof-open-hm')?.addEventListener('click', () => onOpenPlayerHeatmap(activeProfileObj));
+  container.querySelector('#prof-share-card')?.addEventListener('click', () => {
+    onShareProfileCard?.(activeProfileObj, profile, activeLiveRanks);
+  });
+  container.querySelectorAll('[data-open-fd-hm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      onOpenFirstDeathsHeatmap?.(activeProfileObj, btn.dataset.openFdHm || synergyInfo.topFirstDeathMap || null);
+    });
+  });
   container.querySelector('#prof-pin-toggle')?.addEventListener('click', () => {
     if (isPinned) onRemoveTracked(activeProfileObj.name);
     else onAddTracked(activeProfileObj.name);
@@ -1077,7 +1090,7 @@ function renderRankedAndRpTab(p, activeLiveRanks, allCcGames, state, qFilter, se
   `;
 }
 
-function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, state, cloudConnected, allCcGames) {
+function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, synergyInfo, state, cloudConnected, allCcGames) {
   const banCache = state.banCache || { byProfileId: {}, timeline: null, lastScanAt: null };
   const scannedPlayers = Object.keys(banCache.byProfileId || {}).length;
   const tl = banCache.timeline;
@@ -1284,6 +1297,108 @@ function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, state, cloudCo
                       <td class="num" style="color:var(--text-secondary)">${op.peerKd.toFixed(2)}</td>
                     </tr>
                   `).join('') || '<tr><td colspan="6" class="empty-state">No repeat opponents encountered in 2+ matches yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Trade & Entry Synergy Matrix (#6) -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Trade &amp; Entry Synergy Matrix</h2>
+          <div class="panel-sub">Who trades your deaths within 5s, winning duo operator combos, and First Death peek analysis (${synergyInfo.totalRounds} replay rounds)</div>
+        </div>
+        ${synergyInfo.totalFirstDeaths > 0 ? `
+          <button class="btn btn-sm btn-atk-soft" data-open-fd-hm="${esc(synergyInfo.topFirstDeathMap || '')}" title="Open Heatmaps filtered strictly to your Opening / First Deaths">
+            First Deaths Heatmap ↗
+          </button>
+        ` : ''}
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
+          <div class="kpi-card">
+            <div class="kpi-label">My Deaths Traded</div>
+            <div class="kpi-value" style="color:${synergyInfo.myDeathTradeRate >= 35 ? 'var(--good)' : 'var(--text-primary)'}">${synergyInfo.totalMyDeaths ? `${synergyInfo.myDeathTradeRate.toFixed(0)}%` : '—'}</div>
+            <div class="kpi-sub">${synergyInfo.totalMyDeathsTraded} of ${synergyInfo.totalMyDeaths} deaths avenged ≤5s</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Teammates Traded</div>
+            <div class="kpi-value" style="color:var(--def)">${synergyInfo.totalMyTrades}</div>
+            <div class="kpi-sub">Refrag kills within 5s</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Entry Duels (FK/FD)</div>
+            <div class="kpi-value" style="color:${synergyInfo.totalFirstKills >= synergyInfo.totalFirstDeaths ? 'var(--good)' : 'var(--bad)'}">${synergyInfo.totalFirstKills} / ${synergyInfo.totalFirstDeaths}</div>
+            <div class="kpi-sub">${synergyInfo.totalFirstKills - synergyInfo.totalFirstDeaths >= 0 ? '+' : ''}${synergyInfo.totalFirstKills - synergyInfo.totalFirstDeaths} net opening duels</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Riskiest Entry Map</div>
+            <div class="kpi-value" style="font-size:17px;line-height:1.35">${synergyInfo.firstDeathsByMap[0] ? esc(synergyInfo.firstDeathsByMap[0].canonMap) : '—'}</div>
+            <div class="kpi-sub">${synergyInfo.firstDeathsByMap[0] ? `${synergyInfo.firstDeathsByMap[0].firstDeaths} First Deaths (${synergyInfo.firstDeathsByMap[0].fdPct.toFixed(0)}% of rnds)` : 'No First Deaths logged'}</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px">Teammate Trade Network (≤5s)</div>
+            <div class="table-wrap" style="max-height:280px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Teammate</th>
+                    <th class="num">Traded You</th>
+                    <th class="num">Rate</th>
+                    <th class="num">You Traded</th>
+                    <th class="num">Rate</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${synergyInfo.tradePeers.map((tp) => `
+                    <tr>
+                      <td><strong>${esc(tp.username)}</strong></td>
+                      <td class="num" style="color:${tp.theyTradedMe > 0 ? 'var(--good)' : 'var(--text-muted)'}">${tp.theyTradedMe}</td>
+                      <td class="num" style="color:var(--text-secondary)">${tp.myDeathsWith ? `${tp.theyTradeRate.toFixed(0)}%` : '—'}</td>
+                      <td class="num" style="color:${tp.iTradedThem > 0 ? 'var(--def)' : 'var(--text-muted)'}">${tp.iTradedThem}</td>
+                      <td class="num" style="color:var(--text-secondary)">${tp.theirDeathsWith ? `${tp.iTradeRate.toFixed(0)}%` : '—'}</td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="5" class="empty-state">Import .rec replays to compute teammate trade rates.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px">Top Winning Duo Operator Combos</div>
+            <div class="table-wrap" style="max-height:280px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Combo (You + Mate)</th>
+                    <th>Side</th>
+                    <th class="num">Rounds</th>
+                    <th class="num">Win %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${synergyInfo.topCombos.map((c) => `
+                    <tr>
+                      <td>
+                        <div class="op-cell">
+                          ${renderOperatorIcon(c.myOp, 18)}<strong>${esc(c.myOp)}</strong>
+                          <span style="color:var(--text-muted)">+</span>
+                          ${renderOperatorIcon(c.mateOp, 18)}<span>${esc(c.mateOp)}</span>
+                        </div>
+                        ${c.topMate ? `<div class="mono" style="font-size:10px;color:var(--text-muted)">w/ ${esc(c.topMate)}</div>` : ''}
+                      </td>
+                      <td><span class="tag ${c.side === 'attack' ? 'tag-atk' : 'tag-def'}">${c.side === 'attack' ? 'ATK' : 'DEF'}</span></td>
+                      <td class="num">${c.rounds}</td>
+                      <td class="num" style="color:${c.winPct >= 60 ? 'var(--good)' : c.winPct <= 40 ? 'var(--bad)' : 'var(--text-primary)'}">${c.winPct.toFixed(0)}%</td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="4" class="empty-state">Play 2+ replay rounds with a squadmate to surface duo operator combos.</td></tr>'}
                 </tbody>
               </table>
             </div>

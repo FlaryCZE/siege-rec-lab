@@ -5,6 +5,7 @@
 export const VALID_TABS = [
   'matchlog',
   'profiles',
+  'compare',
   'overview',
   'heatmap',
   'replay',
@@ -15,6 +16,7 @@ export const VALID_TABS = [
 ];
 
 export const VALID_PROFILE_SUBTABS = ['overview', 'ranked', 'squad', 'dna'];
+export const VALID_COMPARE_SUBTABS = ['h2h', 'bans'];
 
 const ANALYSIS_TABS = new Set(['overview', 'heatmap', 'replay', 'weapons', 'pacing', 'intel']);
 
@@ -23,6 +25,8 @@ const TAB_ALIASES = {
   matches: 'matchlog',
   'match-log': 'matchlog',
   profile: 'profiles',
+  h2h: 'compare',
+  'head-to-head': 'compare',
   heatmaps: 'heatmap',
   '2d-replay': 'replay',
   '2d': 'replay',
@@ -37,17 +41,27 @@ const SUBTAB_ALIASES = {
   radar: 'squad',
   cheaters: 'squad',
   chemistry: 'squad',
+  synergy: 'squad',
   combat: 'dna',
+};
+
+const COMPARE_SUBTAB_ALIASES = {
+  veto: 'bans',
+  'map-bans': 'bans',
+  maps: 'bans',
+  players: 'h2h',
+  seasons: 'h2h',
 };
 
 const TAB_TITLES = {
   matchlog: 'Match Log',
   profiles: 'Profiles',
+  compare: 'Compare & Map Bans',
   overview: 'Overview',
   heatmap: 'Heatmaps',
   replay: '2D Replay',
   weapons: 'Weapons',
-  pacing: 'Pacing',
+  pacing: 'Pacing & Swings',
   intel: 'Intel',
   info: 'Info',
 };
@@ -83,14 +97,23 @@ export function parseHashRoute(rawHash) {
   let tab = VALID_TABS.includes(rawTab) ? rawTab : (TAB_ALIASES[rawTab] || 'matchlog');
   let profile = null;
   let profileSubTab = null;
+  let compareSubTab = null;
 
-  // Shorthand aliases straight to profile sub-tabs
+  // Shorthand aliases straight to profile or compare sub-tabs
   if (rawTab === 'radar' || rawTab === 'squad') {
     tab = 'profiles';
     profileSubTab = 'squad';
   } else if (rawTab === 'rp' || rawTab === 'ranked') {
     tab = 'profiles';
     profileSubTab = 'ranked';
+  } else if (rawTab === 'bans' || rawTab === 'veto' || rawTab === 'map-bans') {
+    tab = 'compare';
+    compareSubTab = 'bans';
+  } else if (tab === 'compare') {
+    const seg1Lower = (segments[1] || '').toLowerCase();
+    compareSubTab = VALID_COMPARE_SUBTABS.includes(seg1Lower)
+      ? seg1Lower
+      : (COMPARE_SUBTAB_ALIASES[seg1Lower] || 'h2h');
   } else if (tab === 'profiles') {
     if (segments[1]) {
       const seg1Lower = segments[1].toLowerCase();
@@ -118,6 +141,8 @@ export function parseHashRoute(rawHash) {
   const side = sideRaw === 'attack' || sideRaw === 'defense' ? sideRaw : 'all';
   const player = params.get('player') || 'all';
   const round = params.get('round') || null;
+  const tRaw = params.get('t');
+  const replayTime = tRaw !== null && Number.isFinite(Number(tRaw)) ? Math.max(0, Number(tRaw)) : null;
   const scoreboardId = params.get('sb') || null;
   const modalRaw = (params.get('modal') || '').toLowerCase();
   const modal = modalRaw === 'cloud' || modalRaw === 'import' ? modalRaw : null;
@@ -126,11 +151,13 @@ export function parseHashRoute(rawHash) {
     tab,
     profile,
     profileSubTab,
+    compareSubTab,
     season,
     match,
     side,
     player,
     round,
+    replayTime,
     scoreboardId,
     modal,
     isEmptyHash: !pathPart && !queryPart,
@@ -154,6 +181,9 @@ export function buildHashFromState(state, overlay = null) {
     } else if (sub !== 'overview') {
       path = `/profiles/${sub}`;
     }
+  } else if (tab === 'compare') {
+    const cSub = state?.compare?.subTab === 'bans' ? 'bans' : 'h2h';
+    path = cSub === 'bans' ? '/compare/bans' : '/compare';
   }
 
   const params = new URLSearchParams();
@@ -202,6 +232,9 @@ export function buildPageTitle(state, overlay = null) {
     if (prof && sub && state?.profileSubTab !== 'overview') return `${prof} · ${sub} · ${base}`;
     if (prof) return `${prof} · ${base}`;
   }
+  if (tab === 'compare') {
+    return state?.compare?.subTab === 'bans' ? `Map Ban Assistant · ${base}` : `Head-to-Head Compare · ${base}`;
+  }
   const label = TAB_TITLES[tab] || 'Match Log';
   return `${label} · ${base}`;
 }
@@ -214,6 +247,17 @@ export function profileSubtabHref(profileName, subTab = 'overview', seasonFilter
     activeTab: 'profiles',
     activeProfile: profileName,
     profileSubTab: subTab,
+    seasonFilter,
+  });
+}
+
+/**
+ * Build an href sublink for Compare sub-tabs ("h2h" | "bans").
+ */
+export function compareSubtabHref(subTab = 'h2h', seasonFilter = 'all') {
+  return buildHashFromState({
+    activeTab: 'compare',
+    compare: { subTab },
     seasonFilter,
   });
 }

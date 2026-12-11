@@ -46,9 +46,49 @@ function validId(id) {
   return typeof id === 'string' && /^[1-9][0-9]{16,19}$/.test(id) && BigInt(id) <= 18446744073709551615n;
 }
 
+// Store base64 text in pieces below the D1 row limit. The browser handles gzip and
+// base64 conversion to keep binary arrays off the Worker's free CPU budget.
+const partSize = 768 * 1024;
+const encodedLimit = 8 * 1024 * 1024; // 6 MiB of compressed data
+const trialBudget = 256 * 1024 * 1024; // 192 MiB compressed, shared by all trial teams
+
+async function trialPut(req, db, sql, team, id, previous, conflict) {
+  const size = Number(req.headers.get('content-length'));
+  check(size > 0 && size <= encodedLimit && req.headers.get('content-type') === 'text/plain',
+    413, 'Trial replay limit is 6 MiB compressed. Larger matches can be reviewed locally.');
+  const data = await req.text();
+  check(data.length === size && data.length % 4 === 0 && data.startsWith('H4sI') &&
+    !/[^A-Za-z0-9+/=]/.test(data), 400, 'Invalid replay encoding.');
+  const version = uuid();
+  const space = '(SELECT COALESCE(SUM(bytes),0) FROM replay_parts WHERE NOT (team=? AND game=?)) <= ?';
+  const budget = trialBudget - size;
+  // D1 executes a batch as one transaction. If the version guard fails, every
+  // following statement is a no-op. A failed insert rolls the entire batch back.
+  const statements = [
+    previous
+      ? sql('UPDATE games SET version=? WHERE team=? AND id=? AND version=? AND ' + space,
+          version,team,id,previous.version,team,id,budget)
+      : sql('INSERT OR IGNORE INTO games SELECT ?,?,? WHERE ' + space,team,id,version,team,id,budget),
+    sql('DELETE FROM replay_parts WHERE team=? AND game=? AND EXISTS (SELECT 1 FROM games WHERE team=? AND id=? AND version=?)',
+      team,id,team,id,version),
+  ];
+  for (let offset=0; offset<size; offset+=partSize) {
+    statements.push(sql('INSERT INTO replay_parts SELECT team,id,version,?,?,? FROM games WHERE team=? AND id=? AND version=?',
+      offset/partSize,Math.min(partSize,size-offset),data.slice(offset,offset+partSize),team,id,version));
+  }
+  const [result] = await db.batch(statements);
+  if (!result.meta.changes) {
+    const actual = await sql('SELECT version FROM games WHERE team=? AND id=?',team,id).first();
+    check(actual?.version === previous?.version,409,conflict);
+    check(false,413,'Shared trial storage is full. Remove older replays or review locally.');
+  }
+  return { version };
+}
+
 async function route(req, env) {
   const db = env.TEAM_DB, bucket = env.REPLAY_BUCKET;
-  check(db && bucket && env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY, 503, 'Teams unavailable.');
+  const trial = env.REPLAY_STORAGE === 'd1';
+  check(db && (trial || bucket) && env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY, 503, 'Teams unavailable.');
   const { uid, discordId } = await account(req, env);
   const sql = (query, ...values) => db.prepare(query).bind(...values);
   const rows = async (...args) => (await sql(...args).all()).results;
@@ -56,12 +96,14 @@ async function route(req, env) {
   const method = req.method;
   const now = Date.now();
 
+  const mayCreate = async () => !trial || !!await sql('SELECT 1 FROM trial_creators WHERE discord_id=?',discordId).first();
   if (path === '/teams' && method === 'GET') {
     const teams = await rows('SELECT t.id,t.name,m.role FROM teams t JOIN members m ON m.team=t.id WHERE m.uid=? AND m.discord_id=? ORDER BY t.name', uid, discordId);
     const invites = await rows('SELECT t.id,t.name,i.role,i.expires FROM teams t JOIN invites i ON i.team=t.id WHERE i.discord_id=? AND i.expires>?', discordId, now);
-    return { discordId, teams, invites };
+    return { discordId, teams, invites, canCreate:await mayCreate() };
   }
   if (path === '/teams' && method === 'POST') {
+    check(await mayCreate(),403,'Shared team creation is restricted during this trial.');
     const { name } = await body(req);
     check(typeof name === 'string' && name.trim() && name.length <= 60);
     const id = uuid();
@@ -92,7 +134,8 @@ async function route(req, env) {
     const games = await rows('SELECT id,version FROM games WHERE team=?', team);
     const members = owner ? await rows('SELECT uid,discord_id AS discordId,role FROM members WHERE team=?', team) : [];
     const invites = owner ? await rows('SELECT id,discord_id AS discordId,role,expires FROM invites WHERE team=? AND expires>?', team, now) : [];
-    return { games, members, invites, role: member.role };
+    const used = trial ? await sql('SELECT COALESCE(SUM(bytes),0) AS bytes FROM replay_parts').first() : null;
+    return { games, members, invites, role:member.role, trial, usage:used ? {bytes:used.bytes,limit:trialBudget} : null };
   }
 
   if (section === 'members' || section === 'invites') {
@@ -120,6 +163,13 @@ async function route(req, env) {
     const oldKey = previous && objectKey(team, id, previous.version);
     if (method === 'GET') {
       check(previous, 404, 'Replay unavailable.');
+      if (trial) {
+        const parts = await rows('SELECT payload FROM replay_parts WHERE team=? AND game=? AND version=? ORDER BY part',team,id,previous.version);
+        check(parts.length,409,'Replay changed. Refresh and retry.');
+        return new Response(parts.map(p=>p.payload).join(''), {
+          headers:{ 'Content-Type':'text/plain', 'X-Version':previous.version },
+        });
+      }
       const object = await bucket.get(oldKey);
       check(object, 404, 'Replay unavailable.');
       return new Response(object.body, { headers: { 'Content-Type': 'application/gzip', 'X-Version': previous.version } });
@@ -130,10 +180,11 @@ async function route(req, env) {
     if (method === 'DELETE' && previous) {
       const removed = await sql('DELETE FROM games WHERE team=? AND id=? AND version=?', team, id, previous.version).run();
       check(removed.meta.changes, 409, conflict);
-      await bucket.delete(oldKey);
+      if (!trial) await bucket.delete(oldKey);
       return { ok: true };
     }
     if (method === 'PUT') {
+      if (trial) return trialPut(req,db,sql,team,id,previous,conflict);
       const size = Number(req.headers.get('content-length'));
       check(size > 0 && size <= maxBytes && req.headers.get('content-type') === 'application/gzip', 413, 'Expected a gzip replay up to 16 MiB.');
       const version = uuid();

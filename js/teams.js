@@ -136,9 +136,10 @@ function render() {
       <div class="team-tools">${button('create','Create team',primary)}${button('demo','Explore sample team')}</div></section>`;
     return;
   }
+  const usage = info.usage ? '<p class="team-note">Shared trial · ' + (info.usage.bytes * 0.75 / 1048576).toFixed(1) + ' of 192 MiB used across all teams · 6 MiB per compressed replay · Refresh to update</p>' : '';
   const nav = `<nav class="team-tabs">${tabs.filter(t => t !== 'Members' || !current.demo).map(t =>
     `<button type="button" data-action="tab" data-id="${t}" aria-pressed="${!selected && t === tab}">${t}</button>`).join('')}</nav>`;
-  root.innerHTML = header + nav + '<div id="content"></div>';
+  root.innerHTML = header + usage + nav + '<div id="content"></div>';
   const content = $('content');
   if (selected) return review(content);
   if (tab === 'Members') {
@@ -273,9 +274,9 @@ async function click(action,id) {
     case 'demo': return preview();
     case 'create':
       return modal('Create team','new-team',`<label>Team name<input name="name" maxlength="60" required></label>
-        <label>Storage<select name="mode">${shared ? '<option value="shared">Shared · invite teammates</option>' : ''}
+        <label>Storage<select name="mode">${shared && account.canCreate ? '<option value="shared">Shared · invite teammates</option>' : ''}
         <option value="local">Local · this browser only</option></select></label>
-        <p class="team-note">${shared ? 'Local and shared team libraries are independent.' : configured ? 'Sign in first to create a shared team.' : 'Shared teams require backend configuration.'}</p>`,'Create team');
+        <p class="team-note">${shared && !account.canCreate ? 'Only the trial owner can create shared teams. Accept an invitation to join one.' : shared ? 'Local and shared team libraries are independent.' : configured ? 'Sign in first to create a shared team.' : 'Shared teams require backend configuration.'}</p>`,'Create team');
     case 'join': await shared.join(id); return refresh(id);
     case 'remove':
     case 'cancel-invite':

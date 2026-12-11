@@ -22,3 +22,12 @@ CREATE TABLE IF NOT EXISTS games (
   id TEXT NOT NULL, version TEXT NOT NULL,
   PRIMARY KEY(team,id)
 );
+
+-- Free, invite-only trial. Keep the creator allowlist in D1, outside the public repo.
+CREATE TABLE IF NOT EXISTS trial_creators (discord_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS replay_parts (
+  team TEXT NOT NULL, game TEXT NOT NULL, version TEXT NOT NULL,
+  part INTEGER NOT NULL, bytes INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY(team, game, part),
+  FOREIGN KEY(team, game) REFERENCES games(team, id) ON DELETE CASCADE
+);

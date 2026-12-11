@@ -94,11 +94,12 @@ export const localStore = {
 
 // The access token stays in this closure. Reloading ends the local session.
 export function sharedStore(token) {
+  const trialTeams = new Set();
   async function request(path, method = 'GET', data, version) {
     const headers = { Authorization: 'Bearer ' + token };
     if (version) headers['X-Version'] = version;
     const binary = data instanceof Blob;
-    if (data) headers['Content-Type'] = binary ? 'application/gzip' : 'application/json';
+    if (data) headers['Content-Type'] = binary ? data.type : 'application/json';
     const response = await fetch(config.api + '/teams' + path, {
       method, headers, body: binary ? data : JSON.stringify(data), cache: 'no-store', redirect: 'error',
     });
@@ -118,19 +119,41 @@ export function sharedStore(token) {
     async load(workspace, cached = []) {
       const prefix = '/' + workspace;
       const info = await request(prefix);
+      if (info.trial) trialTeams.add(workspace);
+      else trialTeams.delete(workspace);
       const games = [];
       for (const { id, version } of info.games) {
         const previous = cached.find(g => g.id === id && g.version === version);
         if (previous) { games.push(previous); continue; }
         const res = await request(prefix + '/games/' + id);
-        games.push(await unpack(await res.blob(), id, res.headers.get('X-Version')));
+        let blob;
+        if (info.trial) {
+          const encoded = await res.text();
+          const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded)
+            : Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+          blob = new Blob([bytes],{type:'application/gzip'});
+        } else blob = await res.blob();
+        games.push(await unpack(blob, id, res.headers.get('X-Version')));
       }
       return { ...info, games };
     },
     async write(workspace, game, remove = false) {
       const path = '/' + workspace + '/games/' + game.id;
-      const result = await request(path, remove ? 'DELETE' : 'PUT',
-        remove ? undefined : await pack(game), game.version || 'new');
+      let data;
+      if (!remove) {
+        data = await pack(game);
+        if (trialTeams.has(workspace)) {
+          if (data.size > 6 * 1024 * 1024) throw Error('Trial limit is 6 MiB compressed per match. Use a local team for larger matches.');
+          const bytes = new Uint8Array(await data.arrayBuffer());
+          let str = '';
+          if (bytes.toBase64) str = bytes.toBase64();
+          else {
+            for (let i=0;i<bytes.length;i+=24576) str += btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+          }
+          data = new Blob([str],{type:'text/plain'});
+        }
+      }
+      const result = await request(path, remove ? 'DELETE' : 'PUT',data,game.version || 'new');
       return result.version;
     },
   };

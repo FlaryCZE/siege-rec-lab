@@ -9,7 +9,19 @@ Open **Teams** from the Individual sidebar or visit `teams.html`. Use **Explore 
 
 Local data is never copied to a shared team automatically. To move a match, import the original files again in the shared team. Team mode uses no ranked API, stats.cc enrichment or legacy sync. Imports contain decoded telemetry and player identities. Share only with intended viewers. Removing access blocks future requests and cannot recall data already downloaded. Refresh to see changes. Signing out clears the app's in-memory access token. Reloading or expiry requires a new sign-in.
 
-## Configure a private deployment
+## D1-only shared trial
+
+The [Teams trial](https://siege-rec-lab-teams.pages.dev/) runs on a separate Pages origin. The homepage and synthetic demo are public. The API checks Supabase Discord sessions and D1 membership. The owner allowlist only controls creation of shared teams. Other users can use local mode and accept invites.
+
+1. Follow the Discord provider setup below. For this build set the Supabase Site URL to the trial origin **with a trailing slash**. The app returns to the root, not `/teams.html`.
+2. Apply `worker/teams.sql` to an empty D1 database. In the private D1 console run `INSERT OR IGNORE INTO trial_creators(discord_id) VALUES ('YOUR_NUMERIC_USER_ID');` using the intended owner’s Discord ID as text. Never commit personal IDs.
+3. Create a Cloudflare Pages direct upload project and bind its production D1 database as `TEAM_DB` before deployment. No R2 subscription is needed.
+4. Set `APP_ORIGIN` to the exact HTTPS project origin without a trailing slash, `SUPABASE_URL` to the Supabase project origin, and `SUPABASE_PUBLISHABLE_KEY` to the public key. Run `node scripts/build-team-trial.mjs <fresh-directory>`. Zip only the contents of the new directory, including `_worker.js`, `_routes.json` and `_headers`. Upload that ZIP as the Pages production deployment. Git pushes do not publish this trial.
+5. Check that `/teams` rejects signed-out requests, then try **Continue with Discord** at the site root. The allowlisted owner should see **Shared** under **New team**. Check uploads, invitations, revocation and deletion with a second account before relying on the trial for scrims.
+
+Trial replays are gzip-compressed, base64-encoded and split into 768 KiB text parts. The cap is 6 MiB compressed per match and 192 MiB compressed across the trial. Updates and parts commit together. Deleting a game cascades to its parts. Keep the original .rec files. Browser memory, daily request limits and Worker CPU can still constrain large libraries. Do not switch a populated D1 trial to R2 without migrating the replay payloads.
+
+## Standalone Worker with R2 (optional alternative)
 
 Leave `js/team-config.js` empty for local-only use. The private Worker runs independently of the individual Worker. Never point team traffic at the legacy API. Its existing public reads remain unchanged.
 
@@ -29,11 +41,11 @@ npx wrangler deploy --config wrangler.teams.toml
 4. In `js/team-config.js`, set `api` to that Worker's HTTPS origin, `supabase` to the same Supabase project URL and `publishableKey` to the same public key. Omit trailing slashes. Never include a service role or secret key. Serve the static files at the configured origin using HTTPS. Use a dedicated origin for the app. No frontend build is required.
 5. Verify with separate accounts. Check that the signed-out API returns 401, an unrelated account gets 403, a viewer can review but cannot save, and a removed account loses access on refresh. Check the Discord redirect and invitation acceptance, replay upload and deletion against real storage before inviting a roster.
 
-The Worker asks Supabase Auth to verify the bearer token for each request. D1 stores memberships, invitations and replay versions. Discord IDs are stored as text. Teams does not store emails in D1. R2 holds gzip-compressed match JSON under server-generated team and version IDs. Conflicting writes return 409. Refresh before retrying. Each replay is limited to 64 MiB decoded and 16 MiB compressed for shared uploads. The client loads the entire selected team into memory. This initial version is for small trusted team trials. Evaluate upload quotas, rate limits, orphaned-object cleanup, retention, privacy and the outstanding commercial rollout requirements before public signup. Billing, ranked account migration and production hosting are separate milestones.
+The Worker asks Supabase Auth to verify the bearer token for each request. D1 stores memberships, invitations and replay versions. Discord IDs are stored as text. Teams does not store emails in D1. R2 holds gzip-compressed match JSON under server-generated team and version IDs. Conflicting writes return 409. Refresh before retrying. Each replay is limited to 64 MiB decoded and 16 MiB compressed for R2 uploads. The client loads the entire selected team into memory. This initial version is for small trusted team trials. Evaluate upload quotas, rate limits, orphaned-object cleanup, retention, privacy and the outstanding commercial rollout requirements before public signup. Billing, ranked account migration and production hosting are separate milestones.
 
 ## Verification
 
-Run the following with a recent Node version supporting `node:sqlite`. The team test uses actual SQLite statements, stubbed Supabase identities and in-memory R2.
+Run the following with a recent Node version supporting `node:sqlite`. The team test uses actual SQLite statements, stubbed Supabase identities, D1 replay parts and in-memory R2.
 
 ```sh
 node tests/test_pipeline.mjs

@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=18';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=18';
-import { createDemoDataset } from './sample-data.js?v=18';
-import { computeAnalytics } from './analytics.js?v=18';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=19';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=19';
+import { createDemoDataset } from './sample-data.js?v=19';
+import { computeAnalytics } from './analytics.js?v=19';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,7 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=18';
+} from './storage.js?v=19';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,21 +20,22 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=18';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=18';
-import { renderMatchLogView } from './render-matchlog.js?v=18';
-import { renderProfilesView } from './render-profiles.js?v=18';
-import { renderOverview } from './render-overview.js?v=18';
-import { renderHeatmapView } from './render-heatmap.js?v=18';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=18';
-import { renderWeaponsView } from './render-weapons.js?v=18';
-import { renderPacingView } from './render-pacing.js?v=18';
-import { renderIntelView } from './render-intel.js?v=18';
-import { renderInfoView } from './render-info.js?v=18';
-import { renderCompareView } from './render-compare.js?v=18';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=18';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=18';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=18';
+} from './cloud.js?v=19';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=19';
+import { renderHomeView } from './render-home.js?v=19';
+import { renderMatchLogView } from './render-matchlog.js?v=19';
+import { renderProfilesView } from './render-profiles.js?v=19';
+import { renderOverview } from './render-overview.js?v=19';
+import { renderHeatmapView } from './render-heatmap.js?v=19';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=19';
+import { renderWeaponsView } from './render-weapons.js?v=19';
+import { renderPacingView } from './render-pacing.js?v=19';
+import { renderIntelView } from './render-intel.js?v=19';
+import { renderInfoView } from './render-info.js?v=19';
+import { renderCompareView } from './render-compare.js?v=19';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=19';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=19';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=19';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -44,7 +45,7 @@ const state = {
   rawDataset: emptyDataset(), // Pure .rec rounds (saved locally & synced to cloud)
   dataset: emptyDataset(),    // Enriched dataset (with missing disconnected rounds filled from stats.cc)
   isDemo: false,
-  activeTab: 'matchlog',
+  activeTab: 'home',
   seasonFilter: 'all',
   matchFilter: 'all',
   sideFilter: 'all',
@@ -153,7 +154,7 @@ function syncNavTabHrefs() {
   });
   const brand = document.getElementById('brand-home');
   if (brand && brand.tagName === 'A') {
-    brand.setAttribute('href', buildHashFromState({ ...state, activeTab: 'matchlog' }));
+    brand.setAttribute('href', buildHashFromState({ ...state, activeTab: 'home' }));
   }
 }
 
@@ -1020,6 +1021,7 @@ function renderActiveView() {
   if (exportCsvBtn) exportCsvBtn.style.display = showBar ? 'inline-flex' : 'none';
 
   const TAB_TITLES = {
+    home: 'Home',
     matchlog: 'Match Log',
     profiles: 'Player Profiles',
     compare: 'Compare & Map Bans',
@@ -1051,7 +1053,36 @@ function renderActiveView() {
   const container = document.getElementById(`view-${state.activeTab}`);
   if (!container) return;
 
-  if (state.activeTab === 'matchlog') {
+  if (state.activeTab === 'home') {
+    renderHomeView(container, {
+      dataset: state.dataset,
+      state,
+      getDisplayName,
+      onNavigate: (target) => {
+        closeOverlaySilently();
+        if (target === 'bans') {
+          state.activeTab = 'compare';
+          state.compare.subTab = 'bans';
+        } else {
+          state.activeTab = target;
+        }
+        syncRoute({ push: true });
+        renderActiveView();
+      },
+      onOpenProfile: openProfile,
+      onOpenReplay: openReplay,
+      onInspectMatch: inspectMatch,
+      onOpenStatsCcMatch: openStatsCcMatch,
+      onUploadReplayForMatch: openUploadForMatch,
+      onShareProfileCard: handleShareProfileCard,
+      onOpenImport: openModal,
+      onPickFolder: pickFolder,
+      onPickRecFiles: pickRecFiles,
+      onOpenCloud: openCloudModal,
+      onLoadDemo: () => setDataset(createDemoDataset(), true, false),
+      onSyncLiveRank: (handles) => handleSyncLiveRanks(handles),
+    });
+  } else if (state.activeTab === 'matchlog') {
     renderMatchLogView(container, {
       dataset: state.dataset,
       state,
@@ -1557,7 +1588,7 @@ async function initUI() {
     e.preventDefault();
     setSidebarOpen(false);
     closeOverlaySilently();
-    state.activeTab = 'matchlog';
+    state.activeTab = 'home';
     syncRoute({ push: true });
     renderActiveView();
   });

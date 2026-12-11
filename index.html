@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=18" />
-  <script src="./wasm/wasm_exec.js?v=18"></script>
+  <link rel="stylesheet" href="./styles.css?v=19" />
+  <script src="./wasm/wasm_exec.js?v=19"></script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -18,7 +18,7 @@
 
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="sidebar-brand">
-        <a class="brand" href="#/matchlog" id="brand-home">
+        <a class="brand" href="#/home" id="brand-home">
           <div class="brand-mark" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
               <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#f59e0b" stroke-width="1.9" />
@@ -37,7 +37,11 @@
       <nav class="sidebar-nav" aria-label="Analytics sections">
         <div class="nav-group">
           <div class="nav-group-label">Tracker</div>
-          <a class="tab-btn active" href="#/matchlog" data-tab="matchlog">
+          <a class="tab-btn active" href="#/home" data-tab="home">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+            <span>Home</span>
+          </a>
+          <a class="tab-btn" href="#/matchlog" data-tab="matchlog">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
             <span>Match Log</span>
           </a>
@@ -113,7 +117,7 @@
           <button class="mobile-nav-btn" id="btn-mobile-nav" aria-label="Open navigation">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
-          <div class="workspace-title" id="workspace-title">Match Log</div>
+          <div class="workspace-title" id="workspace-title">Home</div>
 
           <!-- Contextual Telemetry Scope Controls (visible only on Overview / Heatmaps / 2D Replay / Weapons / Pacing / Intel) -->
           <div class="analysis-toolbar" id="analysis-toolbar" style="display:none" aria-label="Match telemetry filters">
@@ -143,7 +147,8 @@
           <button class="btn btn-sm" id="btn-banner-clear">Clear Demo</button>
         </section>
 
-        <section class="view-section active" id="view-matchlog"></section>
+        <section class="view-section active" id="view-home"></section>
+        <section class="view-section" id="view-matchlog"></section>
         <section class="view-section" id="view-profiles"></section>
         <section class="view-section" id="view-compare"></section>
         <section class="view-section" id="view-overview"></section>
@@ -361,6 +366,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=18"></script>
+  <script type="module" src="./js/app.js?v=19"></script>
 </body>
 </html>

@@ -343,7 +343,7 @@ console.log('✓ CSV parser verified');
   // Hash Sublink Router tests (including Compare & Map Bans #4/#5)
   const { parseHashRoute, buildHashFromState, buildPageTitle, profileSubtabHref, compareSubtabHref } = await import('../js/router.js');
   const rDefault = parseHashRoute('');
-  assert.equal(rDefault.tab, 'matchlog');
+  assert.equal(rDefault.tab, 'home');
   assert.equal(rDefault.isEmptyHash, true);
 
   const rProf = parseHashRoute('#/profiles/Flary.RJCT/ranked?season=Y11S4');

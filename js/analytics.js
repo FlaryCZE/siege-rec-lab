@@ -1,7 +1,7 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
-import { detectBombSite } from './map-blueprints.js?v=18';
+import { detectBombSite } from './map-blueprints.js?v=19';
 
 export function getPhaseBounds(round) {
   let prepStart = 0;

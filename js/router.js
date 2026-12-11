@@ -3,6 +3,7 @@
 // and proper browser Back / Forward history without ever breaking on page refresh.
 
 export const VALID_TABS = [
+  'home',
   'matchlog',
   'profiles',
   'compare',
@@ -21,7 +22,9 @@ export const VALID_COMPARE_SUBTABS = ['h2h', 'bans'];
 const ANALYSIS_TABS = new Set(['overview', 'heatmap', 'replay', 'weapons', 'pacing', 'intel']);
 
 const TAB_ALIASES = {
-  '': 'matchlog',
+  '': 'home',
+  dashboard: 'home',
+  hub: 'home',
   matches: 'matchlog',
   'match-log': 'matchlog',
   profile: 'profiles',
@@ -54,6 +57,7 @@ const COMPARE_SUBTAB_ALIASES = {
 };
 
 const TAB_TITLES = {
+  home: 'Home',
   matchlog: 'Match Log',
   profiles: 'Profiles',
   compare: 'Compare & Map Bans',
@@ -94,7 +98,7 @@ export function parseHashRoute(rawHash) {
   const params = new URLSearchParams(queryPart);
 
   const rawTab = (segments[0] || '').toLowerCase();
-  let tab = VALID_TABS.includes(rawTab) ? rawTab : (TAB_ALIASES[rawTab] || 'matchlog');
+  let tab = VALID_TABS.includes(rawTab) ? rawTab : (TAB_ALIASES[rawTab] || 'home');
   let profile = null;
   let profileSubTab = null;
   let compareSubTab = null;
@@ -168,7 +172,7 @@ export function parseHashRoute(rawHash) {
  * Build canonical hash sublink string ("#/...") from app state + active overlay.
  */
 export function buildHashFromState(state, overlay = null) {
-  const tab = VALID_TABS.includes(state?.activeTab) ? state.activeTab : 'matchlog';
+  const tab = VALID_TABS.includes(state?.activeTab) ? state.activeTab : 'home';
   let path = `/${tab}`;
 
   if (tab === 'profiles') {

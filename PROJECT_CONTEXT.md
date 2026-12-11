@@ -1,12 +1,16 @@
 # Siege Rec Lab — Project Context & Handoff Guide
 
 **Owner:** Flary (`FlaryCZE` / Discord: `flaryfps` / X: `https://x.com/Flary_fps`)  
-**Repo:** `https://github.com/FlaryCZE/siege-rec-lab` (branch `main`, latest version tag in imports: `?v=24`)  
+**Repo:** `https://github.com/FlaryCZE/siege-rec-lab` (branch `main`, team branch cache tag: `?v=25`)  
 **Live Frontend (current):** `https://flarycze.github.io/siege-rec-lab/`  
 **Cloudflare Worker API (current):** `https://siege-rec-lab-api.flaryreclab.workers.dev`  
 **Stack:** Zero-build vanilla ES Modules (HTML/CSS/JS) + Go WebAssembly `.rec` decoder (`wasm/recexport.wasm`) + Cloudflare Worker (`worker/src/index.js`) with Cloudflare KV (`SIEGE_KV`).
 
 ---
+
+## Teams branch (v25)
+
+[Competitive teams](TEAMS.md) adds a separate `teams.html` entry, local replay libraries and an optional private Teams Worker. Shared mode uses Supabase email authentication, Cloudflare D1 memberships and a private R2 bucket. It is disabled until configured. The individual Worker and the phased commercial plan below are unchanged.
 
 ## 1. What Siege Rec Lab Does (Current Feature Set — v24)
 
@@ -59,13 +63,13 @@
 | `tests/test_worker.mjs` | Worker route, gzip KV, `stats.cc` v2, backfill, and ban radar test suite. |
 
 ### Cache-Busting Convention
-All ES module imports and stylesheet/script tags use a query string (`?v=24`). Whenever shipping a new release, bump `?v=24` → `?v=25` across `index.html` and `js/*.js` so GitHub Pages / Cloudflare Pages users never hit stale module caches.
+All ES module imports and stylesheet/script tags use a query string (`?v=25`). Whenever shipping a new release, bump `?v=25` → `?v=26` across `index.html`, `teams.html` and `js/*.js` so GitHub Pages / Cloudflare Pages users never hit stale module caches.
 
 ### Verification Commands
 ```bash
 # Syntax check every JS module + run full test suite (all tests must pass before pushing)
 for f in js/*.js; do node --check "$f" || exit 1; done
-node tests/test_pipeline.mjs && node tests/test_worker.mjs
+node tests/test_pipeline.mjs && node tests/test_worker.mjs && node tests/test_teams.mjs
 ```
 
 ---

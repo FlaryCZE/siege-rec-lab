@@ -9,7 +9,9 @@ import {
   pickBlueprintFloor,
   getBlueprintImage,
   drawCalibratedBlueprint,
-} from './map-blueprints.js?v=24';
+} from './map-blueprints.js?v=25';
+
+const escapeText = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
 const blueprintCache = new Map(); // mapName -> { img, scale, ox, oy, rot, opacity }
 
@@ -68,7 +70,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
             <div class="control-group">
               <div class="control-label"><span>Map</span></div>
               <select id="hm-map">
-                ${mapsPresent.map((m) => `<option value="${m}" ${m === activeMap ? 'selected' : ''}>${m}</option>`).join('')}
+                ${mapsPresent.map((m) => `<option value="${escapeText(m)}" ${m === activeMap ? 'selected' : ''}>${escapeText(m)}</option>`).join('')}
               </select>
             </div>
           ` : ''}
@@ -154,7 +156,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title" id="hm-title">Spatial Heatmap — ${activeMap}</h2>
+            <h2 class="panel-title" id="hm-title">Spatial Heatmap — ${escapeText(activeMap)}</h2>
             <div class="panel-sub" id="hm-subtitle">Hover markers to inspect exact coordinates &amp; engagement details</div>
           </div>
           <div class="mono" id="hm-count" style="font-size:12px;color:var(--text-secondary)"></div>
@@ -632,7 +634,7 @@ export function renderHeatmapView(container, { analytics, rounds, state, getDisp
       tooltip.style.display = 'block';
       tooltip.style.left = `${Math.min(rect.width - 250, mx + 14)}px`;
       tooltip.style.top = `${Math.max(10, my - 10)}px`;
-      tooltip.innerHTML = `<strong>${nearest.title}</strong><div style="color:var(--text-secondary);margin-top:2px">${nearest.meta}</div><div class="mono" style="color:var(--text-muted);margin-top:3px">(${nearest.x.toFixed(1)}, ${nearest.y.toFixed(1)}, ${nearest.z.toFixed(1)})</div>`;
+      tooltip.innerHTML = `<strong>${escapeText(nearest.title)}</strong><div style="color:var(--text-secondary);margin-top:2px">${escapeText(nearest.meta)}</div><div class="mono" style="color:var(--text-muted);margin-top:3px">(${nearest.x.toFixed(1)}, ${nearest.y.toFixed(1)}, ${nearest.z.toFixed(1)})</div>`;
     } else {
       tooltip.style.display = 'none';
     }

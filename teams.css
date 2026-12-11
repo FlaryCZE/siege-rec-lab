@@ -1,0 +1,59 @@
+.teams { --line: 1px solid var(--border-subtle); --cyan: #66d8ff; }
+.team-top, .team-row, #account, .team-top strong, .team-tabs, .team-tools { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
+.team-top { padding:14px max(4%, (100% - 1350px)/2); background:var(--bg-surface); border-bottom:var(--line); gap:24px }
+.team-top strong { font:700 17px var(--font-display); letter-spacing:.03em; gap:7px }
+#account { margin-left:auto; color:var(--text-secondary); font-size:12px }
+#team-root { width:min(92%,1350px); margin:30px auto 80px }
+.teams h1, .teams h2, .teams h3, .teams p { margin:0 }
+.teams h1 { font:700 clamp(26px,3vw,40px)/1.2 var(--font-display); letter-spacing:-.04em; overflow-wrap:anywhere }
+.teams h2 { font:600 19px var(--font-display) }
+.team-row { justify-content:space-between }
+.team-tools { gap:8px }
+.team-note, .team-note p { color:var(--text-secondary); font-size:13px; overflow-wrap:anywhere }
+.team-label { display:block; font:600 11px var(--font-mono); color:var(--cyan); letter-spacing:.1em; text-transform:uppercase; margin-bottom:6px }
+.team-tabs { gap:22px; border-bottom:var(--line); margin:20px 0 }
+.team-tabs button { background:none; border:none; font:600 14px var(--font-sans); padding:10px 0 13px; color:var(--text-secondary); cursor:pointer; border-bottom:2px solid transparent }
+.team-tabs button:hover, .team-tabs [aria-pressed=true] { border-color:var(--cyan); color:var(--text-primary) }
+.teams select, .teams input:not([type=checkbox],[type=radio],[type=range],[type=file]) { background:var(--bg-input); border:1px solid var(--border-strong); color:var(--text-primary); padding:9px 11px; border-radius:7px; font:500 13px var(--font-sans); max-width:100% }
+.team-tools select { width:auto; max-width:220px }
+.team-box, .team-intro, .team-stat { border:var(--line); background:var(--bg-surface); border-radius:12px; min-width:0; overflow:hidden }
+.team-box { margin-top:18px }
+.team-box > .team-row, .team-pad { padding:16px 19px }
+.team-intro { padding:clamp(22px,6vw,80px); margin:5vh auto; background:radial-gradient(ellipse at right top, #15364e, transparent 70%), var(--bg-surface) }
+.team-intro p { margin:14px 0 24px; max-width:580px; color:var(--text-secondary); line-height:1.75 }
+.team-intro h1 { max-width:700px }
+.team-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-top:18px }
+.team-stat { padding:17px }
+.team-stat b { display:block; margin:4px 0; font:700 28px var(--font-mono); letter-spacing:-.05em }
+.team-track { background:var(--bg-hover); border-radius:6px; height:4px; overflow:hidden; margin-top:14px }
+.team-track div { height:100%; background:var(--cyan) }
+.team-scroll { overflow-x:auto }
+.team-table { width:100%; border-collapse:collapse; text-align:right; font:500 13px var(--font-mono); white-space:nowrap }
+.team-table :is(td,th) { padding:12px 18px; border-top:var(--line); text-align:right }
+.team-table tr:hover { background:#ffffff04 }
+.team-table :is(td,th):first-child { text-align:left; font-family:var(--font-sans) }
+.team-table th { font:600 11px var(--font-sans); letter-spacing:.04em; color:var(--text-secondary); background:var(--bg-input); text-transform:uppercase }
+.team-table small { color:var(--text-secondary); display:block }
+.team-win { color:#49dd9d }
+.team-loss { color:#ff828c }
+.team-tag { font:500 11px var(--font-mono); padding:5px 8px; border-radius:5px; background:var(--def-soft); color:var(--cyan) }
+.team-official { background:var(--atk-soft); color:var(--atk) }
+.team-rounds { display:flex; flex-wrap:wrap; gap:6px; padding:0 18px 18px }
+.team-rounds button { cursor:pointer; padding:8px 12px; background:var(--bg-input); border:var(--line); border-bottom:3px solid currentColor; border-radius:6px; font:600 13px var(--font-mono) }
+.team-rounds button:hover { background:var(--bg-hover) }
+.team-rounds small { display:block; color:var(--text-secondary) }
+#review { margin-top:16px }
+#dialog { background:var(--bg-surface); color:var(--text-primary); width:min(560px,94vw); border-radius:14px; padding:24px; border:1px solid var(--border-strong); max-height:90vh }
+#dialog::backdrop { background:#03060cc9 }
+#dialog form, #dialog label:not(.inline), .team-stack { display:grid; gap:12px; min-width:0 }
+#dialog label, .team-stack label { font-size:13px; color:var(--text-secondary); gap:6px }
+#dialog fieldset { padding:14px; margin:0; min-width:0; border:1px solid var(--border-strong); border-radius:9px }
+#dialog .inline { display:flex; gap:10px; align-items:center; padding:8px; cursor:pointer; border-radius:6px; overflow-wrap:anywhere }
+#dialog .inline:has(:checked) { background:var(--def-soft); color:white }
+#dialog .inline input { flex:none; width:16px; height:16px }
+#dialog .team-final { position:sticky; bottom:-24px; background:var(--bg-surface); padding:14px 0 }
+#status:not([hidden]) { position:fixed; z-index:100; bottom:20px; left:50%; transform:translateX(-50%); background:var(--bg-elevated); border:1px solid var(--def-border); box-shadow:var(--shadow-float); border-radius:10px; padding:12px 20px; max-width:95vw }
+.teams .team-danger { color:#ff828c }
+@media(max-width:900px){.team-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.team-top{gap:10px}.team-stat{padding:12px}}
+@media(max-width:640px){.team-grid{grid-template-columns:1fr 1fr}.team-grid .team-stat:first-child{grid-column:span 2}.team-tabs{gap:12px}.team-tabs button{font-size:12px}.team-top strong{font-size:14px}#account{width:100%;margin-left:0}.team-table :is(td,th){padding:10px}.team-tools select{max-width:160px}.team-tools{max-width:100%}.team-top{justify-content:space-between}.team-top .mode-switch a{padding:5px 8px}}
+[hidden] { display:none !important } .team-rounds [aria-pressed=true] { outline:1px solid var(--cyan) }

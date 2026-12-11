@@ -3,12 +3,12 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
-import { computePlayerProfile, resolvePlayerInMatch, renderRoleBadge } from './profiles.js?v=24';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=24';
-import { renderOperatorIcon } from './operators.js?v=24';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=24';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=24';
+import { computeAnalytics, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=25';
+import { computePlayerProfile, resolvePlayerInMatch, renderRoleBadge } from './profiles.js?v=25';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=25';
+import { renderOperatorIcon } from './operators.js?v=25';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=25';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=25';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -11,12 +11,12 @@ import {
   computeTradeAndComboSynergy,
   computeVsLobbyRankBreakdown,
   renderRoleBadge,
-} from './profiles.js?v=24';
-import { formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
-import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=24';
-import { renderOperatorIcon } from './operators.js?v=24';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=24';
-import { profileSubtabHref } from './router.js?v=24';
+} from './profiles.js?v=25';
+import { formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=25';
+import { allProfileHandles, renderRankIcon, rpToRank, getRankProgress } from './storage.js?v=25';
+import { renderOperatorIcon } from './operators.js?v=25';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=25';
+import { profileSubtabHref } from './router.js?v=25';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

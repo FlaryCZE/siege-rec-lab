@@ -2,10 +2,10 @@
 // Looks up any Rainbow Six Siege player via stats.cc (Solo/Flex ranks, peak, K/D, recent form,
 // Ubisoft ban/cheater check) and pairs it with your historical H2H match log encounters.
 
-import { syncLiveRanks, checkCloudBans, getAllCachedStatsCcMatches } from './cloud.js?v=24';
-import { computeScoutHistoryVsTarget, computePlayerProfile, renderRoleBadge } from './profiles.js?v=24';
-import { renderRankIcon, rpToRank } from './storage.js?v=24';
-import { renderRatingPill } from './analytics.js?v=24';
+import { syncLiveRanks, checkCloudBans, getAllCachedStatsCcMatches } from './cloud.js?v=25';
+import { computeScoutHistoryVsTarget, computePlayerProfile, renderRoleBadge } from './profiles.js?v=25';
+import { renderRankIcon, rpToRank } from './storage.js?v=25';
+import { renderRatingPill } from './analytics.js?v=25';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

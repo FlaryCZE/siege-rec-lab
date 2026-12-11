@@ -1,7 +1,7 @@
 // analytics.js — Core Rainbow Six Siege tactical statistics & spatial engine
 // Works on normalized recexport v0.1.1 / v0.1.2 rounds.
 
-import { detectBombSite } from './map-blueprints.js?v=24';
+import { detectBombSite } from './map-blueprints.js?v=25';
 
 // ---- SiegeGG-Style Rating 2.0 Engine ----
 // Standardized 9-factor composite rating centered at 1.00, modeled on SiegeGG's

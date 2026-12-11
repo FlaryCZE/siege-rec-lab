@@ -13,8 +13,8 @@ import {
   computeStatsCcPlayerRating,
   computeMatchAwards,
   getRatingTier,
-} from './analytics.js?v=24';
-import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=24';
+} from './analytics.js?v=25';
+import { allProfileHandles, getMatchRpDelta, getSeasonStartRp, rpToRank, seasonSortKey } from './storage.js?v=25';
 
 // Resolve which canonical player label in a match belongs to a profile object ({ name, aliases }) or string query.
 export function resolvePlayerInMatch(match, profileOrQuery) {

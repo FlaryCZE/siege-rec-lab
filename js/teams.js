@@ -1,4 +1,6 @@
-import { localStore, configured, authenticate, replayKey } from './team-store.js?v=25';
+import { localStore, configured, sharedStore, replayKey } from './team-store.js?v=25';
+import { beginDiscord, finishDiscord } from './team-discord.js?v=25';
+import { teamConfig } from './team-config.js?v=25';
 import { selectGames } from './team-stats.js?v=25';
 import { esc, button, options, overview, library, reviewHeader, details, members } from './team-views.js?v=25';
 import { collectDroppedFiles, ingestFiles, mergeDatasets } from './parser.js?v=25';
@@ -112,8 +114,8 @@ function filtersHTML() {
 function render() {
   stopReplayLoop();
   $('account').innerHTML = shared
-    ? esc(account.email) + button('signout','Sign out')
-    : configured ? button('signin','Sign in to Teams') : 'Local mode · Shared teams not configured';
+    ? 'Discord · ' + esc(account.discordId) + button('signout','Sign out')
+    : configured ? button('signin','Continue with Discord','btn-primary') : 'Local mode · Shared teams not configured';
   const invites = (account?.invites || []).map(i =>
     `<div class="team-row team-box team-pad"><span>Invited to <strong>${esc(i.name)}</strong> as ${esc(i.role)}</span>${button('join','Join team',primary,i.id)}</div>`).join('');
   const header = `<div class="team-row"><div>
@@ -261,8 +263,7 @@ async function saveGames(data, editing) {
 async function click(action,id) {
   const game = info?.games.find(g => g.id === id);
   switch (action) {
-    case 'signin':
-      return modal('Sign in to Teams','login','<label>Email<input type="email" name="email" autocomplete="email" required></label>','Send code');
+    case 'signin': return beginDiscord(teamConfig);
     case 'signout':
       shared = account = null;
       current = selected = info = null;
@@ -310,19 +311,7 @@ async function click(action,id) {
 }
 
 async function submit(form,data) {
-  const email = data.get('email')?.trim();
   switch (form) {
-    case 'login':
-      await authenticate(email);
-      return modal('Enter email code','verify',`<p>Code sent to ${esc(email)}</p><input type="hidden" name="email" value="${esc(email)}">
-        <label>One-time code<input name="code" required autocomplete="one-time-code" inputmode="numeric"></label>`,'Sign in');
-    case 'verify': {
-      const session = await authenticate(email,data.get('code').trim());
-      const profile = await session.list();
-      shared = session;
-      dialog.close();
-      return refresh(profile.teams[0]?.id);
-    }
     case 'new-team': {
       const name = data.get('name').trim();
       if (!name) throw Error('Enter a team name.');
@@ -331,9 +320,9 @@ async function submit(form,data) {
       return refresh(id);
     }
     case 'invite':
-      await shared.invite(current.id,email,data.get('role'));
+      await shared.invite(current.id,data.get('discordId').trim(),data.get('role'));
       await reload();
-      return message('Invite created. Ask your teammate to sign in with that email.');
+      return message('Invite created. Ask your teammate to sign in with Discord.');
     case 'edit-game': return saveGames(data,true);
     case 'save-games': return saveGames(data,false);
   }
@@ -364,4 +353,14 @@ document.addEventListener('drop', e => {
 dialog.addEventListener('cancel', e => { if (busy) e.preventDefault(); });
 dialog.addEventListener('close', () => { if (!dialog.open) { pending = []; dialog.replaceChildren(); } });
 bindRatingPopoverDelegation();
-run(() => refresh());
+run(async () => {
+  try {
+    const token = configured && await finishDiscord(teamConfig);
+    if (token) shared = sharedStore(token);
+    await refresh();
+  } catch (error) {
+    shared = account = null;
+    await refresh();
+    throw error;
+  }
+});

@@ -94,12 +94,12 @@ export function members(workspace, info) {
   if (workspace.local) return `<section class="team-box team-pad team-stack"><h2>Local workspace</h2>
     <p class="team-note">Only this browser has these replays. Shared teams have a separate library and membership list. Local replays are never uploaded automatically.</p></section>`;
   if (info.role !== 'owner') return `<p>Your role is ${info.role}. Only the owner can manage access.</p>`;
-  const rows = [...info.members.map(m => [esc(m.email),m.role,m.role === 'owner' ? '—' : button('remove','Remove','team-danger',m.uid)]),
-    ...info.invites.map(i => [esc(i.email),i.role + ' · pending until ' + new Date(i.expires).toLocaleDateString(), button('cancel-invite','Revoke','',i.id)])];
+  const rows = [...info.members.map(m => [esc(m.discordId),m.role,m.role === 'owner' ? '—' : button('remove','Remove','team-danger',m.uid)]),
+    ...info.invites.map(i => [esc(i.discordId),i.role + ' · pending until ' + new Date(i.expires).toLocaleDateString(), button('cancel-invite','Revoke','',i.id)])];
   return `<form id="invite" class="team-box team-pad team-stack"><h2>Invite a teammate</h2>
-    <div class="team-tools"><input type="email" name="email" required maxlength="254" aria-label="Teammate email" placeholder="Teammate email">
+    <div class="team-tools"><input type="text" name="discordId" required inputmode="numeric" pattern="[1-9][0-9]{16,19}" maxlength="20" aria-label="Discord user ID" placeholder="Discord user ID">
     <select name="role" aria-label="Permission"><option value="viewer">Viewer · review only</option><option value="editor">Editor · add, edit and delete</option></select>
     <button class="btn btn-primary">Create invite</button></div>
-    <p class="team-note">Invites appear in Teams when the recipient signs in with this email. They expire in seven days. No invitation email is sent.</p></form>` +
-    table('Team access','',['Email','Role','Access'], rows);
+    <p class="team-note">Ask your teammate for the numeric ID shown after signing in to Teams with Discord. The invite appears here for seven days. No DM is sent.</p></form>` +
+    table('Team access','',['Discord user ID','Role','Access'], rows);
 }

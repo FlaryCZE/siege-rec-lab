@@ -23,14 +23,33 @@ async function account(req, env) {
   });
   check(result.ok, 401, 'Please sign in again.');
   const user = await result.json();
-  check(user.id && user.email_confirmed_at && user.email && !user.is_anonymous, 403, 'Verify your email first.');
-  return { uid: user.id, email: user.email.toLowerCase() };
+  // Supabase verified this exact bearer above. Require an OAuth session and a single
+  // Discord identity. Do not infer identity from user-editable metadata or email.
+  let claims;
+  try {
+    const encoded = authorization.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+    claims = JSON.parse(atob(encoded));
+  } catch {
+    check(false, 401, 'Invalid session.');
+  }
+  const identities = user.identities || [];
+  const identity = identities[0];
+  const discordId = identity?.provider_id ?? identity?.id;
+  check(user.id && claims.sub === user.id && !user.is_anonymous &&
+    Array.isArray(claims.amr) && claims.amr.some(a => a.method === 'oauth') &&
+    identities.length === 1 && identity.provider === 'discord' && validId(discordId),
+    403, 'Use Discord to sign in to Teams.');
+  return { uid:user.id, discordId };
+}
+
+function validId(id) {
+  return typeof id === 'string' && /^[1-9][0-9]{16,19}$/.test(id) && BigInt(id) <= 18446744073709551615n;
 }
 
 async function route(req, env) {
   const db = env.TEAM_DB, bucket = env.REPLAY_BUCKET;
   check(db && bucket && env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY, 503, 'Teams unavailable.');
-  const { uid, email } = await account(req, env);
+  const { uid, discordId } = await account(req, env);
   const sql = (query, ...values) => db.prepare(query).bind(...values);
   const rows = async (...args) => (await sql(...args).all()).results;
   const path = new URL(req.url).pathname;
@@ -38,9 +57,9 @@ async function route(req, env) {
   const now = Date.now();
 
   if (path === '/teams' && method === 'GET') {
-    const teams = await rows('SELECT t.id,t.name,m.role FROM teams t JOIN members m ON m.team=t.id WHERE m.uid=? ORDER BY t.name', uid);
-    const invites = await rows('SELECT t.id,t.name,i.role,i.expires FROM teams t JOIN invites i ON i.team=t.id WHERE i.email=? AND i.expires>?', email, now);
-    return { email, teams, invites };
+    const teams = await rows('SELECT t.id,t.name,m.role FROM teams t JOIN members m ON m.team=t.id WHERE m.uid=? AND m.discord_id=? ORDER BY t.name', uid, discordId);
+    const invites = await rows('SELECT t.id,t.name,i.role,i.expires FROM teams t JOIN invites i ON i.team=t.id WHERE i.discord_id=? AND i.expires>?', discordId, now);
+    return { discordId, teams, invites };
   }
   if (path === '/teams' && method === 'POST') {
     const { name } = await body(req);
@@ -48,7 +67,7 @@ async function route(req, env) {
     const id = uuid();
     await db.batch([
       sql('INSERT INTO teams VALUES (?,?)', id, name.trim()),
-      sql("INSERT INTO members VALUES (?,?,?,'owner')", id, uid, email),
+      sql("INSERT INTO members VALUES (?,?,?,'owner')", id, uid, discordId),
     ]);
     return { id };
   }
@@ -57,22 +76,22 @@ async function route(req, env) {
   check(match, 404, 'Unknown route');
   const [, team, section, id] = match;
   if (section === 'join' && !id && method === 'POST') {
-    // Consume a pending invitation atomically, using the verified email only.
+    // Consume a pending invitation atomically, using the verified Discord ID only.
     const [insert] = await db.batch([
-      sql('INSERT OR IGNORE INTO members SELECT team,?,email,role FROM invites WHERE team=? AND email=? AND expires>?', uid, team, email, now),
-      sql('DELETE FROM invites WHERE team=? AND email=?', team, email),
+      sql('INSERT OR IGNORE INTO members SELECT team,?,discord_id,role FROM invites WHERE team=? AND discord_id=? AND expires>?', uid, team, discordId, now),
+      sql('DELETE FROM invites WHERE team=? AND discord_id=?', team, discordId),
     ]);
     check(insert.meta.changes, 403, 'Invitation unavailable.');
     return { id: team };
   }
 
-  const member = await sql('SELECT role FROM members WHERE team=? AND uid=?', team, uid).first();
+  const member = await sql('SELECT role FROM members WHERE team=? AND uid=? AND discord_id=?', team, uid, discordId).first();
   check(member, 403, 'No team access.');
   const owner = member.role === 'owner';
   if (!section && method === 'GET') {
     const games = await rows('SELECT id,version FROM games WHERE team=?', team);
-    const members = owner ? await rows('SELECT uid,email,role FROM members WHERE team=?', team) : [];
-    const invites = owner ? await rows('SELECT id,email,role,expires FROM invites WHERE team=? AND expires>?', team, now) : [];
+    const members = owner ? await rows('SELECT uid,discord_id AS discordId,role FROM members WHERE team=?', team) : [];
+    const invites = owner ? await rows('SELECT id,discord_id AS discordId,role,expires FROM invites WHERE team=? AND expires>?', team, now) : [];
     return { games, members, invites, role: member.role };
   }
 
@@ -80,9 +99,9 @@ async function route(req, env) {
     check(owner, 403, 'Owner access required.');
     if (section === 'invites' && !id && method === 'POST') {
       const data = await body(req);
-      const recipient = String(data.email || '').trim().toLowerCase();
-      check(['editor', 'viewer'].includes(data.role) && recipient.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient));
-      check(!await sql('SELECT uid FROM members WHERE team=? AND email=?', team, recipient).first(), 409, 'Already a member.');
+      const recipient = data.discordId;
+      check(['editor', 'viewer'].includes(data.role) && validId(recipient), 400, 'Enter a valid Discord user ID.');
+      check(!await sql('SELECT uid FROM members WHERE team=? AND discord_id=?', team, recipient).first(), 409, 'Already a member.');
       await sql('INSERT OR REPLACE INTO invites VALUES (?,?,?,?,?)', team, uuid(), recipient, data.role, now + 7 * 86400000).run();
       return { ok: true };
     }

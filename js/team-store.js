@@ -92,20 +92,6 @@ export const localStore = {
   },
 };
 
-export async function authenticate(email, token) {
-  if (!configured) throw Error('Shared teams are disabled.');
-  const response = await fetch(config.supabase + '/auth/v1/' + (token ? 'verify' : 'otp'), {
-    method: 'POST', headers: { apikey: config.publishableKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify(token ? { email, token, type: 'email' } : { email, create_user: true }),
-    redirect: 'error',
-  });
-  if (!response.ok) throw Error(token ? 'Code invalid or expired.' : 'Unable to send a code. Try again later.');
-  if (!token) return;
-  const data = await response.json();
-  if (!data.access_token) throw Error('Please sign in again.');
-  return sharedStore(data.access_token);
-}
-
 // The access token stays in this closure. Reloading ends the local session.
 export function sharedStore(token) {
   async function request(path, method = 'GET', data, version) {
@@ -127,7 +113,7 @@ export function sharedStore(token) {
     list: () => request(''),
     create: async name => (await request('', 'POST', { name })).id,
     join: id => request('/' + id + '/join', 'POST'),
-    invite: (id, email, role) => request('/' + id + '/invites', 'POST', { email, role }),
+    invite: (id, discordId, role) => request('/' + id + '/invites', 'POST', { discordId, role }),
     revoke: (id, section, target) => request('/' + id + '/' + section + '/' + target, 'DELETE'),
     async load(workspace, cached = []) {
       const prefix = '/' + workspace;

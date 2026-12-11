@@ -5,6 +5,7 @@ import { createDemoDataset } from '../js/sample-data.js';
 import { summarize, selectGames, lineup } from '../js/team-stats.js';
 import { overview, details, library, reviewHeader } from '../js/team-views.js';
 import { replayKey, pack, unpack, sharedStore } from '../js/team-store.js';
+import { beginDiscord, finishDiscord } from '../js/team-discord.js';
 import worker from '../worker/src/teams.js';
 
 const games = createDemoDataset().matches.map((match, team) => ({
@@ -40,6 +41,49 @@ assert.match(details(a,0,false),/Ranked or unknown/);
 assert.doesNotMatch(details(a,0,false),/type="checkbox" checked/);
 console.log('✓ Perspective, side swaps, filters, gaps, ratings, views and compressed replay round trip');
 
+// Simulate the round trip in one browser tab, including cancellation and stale callbacks.
+{
+  const config = { supabase:'https://test.supabase.co', publishableKey:'public' };
+  const page = 'https://test.example/subdir/teams.html';
+  const values = new Map();
+  let authUrl;
+  const browser = {
+    location:{ origin:'https://test.example', pathname:'/subdir/teams.html', href:page,
+      assign(url){ authUrl = new URL(url); } },
+    history:{ replaceState(_state,_title,path){ assert.equal(path,'/subdir/teams.html'); browser.location.href = page; } },
+    sessionStorage:{ setItem:(k,v)=>values.set(k,v), getItem:k=>values.get(k), removeItem:k=>values.delete(k) },
+  };
+  assert.equal(await finishDiscord(config,browser),null);
+  await beginDiscord(config,browser);
+  assert.equal(authUrl.origin,config.supabase);
+  assert.equal(authUrl.pathname,'/auth/v1/authorize');
+  assert.equal(authUrl.searchParams.get('provider'),'discord');
+  assert.equal(authUrl.searchParams.get('redirect_to'),page);
+  assert.equal(authUrl.searchParams.get('code_challenge_method'),'s256');
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url,opts) => {
+      assert.equal(url,config.supabase+'/auth/v1/token?grant_type=pkce');
+      const body=JSON.parse(opts.body);
+      assert.equal(body.auth_code,'once');
+      const hashed=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body.code_verifier));
+      assert.equal(Buffer.from(hashed).toString('base64url'),authUrl.searchParams.get('code_challenge'));
+      return Response.json({access_token:'session',provider_token:'discard',refresh_token:'discard'});
+    };
+    browser.location.href=page+'?code=once';
+    assert.equal(await finishDiscord(config,browser),'session');
+    assert.equal(values.size,0);
+    assert.equal(browser.location.href,page);
+    browser.location.href=page+'?code=once';
+    await assert.rejects(finishDiscord(config,browser),/again/);
+    await beginDiscord(config,browser);
+    browser.location.href=page+'#error=access_denied';
+    await assert.rejects(finishDiscord(config,browser),/cancelled/);
+    assert.equal(values.size,0);
+  } finally { globalThis.fetch=original; }
+  console.log('✓ Discord PKCE, subpath callback, one-use verifier and cancellation');
+}
+
 // Run the actual D1 statements on SQLite and use memory storage at the R2 boundary.
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../worker/teams.sql',import.meta.url),'utf8'));
@@ -68,12 +112,25 @@ const env = {
   },
 };
 
-const users = Object.fromEntries(['owner','editor','viewer','other'].map(name =>
-  [name,{ id:crypto.randomUUID(), email:name+'@example.com', email_confirmed_at:'confirmed' }]));
+const names = ['owner','editor','viewer','other','email','linked'];
+const ids = Object.fromEntries(names.map((name,i)=>[name,'11223344556677889'+i]));
+const users = Object.fromEntries(names.map(name=>[name,{
+  id:crypto.randomUUID(),
+  identities:[{provider:name==='email'?'email':'discord',id:ids[name]}],
+}]));
+users.email.user_metadata={provider:'discord',provider_id:ids.owner};
+users.linked.identities.push({provider:'github',id:'another'});
+const sessions = new Map();
+function login(name,method='oauth') {
+  const claims = {sub:users[name].id, amr:[{method}]};
+  const token = 'header.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.test';
+  sessions.set(token,users[name]);
+  return sharedStore(token);
+}
 const auth = globalThis.fetch;
 globalThis.fetch = async (url,options) => {
   if (url === env.SUPABASE_URL + '/auth/v1/user') {
-    const user = users[options.headers.authorization.split(' ')[1]];
+    const user = sessions.get(options.headers.authorization.split(' ')[1]);
     return Response.json(user || {},{status:user ? 200 : 401});
   }
   const headers = new Headers(options.headers);
@@ -83,27 +140,36 @@ globalThis.fetch = async (url,options) => {
 };
 
 try {
-  const [owner,editor,viewer,other] = ['owner','editor','viewer','other'].map(sharedStore);
+  const [owner,editor,viewer,other] = ['owner','editor','viewer','other'].map(name=>login(name));
   const denied = (promise,status=403) => assert.rejects(promise,e=>e.status===status);
   await denied(sharedStore('invalid').list(),401);
   assert.equal((await worker.fetch(new Request(env.APP_ORIGIN+'/teams',{headers:{'X-Sync-Secret':'legacy'}}),env)).status,401);
+  await denied(login('email').list());
+  await denied(login('owner','otp').list());
+  await denied(login('linked').list());
+  assert.equal((await owner.list()).discordId,ids.owner);
   const team = await owner.create('Nixed');
   const second = await other.create('Second team');
+  await denied(owner.invite(team,'name@example.com','viewer'),400);
+  await denied(owner.invite(team,Number(ids.editor),'viewer'),400);
+  users.owner.identities[0].id = '111111111111111111';
+  await denied(owner.load(team));
+  users.owner.identities[0].id = ids.owner;
   await denied(other.load(team));
-  await denied(owner.invite(team,users.editor.email,'owner'),400);
-  await owner.invite(team,users.viewer.email,'viewer');
+  await denied(owner.invite(team,ids.editor,'owner'),400);
+  await owner.invite(team,ids.viewer,'viewer');
   await denied(other.join(team));
   assert.equal((await viewer.list()).invites[0].id,team);
   await viewer.join(team);
   await denied(viewer.join(team));
-  await denied(viewer.invite(team,users.other.email,'editor'));
+  await denied(viewer.invite(team,ids.other,'editor'));
   await denied(viewer.write(team,a));
-  await owner.invite(team,users.editor.email,'editor');
+  await owner.invite(team,ids.editor,'editor');
   db.exec('UPDATE invites SET expires=0');
   await denied(editor.join(team));
-  await owner.invite(team,users.editor.email,'editor');
+  await owner.invite(team,ids.editor,'editor');
   await editor.join(team);
-  await owner.invite(team,users.other.email,'viewer');
+  await owner.invite(team,ids.other,'viewer');
   await owner.revoke(team,'invites',(await owner.load(team)).invites[0].id);
   await denied(other.join(team));
   const version = await editor.write(team,a);

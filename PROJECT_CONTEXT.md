@@ -10,7 +10,7 @@
 
 ## Teams branch (v25)
 
-[Competitive teams](TEAMS.md) adds a separate `teams.html` entry, local replay libraries and an optional private Teams Worker. Shared mode uses Supabase email authentication, Cloudflare D1 memberships and a private R2 bucket. It is disabled until configured. The individual Worker and the phased commercial plan below are unchanged.
+[Competitive teams](TEAMS.md) adds a separate `teams.html` entry, local replay libraries and an optional private Teams Worker. Shared mode uses Supabase Discord OAuth with PKCE and Discord ID invitations, Cloudflare D1 memberships and a private R2 bucket. It is disabled until configured. The individual Worker and the phased commercial plan below are unchanged.
 
 ## 1. What Siege Rec Lab Does (Current Feature Set — v24)
 

@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=16';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=17';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -14,8 +14,8 @@ import {
   getBlueprintImage,
   drawCalibratedBlueprint,
   detectBombSite,
-} from './map-blueprints.js?v=16';
-import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=16';
+} from './map-blueprints.js?v=17';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=17';
 
 let animHandle = null;
 let activeKeyHandler = null;
@@ -40,7 +40,7 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-export function renderReplayView(container, { rounds, state, getDisplayName, onRoundChange }) {
+export function renderReplayView(container, { rounds, matches = [], preferredMatchKey = null, state, getDisplayName, onRoundChange, onMatchChange }) {
   stopReplayLoop();
   const playableRounds = (rounds || []).filter((r) => !r.isStatsCcFill);
   if (!playableRounds.length) {
@@ -48,9 +48,54 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
     return;
   }
 
-  const round = playableRounds.find((r) => r.id === state.replay.roundId) || playableRounds[0];
+  // Group playable rounds by match (newest match first, rounds sorted R1..RN inside each match)
+  const matchMetaByKey = new Map((matches || []).map((m) => [m.key, m]));
+  const matchGroupsMap = new Map();
+  for (const r of playableRounds) {
+    const mk = r.matchKey || 'Match';
+    if (!matchGroupsMap.has(mk)) {
+      const mObj = matchMetaByKey.get(mk);
+      const mapClean = String(mObj?.map || r.info.map || 'Map').replace(/Y\d+$/i, '');
+      const fs = mObj?.finalScore;
+      const scoreText = fs ? `${fs.team0}–${fs.team1}` : '';
+      let dateLabel = mObj?.dateLabel || '';
+      if (!dateLabel) {
+        const tsMatch = String(mk).match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
+        if (tsMatch) dateLabel = `${tsMatch[2]}/${tsMatch[3]} ${tsMatch[4]}:${tsMatch[5]}`;
+      }
+      const ts = mObj?.timestamp || Date.parse(r.info?.timestamp || '') || 0;
+      matchGroupsMap.set(mk, {
+        matchKey: mk,
+        mapClean,
+        scoreText,
+        dateLabel,
+        season: mObj?.season || r.info.season || '',
+        timestamp: ts,
+        rounds: [],
+      });
+    }
+    matchGroupsMap.get(mk).rounds.push(r);
+  }
+  const matchGroups = Array.from(matchGroupsMap.values());
+  for (const grp of matchGroups) {
+    grp.rounds.sort((a, b) => (a.roundNum || 0) - (b.roundNum || 0));
+  }
+  matchGroups.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+  let round = playableRounds.find((r) => r.id === state.replay.roundId);
+  if (preferredMatchKey && (!round || round.matchKey !== preferredMatchKey)) {
+    const prefGrp = matchGroups.find((g) => g.matchKey === preferredMatchKey);
+    if (prefGrp?.rounds[0]) {
+      round = prefGrp.rounds[0];
+      state.replay.t = null;
+    }
+  }
+  if (!round) round = matchGroups[0].rounds[0];
   state.replay.roundId = round.id;
   rounds = playableRounds;
+
+  const activeMatchGroup = matchGroups.find((g) => g.matchKey === round.matchKey) || matchGroups[0];
+  const activeMatchRounds = activeMatchGroup.rounds;
 
   const { actionStart, endStart } = getPhaseBounds(round);
   const rawBands = detectFloorBands([round]);
@@ -115,19 +160,23 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
   const showAlign = Boolean(state.replay.showAlign);
   const supportsRec = typeof MediaRecorder !== 'undefined';
 
+  const curRoundIdx = activeMatchRounds.findIndex((r) => r.id === round.id);
+
   container.innerHTML = `
     <div class="grid-sidebar-right">
       <div class="panel">
         <div class="panel-header">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h2 class="panel-title">2D Tactical Replay</h2>
-            <select id="rp-round-sel" class="toolbar-control">
-              ${rounds.map((r) => {
-                const s = detectBombSite(r, playableRounds.filter((x) => x.info.map === r.info.map));
-                const mapClean = String(r.info.map || 'Map').replace(/Y\d+$/i, '');
-                const tsMatch = String(r.matchKey || '').match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
-                const shortDt = tsMatch ? ` · ${tsMatch[2]}/${tsMatch[3]} ${tsMatch[4]}:${tsMatch[5]}` : '';
-                return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(mapClean)} R${r.roundNum}${s ? ` · ${esc(s.short)}` : ''}${esc(shortDt)}</option>`;
+            <select id="rp-match-sel" class="toolbar-control" aria-label="Select match">
+              ${matchGroups.map((g) => {
+                const labelParts = [
+                  g.mapClean,
+                  g.scoreText ? `(${g.scoreText})` : '',
+                  g.dateLabel ? `· ${g.dateLabel}` : '',
+                  `· ${g.rounds.length}R`,
+                ].filter(Boolean).join(' ');
+                return `<option value="${esc(g.matchKey)}" ${g.matchKey === activeMatchGroup.matchKey ? 'selected' : ''}>${esc(labelParts)}</option>`;
               }).join('')}
             </select>
           </div>
@@ -139,6 +188,32 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
             ${supportsRec ? `<button class="btn btn-sm btn-ghost" id="rp-export-clip" style="padding:3px 8px;font-size:11px" title="Record live replay as WebM video clip">Rec Clip</button>` : ''}
             <button class="btn btn-sm btn-ghost" id="rp-keys-btn" style="padding:3px 7px;font-size:11px" title="Keyboard shortcuts (?)">?</button>
           </div>
+        </div>
+
+        <div class="replay-round-bar" aria-label="Select round in match">
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <span class="mono" style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em">Round</span>
+            <div class="segmented" role="group" aria-label="Previous or next round">
+              <button id="rp-prev-rnd" title="Previous round in match (Key J)" ${activeMatchRounds.length <= 1 ? 'disabled' : ''}>‹</button>
+              <button id="rp-next-rnd" title="Next round in match (Key K)" ${activeMatchRounds.length <= 1 ? 'disabled' : ''}>›</button>
+            </div>
+          </div>
+          <div class="replay-round-pills" id="rp-round-pills">
+            ${activeMatchRounds.map((r) => {
+              const isCur = r.id === round.id;
+              const winSide = r.players?.find((p) => p.team === r.info.winner_team)?.side || '';
+              const s = detectBombSite(r, mapRounds);
+              const tip = `Round ${r.roundNum}${s ? ` · ${s.label}` : ''}${winSide ? ` · ${winSide.toUpperCase()} win` : ''}`;
+              return `
+                <button class="rp-rnd-pill ${isCur ? 'active' : ''}" data-rp-round="${esc(r.id)}" title="${esc(tip)}">
+                  <span class="rp-rnd-dot ${winSide === 'attack' ? 'atk' : winSide === 'defense' ? 'def' : ''}"></span>
+                  <span class="mono" style="font-weight:700">R${r.roundNum}</span>
+                  ${s ? `<span class="rp-rnd-site">${esc(s.short)}</span>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--text-muted);flex-shrink:0">${curRoundIdx + 1}/${activeMatchRounds.length}</span>
         </div>
 
         <div class="replay-map-bar">
@@ -742,17 +817,47 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
     animHandle = requestAnimationFrame(tick);
   }
 
-  // Wire UI
-  container.querySelector('#rp-round-sel').addEventListener('change', (e) => {
-    state.replay.roundId = e.target.value;
+  const switchToRound = (targetId, nextPreferredMatchKey = preferredMatchKey) => {
+    if (!targetId || targetId === round.id) return;
+    state.replay.roundId = targetId;
     state.replay.t = null;
     state.replay.playing = false;
     state.replay.zoom = 1;
     state.replay.panX = 0;
     state.replay.panY = 0;
     onRoundChange?.(state.replay.roundId);
-    renderReplayView(container, { rounds, state, getDisplayName, onRoundChange });
+    renderReplayView(container, {
+      rounds,
+      matches,
+      preferredMatchKey: nextPreferredMatchKey,
+      state,
+      getDisplayName,
+      onRoundChange,
+      onMatchChange,
+    });
+  };
+
+  // Wire UI
+  container.querySelector('#rp-match-sel')?.addEventListener('change', (e) => {
+    const grp = matchGroups.find((g) => g.matchKey === e.target.value);
+    if (!grp?.rounds[0]) return;
+    onMatchChange?.(grp.matchKey);
+    switchToRound(grp.rounds[0].id, preferredMatchKey ? grp.matchKey : null);
   });
+
+  container.querySelectorAll('[data-rp-round]').forEach((btn) => {
+    btn.addEventListener('click', () => switchToRound(btn.dataset.rpRound));
+  });
+
+  const selectRoundByDelta = (delta) => {
+    const idx = activeMatchRounds.findIndex((r) => r.id === round.id);
+    if (idx < 0 || activeMatchRounds.length <= 1) return;
+    const nextIdx = (idx + delta + activeMatchRounds.length) % activeMatchRounds.length;
+    if (nextIdx !== idx) switchToRound(activeMatchRounds[nextIdx].id);
+  };
+
+  container.querySelector('#rp-prev-rnd')?.addEventListener('click', () => selectRoundByDelta(-1));
+  container.querySelector('#rp-next-rnd')?.addEventListener('click', () => selectRoundByDelta(1));
 
   container.querySelectorAll('#rp-floor-pills button').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -992,21 +1097,6 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
   };
   keysBtn?.addEventListener('click', toggleKeysHelp);
 
-  const selectRoundByDelta = (delta) => {
-    const idx = rounds.findIndex((r) => r.id === round.id);
-    if (idx < 0) return;
-    const nextIdx = (idx + delta + rounds.length) % rounds.length;
-    if (nextIdx === idx) return;
-    state.replay.roundId = rounds[nextIdx].id;
-    state.replay.t = null;
-    state.replay.playing = false;
-    state.replay.zoom = 1;
-    state.replay.panX = 0;
-    state.replay.panY = 0;
-    onRoundChange?.(state.replay.roundId);
-    renderReplayView(container, { rounds, state, getDisplayName, onRoundChange });
-  };
-
   activeKeyHandler = (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = (e.target?.tagName || '').toUpperCase();
@@ -1071,6 +1161,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
     }
   };
   window.addEventListener('keydown', activeKeyHandler);
+
+  container.querySelector('.rp-rnd-pill.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
   requestAnimationFrame(drawFrame);
   if (state.replay.playing) animHandle = requestAnimationFrame(tick);

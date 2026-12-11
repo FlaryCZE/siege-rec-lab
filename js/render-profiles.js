@@ -9,11 +9,11 @@ import {
   computeSquadChemistry,
   evaluateCheaterRadar,
   computeTradeAndComboSynergy,
-} from './profiles.js?v=16';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=16';
-import { renderOperatorIcon } from './operators.js?v=16';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=16';
-import { profileSubtabHref } from './router.js?v=16';
+} from './profiles.js?v=17';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=17';
+import { renderOperatorIcon } from './operators.js?v=17';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=17';
+import { profileSubtabHref } from './router.js?v=17';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

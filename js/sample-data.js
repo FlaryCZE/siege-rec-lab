@@ -1,7 +1,7 @@
 // sample-data.js — Deterministic realistic recexport v0.1.2 demo matches
 // (ClubHouseY10 8 rounds Y11S1 + Oregon 4 rounds Y11S3) matching exact recexport CSV/JSON schema.
 
-import { normalizeRound, organizeDataset } from './parser.js?v=16';
+import { normalizeRound, organizeDataset } from './parser.js?v=17';
 
 function mulberry32(seed) {
   let a = seed >>> 0;

@@ -9,7 +9,7 @@ import {
   pickBlueprintFloor,
   getBlueprintImage,
   drawCalibratedBlueprint,
-} from './map-blueprints.js?v=16';
+} from './map-blueprints.js?v=17';
 
 const blueprintCache = new Map(); // mapName -> { img, scale, ox, oy, rot, opacity }
 

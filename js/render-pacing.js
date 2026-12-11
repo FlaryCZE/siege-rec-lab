@@ -37,7 +37,7 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
   const avgFbSec = fbSecs.length ? fbSecs.reduce((a, b) => a + b, 0) / fbSecs.length : null;
 
   container.innerHTML = `
-    <div class="kpi-grid" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+    <div class="kpi-grid kpi-grid-5">
       <div class="kpi-card">
         <div class="kpi-label">Avg Time to Plant</div>
         <div class="kpi-value">${fmtSec(kpis.avgPlantSec)}</div>
@@ -99,7 +99,7 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
                 </thead>
                 <tbody>
                   ${plantTimings.map((pt) => `
-                    <tr data-open-round="${esc(pt.roundId)}" style="cursor:pointer">
+                    <tr class="clickable-row" data-open-round="${esc(pt.roundId)}">
                       <td class="mono">${esc(pt.map.replace(/Y\d+$/, ''))} R${pt.roundNum}</td>
                       <td><strong>${esc(getDisplayName(pt.player))}</strong></td>
                       <td class="num" style="color:var(--atk)">${pt.secFromAction.toFixed(1)}s</td>
@@ -159,25 +159,25 @@ export function renderPacingView(container, { analytics, getDisplayName, onOpenR
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Action-Phase Round Pacing Timeline</h2>
-          <div class="panel-sub">Orange dot = First Blood · Green diamond = Defuser Planted · Click any row to watch replay</div>
+          <div class="panel-sub">Red dot = First Blood · Green diamond = Defuser Planted · Click any row to watch replay</div>
         </div>
       </div>
       <div class="panel-body">
-        <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;flex-direction:column;gap:4px">
           ${roundSummaries.map((rs) => {
             const barW = Math.min(100, (rs.actionDuration / maxActionDur) * 100);
             const fbPct = rs.firstBloodSec !== null ? Math.min(100, (rs.firstBloodSec / maxActionDur) * 100) : null;
             const plPct = rs.plantedSec !== null ? Math.min(100, (rs.plantedSec / maxActionDur) * 100) : null;
             return `
-              <div data-open-round="${esc(rs.id)}" style="display:grid;grid-template-columns:130px minmax(0,1fr) 150px;align-items:center;gap:12px;cursor:pointer">
+              <div class="pacing-row" data-open-round="${esc(rs.id)}">
                 <div class="mono" style="font-size:12px">
                   <strong>${esc(rs.map.replace(/Y\d+$/, ''))} R${rs.roundNum}</strong>
                   <span class="tag ${rs.winnerSide === 'attack' ? 'tag-atk' : 'tag-def'}" style="margin-left:6px">${rs.winnerSide === 'attack' ? 'ATK' : 'DEF'}</span>
                 </div>
                 <div style="position:relative;height:18px;background:var(--bg-input);border-radius:4px;border:1px solid var(--border-subtle)">
                   <div style="position:absolute;left:0;top:0;bottom:0;width:${barW.toFixed(1)}%;background:${rs.winnerSide === 'attack' ? 'rgba(236,154,41,0.22)' : 'rgba(47,160,234,0.22)'};border-radius:4px"></div>
-                  ${fbPct !== null ? `<span title="First Blood at +${rs.firstBloodSec.toFixed(1)}s" style="position:absolute;left:${fbPct.toFixed(1)}%;top:50%;width:8px;height:8px;border-radius:50%;background:var(--bad);transform:translate(-50%,-50%);border:1.5px solid #0c0f13"></span>` : ''}
-                  ${plPct !== null ? `<span title="Planted at +${rs.plantedSec.toFixed(1)}s" style="position:absolute;left:${plPct.toFixed(1)}%;top:50%;width:9px;height:9px;background:var(--good);transform:translate(-50%,-50%) rotate(45deg);border:1.5px solid #0c0f13"></span>` : ''}
+                  ${fbPct !== null ? `<span title="First Blood at +${rs.firstBloodSec.toFixed(1)}s" style="position:absolute;left:${fbPct.toFixed(1)}%;top:50%;width:8px;height:8px;border-radius:50%;background:var(--bad);transform:translate(-50%,-50%);border:1.5px solid #0b0e13"></span>` : ''}
+                  ${plPct !== null ? `<span title="Planted at +${rs.plantedSec.toFixed(1)}s" style="position:absolute;left:${plPct.toFixed(1)}%;top:50%;width:9px;height:9px;background:var(--good);transform:translate(-50%,-50%) rotate(45deg);border:1.5px solid #0b0e13"></span>` : ''}
                 </div>
                 <div class="mono" style="text-align:right;font-size:12px;color:var(--text-secondary)">
                   ${rs.actionDuration.toFixed(0)}s · ${esc(rs.winCondition)}

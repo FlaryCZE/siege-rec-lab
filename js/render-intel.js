@@ -19,7 +19,7 @@ export function renderIntelView(container, { analytics, rounds, getDisplayName }
   const mapCams = cameras.filter((c) => !activeMap || c.map === activeMap);
 
   container.innerHTML = `
-    <div class="kpi-grid" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+    <div class="kpi-grid kpi-grid-5">
       <div class="kpi-card">
         <div class="kpi-label">Map Cameras Tracked</div>
         <div class="kpi-value">${cameras.length}</div>

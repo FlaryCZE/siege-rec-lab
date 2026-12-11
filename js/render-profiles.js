@@ -8,11 +8,11 @@ import {
   computeRankedSessions,
   computeSquadChemistry,
   evaluateCheaterRadar,
-} from './profiles.js?v=14';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=14';
-import { renderOperatorIcon } from './operators.js?v=14';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=14';
-import { profileSubtabHref } from './router.js?v=14';
+} from './profiles.js?v=15';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=15';
+import { renderOperatorIcon } from './operators.js?v=15';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=15';
+import { profileSubtabHref } from './router.js?v=15';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -214,7 +214,7 @@ export function renderProfilesView(container, args) {
       </div>
 
       <form id="prof-add-form" style="display:flex;gap:6px;align-items:center;flex-shrink:0">
-        <input id="prof-add-input" list="known-players-dl" type="text" placeholder="+ Track player…" style="width:165px;padding:5px 8px;font-size:12.5px" />
+        <input id="prof-add-input" class="toolbar-control" list="known-players-dl" type="text" placeholder="+ Track player…" style="width:170px" />
         <datalist id="known-players-dl">
           ${knownPlayers.map((kp) => `<option value="${esc(kp.name)}"></option>`).join('')}
         </datalist>
@@ -242,9 +242,11 @@ export function renderProfilesView(container, args) {
                   <span class="tag tag-neutral">aka ${esc(al)} ${isPinned ? `<button class="alias-x" data-del-alias="${esc(al)}" title="Unlink alt">✕</button>` : ''}</span>
                 `).join('')}
                 ${isPinned ? `
-                  <form id="prof-alias-form" style="display:inline-flex;gap:4px;align-items:center">
-                    <input id="prof-alias-input" type="text" placeholder="+ Link alt…" style="width:120px;padding:2px 7px;font-size:11.5px" />
-                    <button type="submit" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">Link</button>
+                  <button type="button" class="alias-toggle-btn" id="prof-alias-toggle" title="Link an alt Ubisoft username to merge its replays &amp; RP into this profile">+ Link alt</button>
+                  <form id="prof-alias-form" class="alias-inline-form">
+                    <input id="prof-alias-input" type="text" placeholder="Alt username…" style="width:130px;height:24px;padding:0 7px;font-size:11.5px" />
+                    <button type="submit" class="btn btn-xs">Add</button>
+                    <button type="button" class="btn btn-xs btn-ghost" id="prof-alias-cancel" title="Cancel">✕</button>
                   </form>
                 ` : ''}
               </div>
@@ -357,7 +359,20 @@ export function renderProfilesView(container, args) {
     else onAddTracked(activeProfileObj.name);
   });
 
-  container.querySelector('#prof-alias-form')?.addEventListener('submit', (e) => {
+  const aliasToggle = container.querySelector('#prof-alias-toggle');
+  const aliasForm = container.querySelector('#prof-alias-form');
+  const aliasCancel = container.querySelector('#prof-alias-cancel');
+  aliasToggle?.addEventListener('click', () => {
+    aliasToggle.style.display = 'none';
+    aliasForm?.classList.add('open');
+    container.querySelector('#prof-alias-input')?.focus();
+  });
+  aliasCancel?.addEventListener('click', () => {
+    aliasForm?.classList.remove('open');
+    if (aliasToggle) aliasToggle.style.display = '';
+  });
+
+  aliasForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const inp = container.querySelector('#prof-alias-input');
     const val = inp?.value.trim();
@@ -461,6 +476,14 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
           ? ((queues.solo?.rankPoints || 0) >= (queues.flex?.rankPoints || 0) ? soloBadge : flexBadge)
           : (soloBadge || flexBadge || cur);
 
+        const isSameSingle = activeLiveRanks.length === 1 && handle.toLowerCase() === profileObj.name.toLowerCase();
+        const cardHeading = isSameSingle
+          ? `${data.seasonId || 'Ranked'}${data.seasonName && data.seasonName !== data.seasonId ? ` · ${data.seasonName}` : ''}`
+          : (data.name || handle);
+        const cardSubline = isSameSingle
+          ? [data.level ? `Lvl ${data.level}` : '', `Updated ${formatShortTime(data.fetchedAt)}`].filter(Boolean).join(' · ')
+          : metaLine;
+
         return `
           <div class="live-rank-card">
             <div class="live-rank-top">
@@ -470,11 +493,11 @@ function renderLiveRankCards(profileObj, activeLiveRanks) {
                 </div>
                 <div style="min-width:0">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <strong style="font-size:14px">${esc(data.name || handle)}</strong>
+                    <strong style="font-size:14px">${esc(cardHeading)}</strong>
                     ${handle.toLowerCase() !== profileObj.name.toLowerCase() ? '<span class="tag tag-warn">ALT</span>' : ''}
                     ${data.topRankPosition > 0 ? `<span class="tag tag-atk">CHAMP #${data.topRankPosition}</span>` : ''}
                   </div>
-                  <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(metaLine)}</div>
+                  <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(cardSubline)}</div>
                 </div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -784,18 +807,18 @@ function renderRpProgressionSVG(allCcGames, qFilter) {
       <svg class="svg-chart" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:225px">
         <defs>
           <linearGradient id="rpGradSolo" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
-            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0" />
+            <stop offset="0%" stop-color="#2fa0ea" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#2fa0ea" stop-opacity="0.0" />
           </linearGradient>
           <linearGradient id="rpGradFlex" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22" />
-            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.0" />
+            <stop offset="0%" stop-color="#ec9a29" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#ec9a29" stop-opacity="0.0" />
           </linearGradient>
         </defs>
 
         ${ticks.map((v) => `
           <line x1="${padL}" y1="${yAt(v).toFixed(1)}" x2="${W - padR}" y2="${yAt(v).toFixed(1)}" stroke="rgba(216,228,242,0.08)" stroke-dasharray="3 3" />
-          <text x="${padL - 8}" y="${(yAt(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#68778a" font-size="10" font-family="JetBrains Mono, monospace">${v}</text>
+          <text x="${padL - 8}" y="${(yAt(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#6c7b8f" font-size="10" font-family="JetBrains Mono, monospace">${v}</text>
         `).join('')}
 
         ${TIER_BANDS.filter((b) => b.rp >= yMin && b.rp <= yMax).map((b) => `
@@ -805,13 +828,13 @@ function renderRpProgressionSVG(allCcGames, qFilter) {
 
         ${flexPts.length >= 2 ? `<path d="${buildArea(flexPts)}" fill="url(#rpGradFlex)" />` : ''}
         ${soloPts.length >= 2 ? `<path d="${buildArea(soloPts)}" fill="url(#rpGradSolo)" />` : ''}
-        ${flexPts.length >= 2 ? `<path d="${buildPath(flexPts)}" fill="none" stroke="#f59e0b" stroke-width="2.3" stroke-linejoin="round" />` : ''}
-        ${soloPts.length >= 2 ? `<path d="${buildPath(soloPts)}" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round" />` : ''}
+        ${flexPts.length >= 2 ? `<path d="${buildPath(flexPts)}" fill="none" stroke="#ec9a29" stroke-width="2.3" stroke-linejoin="round" />` : ''}
+        ${soloPts.length >= 2 ? `<path d="${buildPath(soloPts)}" fill="none" stroke="#2fa0ea" stroke-width="2.4" stroke-linejoin="round" />` : ''}
 
         ${pts.map((p, i) => {
           const cx = xAtIdx(i);
           const cy = yAt(p.rp);
-          const stroke = p.queue === 'solo' ? '#38bdf8' : '#f59e0b';
+          const stroke = p.queue === 'solo' ? '#2fa0ea' : '#ec9a29';
           const fill = p.outcome === 'win' ? '#2ec27e' : p.outcome === 'loss' ? '#e25555' : stroke;
           const deltaTxt = p.rpDelta !== null && p.rpDelta !== undefined && !p.isPlacement ? `${p.rpDelta > 0 ? '+' : ''}${p.rpDelta} RP` : p.isPlacement ? 'PLACED' : '';
           const tip = `${formatShortTime(p.startedAt)} · ${cleanMapSlug(p.map)} (${p.queue === 'solo' ? 'Solo/Duo' : 'Flex'}) · ${(p.outcome || '').toUpperCase()} ${deltaTxt} → ${p.rankLabel || ''} (${p.rp} RP)`;
@@ -821,15 +844,15 @@ function renderRpProgressionSVG(allCcGames, qFilter) {
               <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.6" fill="${fill}" stroke="${stroke}" stroke-width="1.8">
                 <title>${esc(tip)}</title>
               </circle>
-              ${i % labelStep === 0 || i === pts.length - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="#68778a" font-size="9.5" font-family="JetBrains Mono, monospace">${esc(dateShort)}</text>` : ''}
+              ${i % labelStep === 0 || i === pts.length - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="#6c7b8f" font-size="9.5" font-family="JetBrains Mono, monospace">${esc(dateShort)}</text>` : ''}
             </g>
           `;
         }).join('')}
       </svg>
       <div class="rp-chart-legend mono">
-        <span><i style="background:#38bdf8"></i> Solo/Duo (${soloPts.length})</span>
-        <span><i style="background:#f59e0b"></i> Flex (${flexPts.length})</span>
-        <span><i style="background:#2ec27e"></i> Win · <i style="background:#e25555"></i> Loss · Click any dot for scoreboard</span>
+        <span><i style="background:var(--def)"></i> Solo/Duo (${soloPts.length})</span>
+        <span><i style="background:var(--atk)"></i> Flex (${flexPts.length})</span>
+        <span><i style="background:var(--good)"></i> Win · <i style="background:var(--bad)"></i> Loss · Click any dot for scoreboard</span>
       </div>
     </div>
   `;
@@ -1194,9 +1217,9 @@ function renderSquadAndRadarTab(profileObj, squadInfo, radarInfo, state, cloudCo
       </div>
       <div class="panel-body">
         <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px">
-          ${renderSplitCard(splits.solo, '#38bdf8')}
-          ${renderSplitCard(splits.duo, '#f59e0b')}
-          ${renderSplitCard(splits.stack, '#a855f7')}
+          ${renderSplitCard(splits.solo, 'var(--def)')}
+          ${renderSplitCard(splits.duo, 'var(--atk)')}
+          ${renderSplitCard(splits.stack, 'var(--good)')}
         </div>
 
         <div class="grid-2">
@@ -1352,7 +1375,7 @@ function renderCombatDnaTab(p) {
             </div>
           `).join('')}
         </div>
-        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding-top:10px;border-top:1px solid var(--border-subtle)">
+        <div class="mechanics-grid-4">
           <div class="mini-stat"><span>ADS Kills</span><strong class="mono">${ov.adsPct.toFixed(0)}%</strong></div>
           <div class="mini-stat"><span>Lean L/C/R</span><strong class="mono">${totalLean ? `${Math.round((p.posture.leanLeft / totalLean) * 100)}/${Math.round((p.posture.leanCenter / totalLean) * 100)}/${Math.round((p.posture.leanRight / totalLean) * 100)}` : '—'}</strong></div>
           <div class="mini-stat"><span>Crouch K%</span><strong class="mono">${totalStance ? `${Math.round((p.posture.crouch / totalStance) * 100)}%` : '—'}</strong></div>

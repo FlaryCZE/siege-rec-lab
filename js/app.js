@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=14';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=14';
-import { createDemoDataset } from './sample-data.js?v=14';
-import { computeAnalytics } from './analytics.js?v=14';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=15';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=15';
+import { createDemoDataset } from './sample-data.js?v=15';
+import { computeAnalytics } from './analytics.js?v=15';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,7 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=14';
+} from './storage.js?v=15';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,19 +20,19 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=14';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=14';
-import { renderMatchLogView } from './render-matchlog.js?v=14';
-import { renderProfilesView } from './render-profiles.js?v=14';
-import { renderOverview } from './render-overview.js?v=14';
-import { renderHeatmapView } from './render-heatmap.js?v=14';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=14';
-import { renderWeaponsView } from './render-weapons.js?v=14';
-import { renderPacingView } from './render-pacing.js?v=14';
-import { renderIntelView } from './render-intel.js?v=14';
-import { renderInfoView } from './render-info.js?v=14';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=14';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=14';
+} from './cloud.js?v=15';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=15';
+import { renderMatchLogView } from './render-matchlog.js?v=15';
+import { renderProfilesView } from './render-profiles.js?v=15';
+import { renderOverview } from './render-overview.js?v=15';
+import { renderHeatmapView } from './render-heatmap.js?v=15';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=15';
+import { renderWeaponsView } from './render-weapons.js?v=15';
+import { renderPacingView } from './render-pacing.js?v=15';
+import { renderIntelView } from './render-intel.js?v=15';
+import { renderInfoView } from './render-info.js?v=15';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=15';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=15';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -1712,10 +1712,10 @@ async function initUI() {
     if (!badge) return;
     if (ok) {
       badge.classList.add('ready');
-      badge.textContent = 'WASM .rec READY';
+      badge.textContent = 'Decoder Ready';
       badge.title = `${wasmBridge.version} loaded — drop raw MatchReplay folders or .rec files directly`;
     } else {
-      badge.textContent = 'CSV / XLSX MODE';
+      badge.textContent = 'CSV / XLSX';
       badge.title = `WASM unavailable (${wasmBridge.error}).`;
     }
   });

@@ -1,6 +1,6 @@
 // render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
 
-import { renderOperatorIcon } from './operators.js?v=14';
+import { renderOperatorIcon } from './operators.js?v=15';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -134,20 +134,20 @@ export function renderOverview(container, {
         <table>
           <thead>
             <tr>
-              <th class="sortable" data-sort="player">Player${arrow('player')}</th>
+              <th class="sortable ${sortKey === 'player' ? 'sorted' : ''}" data-sort="player">Player${arrow('player')}</th>
               <th>Top Operators</th>
-              <th class="num sortable" data-sort="rounds">Rnd${arrow('rounds')}</th>
-              <th class="num sortable" data-sort="kills">K${arrow('kills')}</th>
-              <th class="num sortable" data-sort="deaths">D${arrow('deaths')}</th>
-              <th class="num sortable" data-sort="kd">K/D${arrow('kd')}</th>
-              <th class="num sortable" data-sort="hsPct">HS%${arrow('hsPct')}</th>
-              <th class="num sortable" data-sort="kostPct">KOST${arrow('kostPct')}</th>
-              <th class="num sortable" data-sort="entryDiff">Entry${arrow('entryDiff')}</th>
-              <th class="num sortable" data-sort="trades">Trades${arrow('trades')}</th>
-              <th class="num sortable" data-sort="clutchesWon">1vX${arrow('clutchesWon')}</th>
-              <th class="num sortable" data-sort="plants">Obj${arrow('plants')}</th>
-              <th class="num sortable" data-sort="adsPct">ADS K%${arrow('adsPct')}</th>
-              <th class="num sortable" data-sort="reloadsPerRound">Rel/R${arrow('reloadsPerRound')}</th>
+              <th class="num sortable ${sortKey === 'rounds' ? 'sorted' : ''}" data-sort="rounds">Rnd${arrow('rounds')}</th>
+              <th class="num sortable ${sortKey === 'kills' ? 'sorted' : ''}" data-sort="kills">K${arrow('kills')}</th>
+              <th class="num sortable ${sortKey === 'deaths' ? 'sorted' : ''}" data-sort="deaths">D${arrow('deaths')}</th>
+              <th class="num sortable ${sortKey === 'kd' ? 'sorted' : ''}" data-sort="kd">K/D${arrow('kd')}</th>
+              <th class="num sortable ${sortKey === 'hsPct' ? 'sorted' : ''}" data-sort="hsPct">HS%${arrow('hsPct')}</th>
+              <th class="num sortable ${sortKey === 'kostPct' ? 'sorted' : ''}" data-sort="kostPct">KOST${arrow('kostPct')}</th>
+              <th class="num sortable ${sortKey === 'entryDiff' ? 'sorted' : ''}" data-sort="entryDiff">Entry${arrow('entryDiff')}</th>
+              <th class="num sortable ${sortKey === 'trades' ? 'sorted' : ''}" data-sort="trades">Trades${arrow('trades')}</th>
+              <th class="num sortable ${sortKey === 'clutchesWon' ? 'sorted' : ''}" data-sort="clutchesWon">1vX${arrow('clutchesWon')}</th>
+              <th class="num sortable ${sortKey === 'plants' ? 'sorted' : ''}" data-sort="plants">Obj${arrow('plants')}</th>
+              <th class="num sortable ${sortKey === 'adsPct' ? 'sorted' : ''}" data-sort="adsPct">ADS K%${arrow('adsPct')}</th>
+              <th class="num sortable ${sortKey === 'reloadsPerRound' ? 'sorted' : ''}" data-sort="reloadsPerRound">Rel/R${arrow('reloadsPerRound')}</th>
             </tr>
           </thead>
           <tbody>
@@ -275,12 +275,15 @@ export function renderOverview(container, {
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">Operator Bans &amp; Telemetry Provenance</h2>
-            <div class="panel-sub">round.json bans, confidence flags, and parser warnings</div>
+            <h2 class="panel-title">Operator Bans &amp; Telemetry</h2>
+            <div class="panel-sub">Match ban phase picks &amp; decoder health</div>
           </div>
+          ${allWarnings.length
+            ? `<span class="tag tag-warn mono">${allWarnings.length} warn</span>`
+            : '<span class="tag tag-good mono">Verified</span>'}
         </div>
         <div class="panel-body">
-          <div style="margin-bottom:16px">
+          <div style="margin-bottom:14px">
             <div class="kpi-label" style="margin-bottom:8px">Match Bans</div>
             ${bans.length ? `
               <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -293,25 +296,29 @@ export function renderOverview(container, {
             ` : '<div style="color:var(--text-muted);font-size:13px">No operator bans recorded in round.json.</div>'}
           </div>
 
-          <div style="margin-bottom:16px">
-            <div class="kpi-label" style="margin-bottom:8px">recexport Field Confidence</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px">
-              ${Array.from(confMap.entries()).slice(0, 12).map(([k, v]) => `
-                <span class="tag ${v === 'confirmed' ? 'tag-good' : v === 'deduced' ? 'tag-warn' : 'tag-neutral'}">
-                  ${esc(k)}: ${esc(v)}
-                </span>
-              `).join('') || '<span style="color:var(--text-muted);font-size:12px">No confidence tags present</span>'}
+          <details class="diag-details" ${allWarnings.length ? 'open' : ''}>
+            <summary>
+              <span>Telemetry Diagnostics (${confMap.size} fields · ${allWarnings.length} warnings)</span>
+              <span class="mono" style="font-size:10.5px;color:var(--text-muted)">Details ▾</span>
+            </summary>
+            <div class="diag-details-body">
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${Array.from(confMap.entries()).slice(0, 12).map(([k, v]) => `
+                  <span class="tag ${v === 'confirmed' ? 'tag-good' : v === 'deduced' ? 'tag-warn' : 'tag-neutral'}">
+                    ${esc(k)}: ${esc(v)}
+                  </span>
+                `).join('') || '<span style="color:var(--text-muted);font-size:12px">No confidence tags present</span>'}
+              </div>
+              ${allWarnings.length ? `
+                <div>
+                  <div class="kpi-label" style="margin-bottom:6px;color:var(--warn)">Parser Warnings (${allWarnings.length})</div>
+                  <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary)">
+                    ${allWarnings.slice(0, 5).map((w) => `<li>${esc(w)}</li>`).join('')}
+                  </ul>
+                </div>
+              ` : '<div style="font-size:12px;color:var(--good)">No parser warnings in active rounds.</div>'}
             </div>
-          </div>
-
-          ${allWarnings.length ? `
-            <div>
-              <div class="kpi-label" style="margin-bottom:6px;color:var(--warn)">Parser Warnings (${allWarnings.length})</div>
-              <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary)">
-                ${allWarnings.slice(0, 5).map((w) => `<li>${esc(w)}</li>`).join('')}
-              </ul>
-            </div>
-          ` : '<div style="font-size:12px;color:var(--good)">No parser warnings in active rounds.</div>'}
+          </details>
         </div>
       </div>
     </div>

@@ -1,6 +1,6 @@
 // render-weapons.js — Weapon Headshot Rate, Engagement Distance Brackets, ADS/Lean/Stance Mechanics, and Health Timeline
 
-import { getPhaseBounds } from './analytics.js?v=14';
+import { getPhaseBounds } from './analytics.js?v=15';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -76,7 +76,7 @@ export function renderWeaponsView(container, { analytics, rounds, state, getDisp
             }).join('')}
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding-top:12px;border-top:1px solid var(--border-subtle)">
+          <div class="mechanics-grid-3">
             <div style="background:var(--bg-elevated);padding:10px 12px;border-radius:6px">
               <div class="kpi-label">ADS Kills</div>
               <div class="mono" style="font-size:20px;font-weight:700;color:var(--atk)">${adsPct.toFixed(0)}%</div>
@@ -151,8 +151,13 @@ export function renderWeaponsView(container, { analytics, rounds, state, getDisp
             <h2 class="panel-title">Health Over Time (health.csv)</h2>
             <div class="panel-sub">Step timeline of player HP, DBNOs, and eliminations across Action Phase</div>
           </div>
-          <select id="wp-health-round">
-            ${rounds.map((r) => `<option value="${esc(r.id)}" ${r.id === activeRound.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(r.info.map)} R${r.roundNum}</option>`).join('')}
+          <select id="wp-health-round" class="toolbar-control">
+            ${rounds.map((r) => {
+              const mapClean = String(r.info.map || 'Map').replace(/Y\d+$/i, '');
+              const tsMatch = String(r.matchKey || '').match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
+              const shortDt = tsMatch ? ` · ${tsMatch[2]}/${tsMatch[3]} ${tsMatch[4]}:${tsMatch[5]}` : '';
+              return `<option value="${esc(r.id)}" ${r.id === activeRound.id ? 'selected' : ''}>${esc(mapClean)} R${r.roundNum}${esc(shortDt)}</option>`;
+            }).join('')}
           </select>
         </div>
         <div class="panel-body">

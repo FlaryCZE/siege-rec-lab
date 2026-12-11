@@ -1,11 +1,11 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=14';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=14';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=14';
-import { renderOperatorIcon } from './operators.js?v=14';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=14';
+import { computeAnalytics } from './analytics.js?v=15';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=15';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=15';
+import { renderOperatorIcon } from './operators.js?v=15';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=15';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -409,7 +409,7 @@ export function renderMatchLogView(container, args) {
           <div class="match-actions-col">
             ${renderReadOnlyRpPill(item.perspMeta)}
             <button class="btn btn-sm" data-open-cc-match="${esc(item.statsCcMatchId)}">Scoreboard</button>
-            <button class="btn btn-sm btn-primary" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload Replay</button>
+            <button class="btn btn-sm btn-atk-soft" data-upload-cc-match="${esc(item.statsCcMatchId)}">Upload Replay</button>
           </div>
         </div>
       </div>
@@ -456,6 +456,7 @@ export function renderMatchLogView(container, args) {
                   ? `<span class="tag tag-warn" title="Missing round(s) ${m.missingRoundNums.join(', ')} (disconnect)">Missing R${m.missingRoundNums.join(',')}</span>`
                   : ''}
               ${hasCheater ? '<span class="tag tag-bad" title="Banned/flagged cheater detected in this lobby — see Profiles → Squad &amp; Radar">CHEATER</span>' : ''}
+              <span class="match-chevron" aria-hidden="true" title="Click row to expand rounds &amp; scoreboard">▾</span>
             </div>
             <div class="match-meta-row mono">
               <span>${esc(m.dateLabel)}</span>
@@ -521,7 +522,7 @@ export function renderMatchLogView(container, args) {
       </div>
       <div class="kpi-card">
         <div class="kpi-label">${activePerspObj ? `${esc(activePerspObj.name)} Record` : 'Record'}</div>
-        <div class="kpi-value">${wins + losses + draws > 0 ? `<span style="color:var(--good)">${wins}W</span> – <span style="color:var(--bad)">${losses}L</span>${draws ? ` – ${draws}D` : ''}` : '—'}</div>
+        <div class="kpi-value">${wins + losses + draws > 0 ? `<span style="color:var(--good)">${wins}W</span><span style="color:var(--text-muted);font-weight:500">–</span><span style="color:var(--bad)">${losses}L</span>${draws ? `<span style="color:var(--text-muted);font-weight:500">–</span>${draws}D` : ''}` : '—'}</div>
         <div class="kpi-sub">${wins + losses > 0 ? `${Math.round((wins / (wins + losses)) * 100)}% Win Rate` : 'Select a tracked player'}</div>
       </div>
       <div class="kpi-card">
@@ -553,24 +554,24 @@ export function renderMatchLogView(container, args) {
           <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${filtered.length}/${allItems.length}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <input id="ml-search" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:155px;padding:5px 8px;font-size:12.5px" />
-          <select id="ml-map" style="padding:5px 8px;font-size:12.5px">
+          <input id="ml-search" class="toolbar-control" type="text" placeholder="Search map, player…" value="${esc(state.matchLog.search || '')}" style="width:155px" />
+          <select id="ml-map" class="toolbar-control">
             <option value="all">All Maps</option>
             ${mapsList.map((mp) => `<option value="${esc(mp)}" ${mapFilter === mp ? 'selected' : ''}>${esc(mp)}</option>`).join('')}
           </select>
-          <select id="ml-result" style="padding:5px 8px;font-size:12.5px">
+          <select id="ml-result" class="toolbar-control">
             <option value="all" ${resFilter === 'all' ? 'selected' : ''}>All Results</option>
             <option value="W" ${resFilter === 'W' ? 'selected' : ''}>Wins</option>
             <option value="L" ${resFilter === 'L' ? 'selected' : ''}>Losses</option>
           </select>
-          <select id="ml-sort" style="padding:5px 8px;font-size:12.5px">
+          <select id="ml-sort" class="toolbar-control">
             <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Newest</option>
             <option value="oldest" ${sortMode === 'oldest' ? 'selected' : ''}>Oldest</option>
             <option value="kills" ${sortMode === 'kills' ? 'selected' : ''}>Most Kills</option>
             <option value="map" ${sortMode === 'map' ? 'selected' : ''}>Map A–Z</option>
           </select>
           ${perspectiveList.length > 0 ? `
-            <select id="ml-persp" style="padding:5px 8px;font-size:12.5px" title="Player perspective">
+            <select id="ml-persp" class="toolbar-control" title="Player perspective">
               ${perspectiveList.map((p) => {
                 const label = p.aliases?.length ? `${p.name} (+${p.aliases.length})` : p.name;
                 return `<option value="${esc(p.name)}" ${activePerspObj?.name.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>${esc(label)}</option>`;

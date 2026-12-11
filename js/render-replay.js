@@ -2,7 +2,7 @@
 // Renders official calibrated Siege floor blueprints, live positions, FOV aim cones, health arcs,
 // shot tracers, breaches, utility effects, pings, cameras, zoom/pan, and clickable killfeed.
 
-import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=14';
+import { getPositionAt, getHealthAt, getPostureAt, getPhaseBounds, detectFloorBands, getFloorLabel } from './analytics.js?v=15';
 import {
   getMapBlueprintSpec,
   computeAutoFitCalibration,
@@ -14,8 +14,8 @@ import {
   getBlueprintImage,
   drawCalibratedBlueprint,
   detectBombSite,
-} from './map-blueprints.js?v=14';
-import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=14';
+} from './map-blueprints.js?v=15';
+import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=15';
 
 let animHandle = null;
 let activeKeyHandler = null;
@@ -121,10 +121,13 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
         <div class="panel-header">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h2 class="panel-title">2D Tactical Replay</h2>
-            <select id="rp-round-sel">
+            <select id="rp-round-sel" class="toolbar-control">
               ${rounds.map((r) => {
                 const s = detectBombSite(r, playableRounds.filter((x) => x.info.map === r.info.map));
-                return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.matchKey)} · ${esc(String(r.info.map || '').replace(/Y\d+$/i, ''))} R${r.roundNum}${s ? ` · ${esc(s.short)}` : ''}</option>`;
+                const mapClean = String(r.info.map || 'Map').replace(/Y\d+$/i, '');
+                const tsMatch = String(r.matchKey || '').match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
+                const shortDt = tsMatch ? ` · ${tsMatch[2]}/${tsMatch[3]} ${tsMatch[4]}:${tsMatch[5]}` : '';
+                return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(mapClean)} R${r.roundNum}${s ? ` · ${esc(s.short)}` : ''}${esc(shortDt)}</option>`;
               }).join('')}
             </select>
           </div>
@@ -306,8 +309,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
     minY = ys[trim];
     maxY = ys[ys.length - 1 - trim];
   }
-  const padX = Math.max(4, (maxX - minX) * 0.12);
-  const padY = Math.max(4, (maxY - minY) * 0.12);
+  const padX = Math.max(4.5, (maxX - minX) * 0.13);
+  const padY = Math.max(6, (maxY - minY) * 0.17);
   minX -= padX; maxX += padX; minY -= padY; maxY += padY;
 
   function matchesFloor(z) {
@@ -530,7 +533,21 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
 
     // Players: trails, FOV cones, bodies, HP arcs, crisp labels, death markers
     const rosterHtml = [];
+    const atkAlive = playerSnapshots.filter((s) => s.p.side === 'attack' && !s.isDead).length;
+    const defAlive = playerSnapshots.filter((s) => s.p.side !== 'attack' && !s.isDead).length;
+    let lastSideHeader = null;
     for (const { p, isDead, pos } of playerSnapshots) {
+      const sideKey = p.side === 'attack' ? 'attack' : 'defense';
+      if (sideKey !== lastSideHeader) {
+        lastSideHeader = sideKey;
+        const aliveCnt = sideKey === 'attack' ? atkAlive : defAlive;
+        rosterHtml.push(`
+          <div class="roster-team-head ${sideKey === 'attack' ? 'atk' : 'def'}">
+            <span>${sideKey === 'attack' ? 'Attackers' : 'Defenders'}</span>
+            <span>${aliveCnt} alive</span>
+          </div>
+        `);
+      }
       const hp = getHealthAt(round, p.player, t);
       const post = getPostureAt(round, p.player, t);
       const watchingObj = !isDead ? activeWatchByPlayer.get(p.player) : '';
@@ -541,36 +558,42 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
       const dispName = getDisplayName(p.player);
 
       const opKnown = p.operator && !/^unknown$/i.test(p.operator);
-      const opBadgeHtml = opKnown ? renderOperatorIcon(p.operator, 18, 'op-icon-roster') : '';
+      const opBadgeHtml = opKnown ? renderOperatorIcon(p.operator, 16, 'op-icon-roster') : '';
+      const stateTag = !isDead
+        ? (watchingObj ? `CAM ${watchingObj}` : post.ads ? 'ADS' : post.stance && post.stance !== 'stand' ? post.stance.toUpperCase() : '')
+        : '';
 
       rosterHtml.push(`
         <div class="roster-item ${isDead ? 'dead' : ''}">
           <div class="roster-top">
-            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+            <div style="display:flex;align-items:center;gap:5px;min-width:0">
               <span class="team-dot" style="background:${color}"></span>
               ${opBadgeHtml}
               <strong style="overflow:hidden;text-overflow:ellipsis">${esc(dispName)}</strong>
-              ${opKnown ? `<span style="color:var(--text-muted)">${esc(p.operator)}</span>` : ''}
+              ${opKnown ? `<span class="roster-op-name">${esc(p.operator)}</span>` : ''}
             </div>
-            <div class="mono" style="font-size:11px;color:${isDead ? 'var(--bad)' : 'var(--text-secondary)'}">
-              ${isDead ? 'DEAD' : `${hpVal} HP`} · ${esc(floorStr)}
+            <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+              ${stateTag ? `<span class="roster-state-pill">${esc(stateTag)}</span>` : ''}
+              <span class="mono" style="font-size:11px;color:${isDead ? 'var(--bad)' : 'var(--text-secondary)'}">
+                ${isDead ? 'DEAD' : `${hpVal}`} · ${esc(floorStr)}
+              </span>
             </div>
           </div>
           <div class="hp-track">
             <div class="hp-fill" style="width:${Math.min(100, (hpVal / hpMax) * 100)}%;background:${hp.state === 'dbno' ? 'var(--warn)' : color}"></div>
           </div>
-          ${!isDead && (post.ads || watchingObj) ? `
-            <div class="mono" style="font-size:10px;color:var(--text-muted)">
-              ${post.ads ? 'ADS ' : ''}${post.stance !== 'stand' ? post.stance.toUpperCase() + ' ' : ''}${watchingObj ? `· CAM ${esc(watchingObj)}` : ''}
-            </div>
-          ` : ''}
         </div>
       `);
 
       if (!pos) continue;
       const onFloor = matchesFloor(pos.z);
       const alpha = onFloor ? 1.0 : 0.2;
-      const { sx, sy } = toScreen(pos.x, pos.y);
+      const rawSc = toScreen(pos.x, pos.y);
+      const margin = 16;
+      const topMargin = 42;
+      const isClamped = rawSc.sx < margin || rawSc.sx > W - margin || rawSc.sy < topMargin || rawSc.sy > H - margin;
+      const sx = isClamped ? Math.max(margin, Math.min(W - margin, rawSc.sx)) : rawSc.sx;
+      const sy = isClamped ? Math.max(topMargin, Math.min(H - margin, rawSc.sy)) : rawSc.sy;
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -603,8 +626,8 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
         ctx.lineWidth = 2;
         ctx.stroke();
       } else {
-        // FOV Aim Cone
-        if (state.replay.showCones && pos.yaw !== null) {
+        // FOV Aim Cone (skip when clamped to viewport edge)
+        if (!isClamped && state.replay.showCones && pos.yaw !== null) {
           const rad = (-pos.yaw * Math.PI) / 180;
           const halfFov = post.ads ? 0.22 : 0.45;
           const coneLen = post.ads ? 46 : 30;
@@ -622,10 +645,12 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
           ctx.fillStyle = '#0e131b';
           ctx.strokeStyle = color;
           ctx.lineWidth = 2.5;
+          if (isClamped) ctx.setLineDash([3, 2]);
           ctx.beginPath();
           ctx.arc(sx, sy, 10.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+          ctx.setLineDash([]);
 
           ctx.save();
           ctx.beginPath();
@@ -651,18 +676,20 @@ export function renderReplayView(container, { rounds, state, getDisplayName, onR
         ctx.arc(sx, sy, hpRadius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hpVal / hpMax));
         ctx.stroke();
 
-        // High-contrast label pill (readable over detailed blueprints)
+        // High-contrast label pill (flips left if near right canvas edge so text never clips)
         const lbl = opKnown ? (opImg ? dispName : `${p.operator} · ${dispName}`) : dispName;
         ctx.font = '600 10.5px Inter, sans-serif';
         const tw = ctx.measureText(lbl).width;
-        const lx = sx + (opImg ? 16 : 13);
-        const ly = sy - 7;
-        ctx.fillStyle = 'rgba(10, 13, 18, 0.8)';
+        const offset = opImg ? 16 : 13;
+        const flipLeft = sx + offset + tw + 8 > W - 6;
+        const lx = flipLeft ? Math.max(6, sx - offset - tw) : sx + offset;
+        const ly = Math.max(6, Math.min(H - 18, sy - 7));
+        ctx.fillStyle = 'rgba(10, 13, 18, 0.84)';
         ctx.beginPath();
         ctx.roundRect(lx - 4, ly, tw + 8, 15, 4);
         ctx.fill();
         ctx.fillStyle = '#f2f5f9';
-        ctx.fillText(lbl, lx, sy + 3.5);
+        ctx.fillText(lbl, lx, ly + 11);
       }
       ctx.restore();
     }

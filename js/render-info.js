@@ -26,7 +26,8 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
             <a class="btn btn-primary btn-sm" href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub Repository ↗</a>
-            <a class="btn btn-sm" href="https://github.com/FlaryCZE" target="_blank" rel="noopener">Flary on GitHub ↗</a>
+            <a class="btn btn-sm" href="https://x.com/Flary_fps" target="_blank" rel="noopener">X / @Flary_fps ↗</a>
+            <button class="btn btn-sm" id="info-copy-discord" title="Click to copy Discord username">Discord: <span class="mono">flaryfps</span></button>
             <a class="btn btn-sm" href="https://stats.cc" target="_blank" rel="noopener" style="border-color:var(--def-border);color:var(--def)">stats.cc ↗</a>
             <button class="btn btn-sm btn-ghost" id="info-open-cloud">Cloud &amp; Sync Settings</button>
           </div>
@@ -48,10 +49,14 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
             <div class="panel-sub">Concept, curation &amp; hosting</div>
           </div>
         </div>
-        <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.55">
+        <div class="panel-body" style="font-size:13px;color:var(--text-secondary);line-height:1.6">
           <p style="margin:0 0 10px 0">
-            Created and maintained by <strong>Flary</strong> (<code>Flary.RJCT</code> /
-            <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener">@FlaryCZE</a>).
+            Created and maintained by <strong>Flary</strong> (<code>Flary.RJCT</code>).
+          </p>
+          <p style="margin:0 0 10px 0">
+            X: <a href="https://x.com/Flary_fps" target="_blank" rel="noopener">@Flary_fps ↗</a> ·
+            Discord: <code>flaryfps</code> ·
+            GitHub: <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener">@FlaryCZE</a>
           </p>
           <p style="margin:0">
             Source code, Worker backend, and replay parser tools are open-source at
@@ -163,7 +168,7 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
             <strong style="color:var(--text-secondary)">Privacy &amp; Trademark Disclaimer</strong><br />
             Siege Rec Lab is an independent fan project and is not affiliated with, endorsed by, or connected to Ubisoft Entertainment.
             <em>Tom Clancy's Rainbow Six Siege</em>, its maps, floor plans, operator icons, and rank emblems are trademarks and copyrighted works of Ubisoft Entertainment.
-            Player names can be anonymized to <code>P1–P10</code> at any time via the topbar <strong>Names</strong> toggle.
+            Player names can be anonymized to <code>P1–P10</code> at any time via the sidebar <strong>Names</strong> toggle.
           </div>
         </div>
       </div>
@@ -171,6 +176,18 @@ export function renderInfoView(container, { dataset, state, onOpenProfile, onOpe
   `;
 
   container.querySelector('#info-open-cloud')?.addEventListener('click', () => onOpenCloud?.());
+  const copyDiscordBtn = container.querySelector('#info-copy-discord');
+  copyDiscordBtn?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText('flaryfps');
+      copyDiscordBtn.innerHTML = 'Copied: <span class="mono">flaryfps</span> ✓';
+      setTimeout(() => {
+        copyDiscordBtn.innerHTML = 'Discord: <span class="mono">flaryfps</span>';
+      }, 2000);
+    } catch {
+      copyDiscordBtn.textContent = 'Discord: flaryfps';
+    }
+  });
   container.querySelectorAll('[data-info-prof]').forEach((btn) => {
     btn.addEventListener('click', () => onOpenProfile?.(btn.dataset.infoProf));
   });

@@ -1,9 +1,9 @@
 // render-scoreboard-modal.js — In-app full 10-player match scoreboard modal fetched via
 // the official stats.cc Siege v2 Match Details API (through the Cloudflare Worker KV cache).
 
-import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=19';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=19';
-import { renderOperatorIcon } from './operators.js?v=19';
+import { fetchStatsCcMatch, normalizeStatsCcRoundScores } from './cloud.js?v=20';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=20';
+import { renderOperatorIcon } from './operators.js?v=20';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

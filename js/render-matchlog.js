@@ -1,11 +1,11 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics } from './analytics.js?v=19';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=19';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=19';
-import { renderOperatorIcon } from './operators.js?v=19';
-import { getAllCachedStatsCcMatches } from './cloud.js?v=19';
+import { computeAnalytics } from './analytics.js?v=20';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=20';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=20';
+import { renderOperatorIcon } from './operators.js?v=20';
+import { getAllCachedStatsCcMatches } from './cloud.js?v=20';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -3,10 +3,10 @@
 // 1-click latest 2D Replay round launcher, recent matches feed, RP trend sparkline,
 // map pool snapshot, and tracked squad pulse.
 
-import { computeAnalytics } from './analytics.js?v=19';
-import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=19';
-import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=19';
-import { renderOperatorIcon } from './operators.js?v=19';
+import { computeAnalytics } from './analytics.js?v=20';
+import { computePlayerProfile, resolvePlayerInMatch } from './profiles.js?v=20';
+import { allProfileHandles, renderRankIcon, rpToRank } from './storage.js?v=20';
+import { renderOperatorIcon } from './operators.js?v=20';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

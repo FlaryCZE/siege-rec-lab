@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=19';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=19';
-import { createDemoDataset } from './sample-data.js?v=19';
-import { computeAnalytics } from './analytics.js?v=19';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=20';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=20';
+import { createDemoDataset } from './sample-data.js?v=20';
+import { computeAnalytics } from './analytics.js?v=20';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -12,7 +12,7 @@ import {
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
-} from './storage.js?v=19';
+} from './storage.js?v=20';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -20,22 +20,22 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc,
-} from './cloud.js?v=19';
-import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=19';
-import { renderHomeView } from './render-home.js?v=19';
-import { renderMatchLogView } from './render-matchlog.js?v=19';
-import { renderProfilesView } from './render-profiles.js?v=19';
-import { renderOverview } from './render-overview.js?v=19';
-import { renderHeatmapView } from './render-heatmap.js?v=19';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=19';
-import { renderWeaponsView } from './render-weapons.js?v=19';
-import { renderPacingView } from './render-pacing.js?v=19';
-import { renderIntelView } from './render-intel.js?v=19';
-import { renderInfoView } from './render-info.js?v=19';
-import { renderCompareView } from './render-compare.js?v=19';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=19';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=19';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=19';
+} from './cloud.js?v=20';
+import { resolveProfileLabelsInDataset, collectScanProfileIds } from './profiles.js?v=20';
+import { renderHomeView } from './render-home.js?v=20';
+import { renderMatchLogView } from './render-matchlog.js?v=20';
+import { renderProfilesView } from './render-profiles.js?v=20';
+import { renderOverview } from './render-overview.js?v=20';
+import { renderHeatmapView } from './render-heatmap.js?v=20';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=20';
+import { renderWeaponsView } from './render-weapons.js?v=20';
+import { renderPacingView } from './render-pacing.js?v=20';
+import { renderIntelView } from './render-intel.js?v=20';
+import { renderInfoView } from './render-info.js?v=20';
+import { renderCompareView } from './render-compare.js?v=20';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=20';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=20';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=20';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 

@@ -10,13 +10,14 @@ export function normalizeApiUrl(raw) {
 export async function loadSiteConfig() {
   try {
     const resp = await fetch('./config.json?v=25', { cache: 'no-store' });
-    if (!resp.ok) return { apiUrl: '' };
+    if (!resp.ok) return { apiUrl: '', teamsUrl: '' };
     const data = await resp.json();
     return {
       apiUrl: normalizeApiUrl(data?.apiUrl || ''),
+      teamsUrl: String(data?.teamsUrl || '').trim(),
     };
   } catch {
-    return { apiUrl: '' };
+    return { apiUrl: '', teamsUrl: '' };
   }
 }
 

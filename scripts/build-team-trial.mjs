@@ -28,8 +28,8 @@ function addModule(name) {
 }
 addModule('teams.js');
 write('index.html',read('teams.html')
-  .replace('href="./teams.html"','href="/"')
-  .replace('href="./index.html"','href="https://flarycze.github.io/siege-rec-lab/"'));
+  .replaceAll('href="./teams.html"','href="/"')
+  .replaceAll('href="./index.html"','href="https://flarycze.github.io/siege-rec-lab/"'));
 const config = {api:APP_ORIGIN,supabase:SUPABASE_URL,publishableKey:SUPABASE_PUBLISHABLE_KEY};
 write('js/team-config.js','export const teamConfig = '+JSON.stringify(config)+';\n');
 const params = { APP_ORIGIN, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, REPLAY_STORAGE:'d1' };

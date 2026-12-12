@@ -2064,6 +2064,11 @@ async function initUI() {
   // 2. Load optional site-wide config.json and auto-pull Website Cloud matches if configured
   const siteCfg = await loadSiteConfig();
   state.siteConfigApiUrl = siteCfg.apiUrl || '';
+  const teamsLinkEl = document.getElementById('nav-teams-link');
+  if (teamsLinkEl) {
+    const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    teamsLinkEl.href = isLocalHost ? './teams.html' : (siteCfg.teamsUrl || 'https://siege-rec-lab-teams.pages.dev/');
+  }
   if (getEffectiveApiUrl()) {
     pullWebsiteCloud({ silent: true });
   } else {

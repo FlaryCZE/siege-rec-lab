@@ -1,0 +1,18 @@
+# Separate deployment. Replace placeholders before use.
+name = "siege-rec-lab-teams"
+main = "src/teams.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+APP_ORIGIN = "https://your-team-site.example"
+SUPABASE_URL = "https://your-project.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_replace_me"
+
+[[d1_databases]]
+binding = "TEAM_DB"
+database_name = "siege-teams"
+database_id = "replace-me"
+
+[[r2_buckets]]
+binding = "REPLAY_BUCKET"
+bucket_name = "siege-team-replays"

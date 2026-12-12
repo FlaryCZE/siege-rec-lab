@@ -6101,3 +6101,25 @@ button.scrubber-tick.tick-plant:hover {
 
 
 
+
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-void);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 3px;
+}
+.mode-switch a {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 6px 12px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+.mode-switch a:hover { color: white; }
+.mode-switch [aria-current] { background: var(--bg-hover); color: var(--text-primary); }

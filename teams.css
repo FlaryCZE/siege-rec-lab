@@ -1,0 +1,487 @@
+/* teams.css — Teams workspace extensions layered cleanly over styles.css (Obsidian Esports Tracker) */
+
+.teams {
+  --cyan: var(--def);
+}
+
+.teams [hidden] {
+  display: none !important;
+}
+
+/* Sidebar nav badges & button alignment */
+.teams .sidebar .tab-btn {
+  width: 100%;
+  background: transparent;
+  border: none;
+  text-align: left;
+  font-family: var(--font-sans);
+}
+
+.teams .sidebar .tab-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.teams .sidebar .nav-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.teams .sidebar .tab-btn.active .nav-badge {
+  background: color-mix(in srgb, var(--accent-primary, var(--atk)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-primary, var(--atk)) 40%, transparent);
+  color: var(--text-primary);
+}
+
+.sidebar-team-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Top workspace bar account & controls */
+#account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.account-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--good);
+  box-shadow: 0 0 6px var(--good);
+  flex-shrink: 0;
+}
+
+.account-dot.local {
+  background: var(--text-muted);
+  box-shadow: none;
+}
+
+/* Hero crest monogram for Team Workspace */
+.team-hero-crest {
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--hero-tint, var(--atk)) 24%, var(--bg-elevated)), var(--bg-base));
+  border: 1px solid color-mix(in srgb, var(--hero-tint, var(--atk)) 46%, var(--border-subtle));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  flex-shrink: 0;
+}
+
+/* Stat ribbon progress bar inside Individual's .stat-cell */
+.team-stat-track {
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.team-stat-track > div {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+/* Inline win-rate bar inside Map Pool & Bomb Sites tables */
+.team-wr-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.team-mini-bar {
+  width: 54px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.team-mini-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
+
+.team-rate-sub {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+/* Match Review header & Round selector strip */
+.team-review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.team-review-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.team-review-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.team-rounds-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 12px 16px 14px;
+}
+
+.team-round-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 76px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-top: 2px solid var(--border-strong);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  text-align: left;
+}
+
+.team-round-btn:hover {
+  background: var(--bg-hover);
+  transform: translateY(-1px);
+}
+
+.team-round-btn.team-win {
+  border-top-color: var(--good);
+}
+
+.team-round-btn.team-loss {
+  border-top-color: var(--bad);
+}
+
+.team-round-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--def) 14%, var(--bg-elevated));
+  border-color: var(--def);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--def) 40%, transparent);
+}
+
+.team-round-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.team-round-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.team-win {
+  color: var(--good);
+}
+
+.team-loss {
+  color: var(--bad);
+}
+
+.team-danger {
+  color: var(--bad) !important;
+  border-color: rgba(226, 85, 85, 0.35) !important;
+}
+
+.team-danger:hover {
+  background: rgba(226, 85, 85, 0.14) !important;
+}
+
+#review {
+  margin-top: 14px;
+}
+
+/* Pending invite banner & trial notice */
+.team-invite-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: rgba(47, 160, 234, 0.1);
+  border: 1px solid rgba(47, 160, 234, 0.32);
+  font-size: 13px;
+}
+
+.team-usage-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin: -6px 0 14px 2px;
+}
+
+/* Invite form inside Members panel */
+.team-invite-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.team-invite-form input,
+.team-invite-form select {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.team-invite-form input {
+  flex: 1;
+  min-width: 210px;
+}
+
+.team-invite-form input:focus,
+.team-invite-form select:focus {
+  outline: none;
+  border-color: var(--atk);
+}
+
+/* Dialog styled identically to Individual's .modal */
+.team-dialog {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  width: min(580px, 94vw);
+  max-height: 90vh;
+  border-radius: 14px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.team-dialog::backdrop {
+  background: rgba(3, 6, 12, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.team-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+}
+
+.team-dialog .panel-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.team-dialog label:not(.inline),
+.team-stack {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.team-dialog label:not(.inline) {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  gap: 6px;
+}
+
+.team-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+.team-dialog select {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font: 500 13px var(--font-sans);
+}
+
+.team-dialog input:focus,
+.team-dialog select:focus {
+  outline: none;
+  border-color: var(--atk);
+}
+
+.team-dialog fieldset {
+  padding: 13px 14px;
+  margin: 0;
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-base);
+}
+
+.team-dialog legend {
+  padding: 0 6px;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.team-dialog .inline {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 10px;
+  cursor: pointer;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.team-dialog .inline:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.team-dialog .inline:has(:checked) {
+  background: rgba(47, 160, 234, 0.12);
+  border-color: rgba(47, 160, 234, 0.42);
+  color: var(--text-primary);
+}
+
+.team-dialog .inline input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--def);
+}
+
+.team-dialog-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.team-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.team-alert {
+  font-size: 12.5px;
+  color: var(--bad);
+  min-height: 0;
+}
+
+.team-alert:empty {
+  display: none;
+}
+
+.team-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Floating status toast */
+#status:not([hidden]) {
+  position: fixed;
+  z-index: 1250;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(16, 21, 30, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(47, 160, 234, 0.42);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-size: 13px;
+  color: var(--text-primary);
+  max-width: 92vw;
+}
+
+/* Mobile polish */
+@media (max-width: 760px) {
+  .team-review-title {
+    font-size: 15.5px;
+  }
+  .account-pill span.account-id-text {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

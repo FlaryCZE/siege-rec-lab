@@ -1,7 +1,7 @@
 // cloud.js — Cloudflare Worker Cloud Sync API client, Live Ubisoft Ranked 2.0 Rank fetcher,
 // and 1-click JSON Backup / Restore for Siege Rec Lab.
 
-import { allProfileHandles, dehydrateRound, hydrateRound, rpToRank } from './storage.js?v=24';
+import { allProfileHandles, dehydrateRound, hydrateRound, rpToRank } from './storage.js?v=25';
 
 export function normalizeApiUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -9,14 +9,15 @@ export function normalizeApiUrl(raw) {
 
 export async function loadSiteConfig() {
   try {
-    const resp = await fetch('./config.json?v=24', { cache: 'no-store' });
-    if (!resp.ok) return { apiUrl: '' };
+    const resp = await fetch('./config.json?v=25', { cache: 'no-store' });
+    if (!resp.ok) return { apiUrl: '', teamsUrl: '' };
     const data = await resp.json();
     return {
       apiUrl: normalizeApiUrl(data?.apiUrl || ''),
+      teamsUrl: String(data?.teamsUrl || '').trim(),
     };
   } catch {
-    return { apiUrl: '' };
+    return { apiUrl: '', teamsUrl: '' };
   }
 }
 

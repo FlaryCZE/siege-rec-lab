@@ -1,10 +1,10 @@
 // app.js — Main state controller: Season separation, Match Log, Multi-Alias Player Profiles
 // (Flary.RJCT + UncleRemix/TotallyNotRemix), Live Ubisoft Ranked 2.0 RP/Rank, Local IndexedDB & Website Cloud Sync.
 
-import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=24';
-import { RecExportWasmBridge } from './wasm-bridge.js?v=24';
-import { createDemoDataset } from './sample-data.js?v=24';
-import { computeAnalytics, bindRatingPopoverDelegation } from './analytics.js?v=24';
+import { collectDroppedFiles, ingestFiles, mergeDatasets, organizeDataset, removeMatchFromDataset } from './parser.js?v=25';
+import { RecExportWasmBridge } from './wasm-bridge.js?v=25';
+import { createDemoDataset } from './sample-data.js?v=25';
+import { computeAnalytics, bindRatingPopoverDelegation } from './analytics.js?v=25';
 import {
   allProfileHandles,
   loadTrackedProfiles, saveTrackedProfiles, mergeTrackedProfiles,
@@ -13,7 +13,7 @@ import {
   loadBanCache, saveBanCache,
   loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
   loadAccentTheme, saveAccentTheme,
-} from './storage.js?v=24';
+} from './storage.js?v=25';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -21,24 +21,24 @@ import {
   compressCloudMatches, checkCloudBans,
   downloadBackupJSON, parseBackupJSON,
   autoMatchStatsCcRp, enrichDatasetWithStatsCc, computeLobbyRanksFromCcMatch,
-} from './cloud.js?v=24';
-import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=24';
-import { renderHomeView } from './render-home.js?v=24';
-import { renderMatchLogView } from './render-matchlog.js?v=24';
-import { renderProfilesView } from './render-profiles.js?v=24';
-import { renderOverview } from './render-overview.js?v=24';
-import { renderHeatmapView } from './render-heatmap.js?v=24';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=24';
-import { renderWeaponsView } from './render-weapons.js?v=24';
-import { renderPacingView } from './render-pacing.js?v=24';
-import { renderIntelView } from './render-intel.js?v=24';
-import { renderInfoView } from './render-info.js?v=24';
-import { renderCompareView } from './render-compare.js?v=24';
-import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=24';
-import { openScoutModal, closeScoutModal, isScoutModalOpen } from './render-scout-modal.js?v=24';
-import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=24';
-import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=24';
-import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=24';
+} from './cloud.js?v=25';
+import { resolveProfileLabelsInDataset, collectScanProfileIds, getAllKnownPlayers } from './profiles.js?v=25';
+import { renderHomeView } from './render-home.js?v=25';
+import { renderMatchLogView } from './render-matchlog.js?v=25';
+import { renderProfilesView } from './render-profiles.js?v=25';
+import { renderOverview } from './render-overview.js?v=25';
+import { renderHeatmapView } from './render-heatmap.js?v=25';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=25';
+import { renderWeaponsView } from './render-weapons.js?v=25';
+import { renderPacingView } from './render-pacing.js?v=25';
+import { renderIntelView } from './render-intel.js?v=25';
+import { renderInfoView } from './render-info.js?v=25';
+import { renderCompareView } from './render-compare.js?v=25';
+import { openStatsCcMatchModal, closeStatsCcMatchModal, isStatsCcMatchModalOpen } from './render-scoreboard-modal.js?v=25';
+import { openScoutModal, closeScoutModal, isScoutModalOpen } from './render-scout-modal.js?v=25';
+import { openShareCardModal, closeShareCardModal } from './recap-card.js?v=25';
+import { createCommandPalette, buildPaletteItems } from './command-palette.js?v=25';
+import { parseHashRoute, buildHashFromState, buildPageTitle } from './router.js?v=25';
 
 const wasmBridge = new RecExportWasmBridge('./wasm/recexport.wasm');
 
@@ -2064,6 +2064,11 @@ async function initUI() {
   // 2. Load optional site-wide config.json and auto-pull Website Cloud matches if configured
   const siteCfg = await loadSiteConfig();
   state.siteConfigApiUrl = siteCfg.apiUrl || '';
+  const teamsLinkEl = document.getElementById('nav-teams-link');
+  if (teamsLinkEl) {
+    const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    teamsLinkEl.href = isLocalHost ? './teams.html' : (siteCfg.teamsUrl || 'https://siege-rec-lab-teams.pages.dev/');
+  }
   if (getEffectiveApiUrl()) {
     pullWebsiteCloud({ silent: true });
   } else {

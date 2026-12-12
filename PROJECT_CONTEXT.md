@@ -1,12 +1,16 @@
 # Siege Rec Lab — Project Context & Handoff Guide
 
 **Owner:** Flary (`FlaryCZE` / Discord: `flaryfps` / X: `https://x.com/Flary_fps`)  
-**Repo:** `https://github.com/FlaryCZE/siege-rec-lab` (branch `main`, latest version tag in imports: `?v=24`)  
+**Repo:** `https://github.com/FlaryCZE/siege-rec-lab` (branch `main`, team branch cache tag: `?v=25`)  
 **Live Frontend (current):** `https://flarycze.github.io/siege-rec-lab/`  
 **Cloudflare Worker API (current):** `https://siege-rec-lab-api.flaryreclab.workers.dev`  
 **Stack:** Zero-build vanilla ES Modules (HTML/CSS/JS) + Go WebAssembly `.rec` decoder (`wasm/recexport.wasm`) + Cloudflare Worker (`worker/src/index.js`) with Cloudflare KV (`SIEGE_KV`).
 
 ---
+
+## Teams branch (v25)
+
+[Competitive teams](TEAMS.md) adds a separate `teams.html` entry, local replay libraries and an optional private Teams Worker. Shared mode uses Supabase Discord OAuth with PKCE and Discord ID invitations, and Cloudflare D1. The [shared trial](https://siege-rec-lab-teams.pages.dev/) uses the Pages bundle with D1-only replay storage and an owner allowlist. R2 is optional and inactive for this trial. The unconfigured source tree defaults to local mode. The individual Worker and the phased commercial plan below are unchanged.
 
 ## 1. What Siege Rec Lab Does (Current Feature Set — v24)
 
@@ -59,13 +63,13 @@
 | `tests/test_worker.mjs` | Worker route, gzip KV, `stats.cc` v2, backfill, and ban radar test suite. |
 
 ### Cache-Busting Convention
-All ES module imports and stylesheet/script tags use a query string (`?v=24`). Whenever shipping a new release, bump `?v=24` → `?v=25` across `index.html` and `js/*.js` so GitHub Pages / Cloudflare Pages users never hit stale module caches.
+All ES module imports and stylesheet/script tags use a query string (`?v=25`). Whenever shipping a new release, bump `?v=25` → `?v=26` across `index.html`, `teams.html` and `js/*.js` so GitHub Pages / Cloudflare Pages users never hit stale module caches.
 
 ### Verification Commands
 ```bash
 # Syntax check every JS module + run full test suite (all tests must pass before pushing)
 for f in js/*.js; do node --check "$f" || exit 1; done
-node tests/test_pipeline.mjs && node tests/test_worker.mjs
+node tests/test_pipeline.mjs && node tests/test_worker.mjs && node tests/test_teams.mjs
 ```
 
 ---

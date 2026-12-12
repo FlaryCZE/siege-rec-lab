@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=24" />
-  <script src="./wasm/wasm_exec.js?v=24"></script>
+  <link rel="stylesheet" href="./styles.css?v=25" />
+  <script src="./wasm/wasm_exec.js?v=25"></script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -35,6 +35,10 @@
       </div>
 
       <nav class="sidebar-nav" aria-label="Analytics sections">
+        <div class="mode-switch" aria-label="Workspace">
+          <a href="./index.html" aria-current="page">Individual</a>
+          <a href="https://siege-rec-lab-teams.pages.dev/" id="nav-teams-link">Teams</a>
+        </div>
         <div class="nav-group">
           <div class="nav-group-label">Tracker</div>
           <a class="tab-btn active" href="#/home" data-tab="home">
@@ -424,6 +428,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=24"></script>
+  <script type="module" src="./js/app.js?v=25"></script>
 </body>
 </html>

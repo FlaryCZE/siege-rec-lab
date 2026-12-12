@@ -1,8 +1,8 @@
 // render-overview.js — Overview KPIs, sortable Scoreboard, Round Strip, Bomb Site Win Rates, Operator Icons & Telemetry Confidence
 
-import { renderOperatorIcon } from './operators.js?v=24';
-import { renderRankIcon } from './storage.js?v=24';
-import { renderRatingPill, computeMatchAwards, renderAwardBadge } from './analytics.js?v=24';
+import { renderOperatorIcon } from './operators.js?v=25';
+import { renderRankIcon } from './storage.js?v=25';
+import { renderRatingPill, computeMatchAwards, renderAwardBadge } from './analytics.js?v=25';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

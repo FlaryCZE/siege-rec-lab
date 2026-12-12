@@ -7,11 +7,11 @@ import {
   computeMapBanPool,
   canonicalMapName,
   renderRoleBadge,
-} from './profiles.js?v=24';
-import { renderRatingPill } from './analytics.js?v=24';
-import { renderOperatorIcon } from './operators.js?v=24';
-import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=24';
-import { compareSubtabHref } from './router.js?v=24';
+} from './profiles.js?v=25';
+import { renderRatingPill } from './analytics.js?v=25';
+import { renderOperatorIcon } from './operators.js?v=25';
+import { renderRankIcon, rpToRank, seasonSortKey, allProfileHandles } from './storage.js?v=25';
+import { compareSubtabHref } from './router.js?v=25';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

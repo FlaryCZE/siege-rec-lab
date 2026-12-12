@@ -1,3 +1,4 @@
 {
-  "apiUrl": "https://siege-rec-lab-api.flaryreclab.workers.dev"
+  "apiUrl": "https://siege-rec-lab-api.flaryreclab.workers.dev",
+  "teamsUrl": "https://siege-rec-lab-teams.pages.dev/"
 }

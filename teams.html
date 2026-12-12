@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Teams · Siege Rec Lab</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z' stroke='%23ec9a29' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%232fa0ea'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="./styles.css?v=25">
+  <link rel="stylesheet" href="./teams.css?v=25">
+  <script src="./wasm/wasm_exec.js?v=25"></script>
+  <script type="module" src="./js/teams.js?v=25"></script>
+</head>
+<body class="teams">
+  <div class="app-shell" id="app-shell">
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Team navigation">
+      <div class="sidebar-brand">
+        <a class="brand" href="#" id="team-brand-home">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#f59e0b" stroke-width="1.9" />
+              <circle cx="12" cy="12" r="2.8" fill="#38bdf8" />
+              <path d="M12 6.5V9M12 15V17.5M6.5 12H9M15 12H17.5" stroke="#f1f5f9" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1 class="brand-title">SIEGE REC LAB</h1>
+            <div class="brand-sub">Teams · by Flary</div>
+          </div>
+        </a>
+        <button type="button" class="sidebar-close-btn" id="btn-close-sidebar" aria-label="Close navigation">✕</button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Team sections">
+        <div class="mode-switch" aria-label="Workspace">
+          <a href="./index.html">Individual</a>
+          <a href="./teams.html" aria-current="page">Teams</a>
+        </div>
+
+        <div class="nav-group" id="nav-workspace-group">
+          <div class="nav-group-label">Team Hub</div>
+          <button type="button" class="tab-btn active" data-action="tab" data-id="Overview" aria-pressed="true">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Overview</span>
+          </button>
+          <button type="button" class="tab-btn" data-action="tab" data-id="Replays" aria-pressed="false">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            <span>Replays</span>
+            <span class="nav-badge mono" id="nav-replays-count" hidden>0</span>
+          </button>
+          <button type="button" class="tab-btn" data-action="tab" data-id="Map pool" aria-pressed="false">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+            <span>Map Pool</span>
+          </button>
+          <button type="button" class="tab-btn" data-action="tab" data-id="Members" id="nav-tab-members" aria-pressed="false">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Members</span>
+            <span class="nav-badge mono" id="nav-members-count" hidden>0</span>
+          </button>
+        </div>
+
+        <div class="nav-group" id="nav-review-group" hidden>
+          <div class="nav-group-label">Match Review</div>
+          <button type="button" class="tab-btn" data-action="view" data-id="2D replay">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>2D Replay</span>
+          </button>
+          <button type="button" class="tab-btn" data-action="view" data-id="Heatmap">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+            <span>Heatmaps</span>
+          </button>
+          <button type="button" class="tab-btn" data-action="view" data-id="Scoreboard">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v18H3z"/><path d="M3 9h18M9 21V9"/></svg>
+            <span>Scoreboard</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebar-team-cta" class="sidebar-team-cta"></div>
+
+        <div class="sidebar-util-links" id="sidebar-util-links">
+          <button type="button" class="sidebar-util-btn" data-action="create" title="Create a new local or shared team workspace">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>New Team</span>
+          </button>
+          <button type="button" class="sidebar-util-btn" data-action="demo" id="sidebar-demo-btn" title="Explore read-only synthetic sample team">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>Sample Team</span>
+          </button>
+        </div>
+
+        <div class="sidebar-status-row">
+          <div class="dataset-pill" id="team-dataset-pill">No team</div>
+          <div class="sidebar-micro-tools">
+            <div class="accent-swatches" role="group" aria-label="Accent color theme">
+              <button type="button" class="accent-dot active" data-accent-pick="amber" style="--sw:#f59e0b" title="Theme: Siege Amber"></button>
+              <button type="button" class="accent-dot" data-accent-pick="ice" style="--sw:#38bdf8" title="Theme: Tactical Ice"></button>
+              <button type="button" class="accent-dot" data-accent-pick="emerald" style="--sw:#22c55e" title="Theme: Emerald Ops"></button>
+            </div>
+          </div>
+        </div>
+        <div class="wasm-status-line">
+          <span class="wasm-badge" id="team-storage-badge">Local mode</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-workspace">
+      <header class="workspace-bar">
+        <div class="workspace-bar-left">
+          <button type="button" class="mobile-nav-btn" id="btn-mobile-nav" aria-label="Open navigation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="workspace-title" id="workspace-title">Team Workspaces</div>
+          <div class="analysis-toolbar" id="team-toolbar" aria-label="Team workspace and filters"></div>
+        </div>
+
+        <div class="workspace-bar-right">
+          <div id="account"></div>
+        </div>
+      </header>
+
+      <main class="main" id="team-root"></main>
+
+      <footer class="footer">
+        <div>
+          Built by <a href="https://github.com/FlaryCZE" target="_blank" rel="noopener"><strong>Flary</strong></a> ·
+          <a href="https://github.com/FlaryCZE/siege-rec-lab" target="_blank" rel="noopener">GitHub</a> ·
+          Decoder by <a href="https://github.com/SorrowXXX/r6-rec-reverse" target="_blank" rel="noopener">r6-rec-reverse</a>
+        </div>
+        <div>Independent fan project, not affiliated with Ubisoft.</div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="status" role="status" hidden></div>
+  <dialog id="dialog" class="team-dialog"></dialog>
+  <input hidden multiple type="file" id="recs" accept=".rec,.json,.csv,.xlsx">
+  <input hidden multiple type="file" id="folder" webkitdirectory>
+</body>
+</html>

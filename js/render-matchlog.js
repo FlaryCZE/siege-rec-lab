@@ -1,12 +1,12 @@
 // render-matchlog.js — Unified Match Log combining imported .rec replays (stitched & verified
 // against stats.cc) and auto-added stats.cc Ranked matches (with 1-click Scoreboard & Upload Replay).
 
-import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=24';
-import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=24';
-import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=24';
-import { renderOperatorIcon } from './operators.js?v=24';
-import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=24';
-import { getMapThumbnailUrl } from './map-blueprints.js?v=24';
+import { computeAnalytics, computeSiegeRating, computeStatsCcPlayerRating, computeMatchAwards, computeStatsCcMatchAwards, formatRatingTooltip, renderRatingPill, registerRatingPopover, renderAwardBadge } from './analytics.js?v=25';
+import { resolvePlayerInMatch, evaluateCheaterRadar } from './profiles.js?v=25';
+import { allProfileHandles, renderRankIcon, rpToRank, seasonSortKey } from './storage.js?v=25';
+import { renderOperatorIcon } from './operators.js?v=25';
+import { getAllCachedStatsCcMatches, computeLobbyRanksFromCcMatch } from './cloud.js?v=25';
+import { getMapThumbnailUrl } from './map-blueprints.js?v=25';
 
 function renderLobbyAvgInline(lr) {
   if (!lr?.avgRank) return '';

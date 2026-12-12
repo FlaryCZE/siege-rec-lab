@@ -9,7 +9,7 @@ import {
 import { collectDroppedFiles, ingestFiles, mergeDatasets } from './parser.js?v=25';
 import { RecExportWasmBridge } from './wasm-bridge.js?v=25';
 import { computeAnalytics, bindRatingPopoverDelegation } from './analytics.js?v=25';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=25';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=27';
 import { renderHeatmapView } from './render-heatmap.js?v=25';
 import { createDemoDataset } from './sample-data.js?v=25';
 import { loadAccentTheme, saveAccentTheme } from './storage.js?v=25';

@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { createDemoDataset } from '../js/sample-data.js';
+import { computeAnalytics } from '../js/analytics.js';
+import { summarizeRound, dehydrateRound, hydrateRound } from '../js/storage.js';
+import { readModels, decodeMap } from '../js/spatial.js';
+import { gzipSync } from 'node:zlib';
+
+const full = createDemoDataset().rounds;
+const slim = full.map(r => hydrateRound(summarizeRound(r).row));
+assert.deepEqual(computeAnalytics(slim).scoreboard, computeAnalytics(full).scoreboard);
+const size = rounds => JSON.stringify(rounds.map(dehydrateRound)).length;
+assert(size(slim) < size(full)/3);
+console.log('Scoreboard parity. Summary/full JSON length',size(slim),size(full));
+const model = gzipSync(Buffer.alloc(18)).toString('base64');
+const models = {oregon:model,clubhouse:model,lair:model};
+const lab = JSON.stringify({models,examples:['private']});
+assert.deepEqual(readModels(lab),models);
+assert.throws(()=>readModels('{}'));
+assert.equal((await decodeMap(model)).length,9);
+await assert.rejects(decodeMap(gzipSync(Buffer.alloc(17)).toString('base64')));

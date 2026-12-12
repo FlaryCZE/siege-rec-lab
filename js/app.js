@@ -11,9 +11,9 @@ import {
   loadRpStore, saveRpStore, mergeRpStores, seasonSortKey,
   loadCloudConfig, saveCloudConfig, loadLiveRanks, saveLiveRanks,
   loadBanCache, saveBanCache,
-  loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
+  isDeferred, loadTelemetry, loadRoundsFromDB, saveRoundsToDB, clearRoundsFromDB,
   loadAccentTheme, saveAccentTheme,
-} from './storage.js?v=25';
+} from './storage.js?v=27';
 import {
   loadSiteConfig, normalizeApiUrl, testConnection, pullFromCloud,
   pushMatchToCloud, deleteMatchFromCloud, clearCloudMatches, pushMetaToCloud,
@@ -28,7 +28,7 @@ import { renderMatchLogView } from './render-matchlog.js?v=25';
 import { renderProfilesView } from './render-profiles.js?v=25';
 import { renderOverview } from './render-overview.js?v=25';
 import { renderHeatmapView } from './render-heatmap.js?v=25';
-import { renderReplayView, stopReplayLoop } from './render-replay.js?v=25';
+import { renderReplayView, stopReplayLoop } from './render-replay.js?v=27';
 import { renderWeaponsView } from './render-weapons.js?v=25';
 import { renderPacingView } from './render-pacing.js?v=25';
 import { renderIntelView } from './render-intel.js?v=25';
@@ -412,6 +412,7 @@ async function pushMatchesSequential(matches, { logFn = appendCloudLog } = {}) {
     for (let i = 0; i < matches.length; i++) {
       const m = matches[i];
       logFn?.(`Saving to website cloud (${i + 1}/${matches.length}): ${m.map} (${m.rounds.length}R)…`);
+      await loadTelemetry(m.rounds);
       await pushMatchToCloud(apiUrl, state.cloudConfig.syncSecret, m);
       pushed++;
     }
@@ -1082,7 +1083,9 @@ function openStatsCcMatch(matchId, preview = null) {
 
 let lastRenderedTab = null;
 
+let viewVersion = 0;
 function renderActiveView() {
+  const version = ++viewVersion;
   if (lastRenderedTab && lastRenderedTab !== state.activeTab) {
     try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch { window.scrollTo(0, 0); }
   }
@@ -1090,11 +1093,6 @@ function renderActiveView() {
 
   const rounds = getFilteredRounds();
   state.resolvedPlayerFilter = resolveCurrentPlayerFilter();
-  const analytics = computeAnalytics(rounds, {
-    sideFilter: state.sideFilter,
-    playerFilter: state.resolvedPlayerFilter,
-  });
-
   if (state.activeTab !== 'replay') stopReplayLoop();
 
   // Show contextual match/side/player scope controls ONLY on telemetry tabs that use them (2D Replay has its own Match picker)
@@ -1137,6 +1135,19 @@ function renderActiveView() {
 
   const container = document.getElementById(`view-${state.activeTab}`);
   if (!container) return;
+  if (showBar && rounds.some(isDeferred)) {
+    container.textContent = 'Loading telemetry for the selected matches…';
+    loadTelemetry(rounds).then(() => {
+      if (version === viewVersion) renderActiveView();
+    }).catch(err => { if (version === viewVersion) container.textContent = err.message; });
+    return;
+  }
+  const analytics = showBar ? computeAnalytics(rounds, {
+    sideFilter: state.sideFilter,
+    playerFilter: state.resolvedPlayerFilter,
+  }) : null;
+
+
 
   if (state.activeTab === 'home') {
     renderHomeView(container, {
@@ -1831,7 +1842,9 @@ async function initUI() {
   });
   document.getElementById('btn-close-share-card')?.addEventListener('click', closeShareCardModal);
 
-  document.getElementById('btn-export-backup')?.addEventListener('click', () => {
+  document.getElementById('btn-export-backup')?.addEventListener('click', async () => {
+    try { await loadTelemetry(state.rawDataset.rounds); }
+    catch (err) { appendCloudLog('Backup failed - '+err.message); return; }
     downloadBackupJSON({
       rounds: state.rawDataset.rounds,
       trackedProfiles: state.trackedProfiles,
@@ -2078,19 +2091,7 @@ async function initUI() {
     showScoreboardModalDom(activeOverlay.matchId, null);
   }
 
-  // 3. Initialize Go WASM .rec decoder in background
-  const badge = document.getElementById('wasm-badge');
-  wasmBridge.init().then((ok) => {
-    if (!badge) return;
-    if (ok) {
-      badge.classList.add('ready');
-      badge.textContent = 'Decoder Ready';
-      badge.title = `${wasmBridge.version} loaded — drop raw MatchReplay folders or .rec files directly`;
-    } else {
-      badge.textContent = 'CSV / XLSX';
-      badge.title = `WASM unavailable (${wasmBridge.error}).`;
-    }
-  });
+
 }
 
 document.addEventListener('DOMContentLoaded', initUI);

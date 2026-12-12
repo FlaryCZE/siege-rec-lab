@@ -17,11 +17,19 @@ import {
 } from './map-blueprints.js?v=25';
 import { renderOperatorIcon, getOperatorCanvasImage } from './operators.js?v=25';
 
+import { isDeferred, loadTelemetry } from './storage.js?v=27';
+import { supportsMap, openSpatial } from './spatial.js?v=27';
+
+let replayVersion = 0;
+let closeSpatial;
 let animHandle = null;
 let activeKeyHandler = null;
 let activeRecorder = null;
 
 export function stopReplayLoop() {
+  replayVersion++;
+  closeSpatial?.();
+  closeSpatial = null;
   if (animHandle) {
     cancelAnimationFrame(animHandle);
     animHandle = null;
@@ -92,6 +100,16 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
   }
   if (!round) round = matchGroups[0].rounds[0];
   state.replay.roundId = round.id;
+  if (isDeferred(round)) {
+    const version = replayVersion;
+    container.textContent = 'Loading replay…';
+    loadTelemetry([round]).then(() => {
+      if (version === replayVersion && container.isConnected) renderReplayView(container, {
+        rounds, matches, preferredMatchKey, state, getDisplayName, onRoundChange, onMatchChange
+      });
+    }).catch(err => { if (version === replayVersion) container.textContent = err.message; });
+    return;
+  }
   rounds = playableRounds;
 
   const activeMatchGroup = matchGroups.find((g) => g.matchKey === round.matchKey) || matchGroups[0];
@@ -202,7 +220,7 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
             ${activeMatchRounds.map((r) => {
               const isCur = r.id === round.id;
               const winSide = r.players?.find((p) => p.team === r.info.winner_team)?.side || '';
-              const s = detectBombSite(r, mapRounds);
+              const s = isDeferred(r) ? r.cachedSite : detectBombSite(r, mapRounds);
               const tip = `Round ${r.roundNum}${s ? ` · ${s.label}` : ''}${winSide ? ` · ${winSide.toUpperCase()} win` : ''}`;
               return `
                 <button class="rp-rnd-pill ${isCur ? 'active' : ''}" data-rp-round="${esc(r.id)}" title="${esc(tip)}">
@@ -217,6 +235,7 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
         </div>
 
         <div class="replay-map-bar">
+          ${supportsMap(mapSpec?.slug) ? '<button class="btn btn-primary btn-sm" id="rp-spatial">3D Replay</button>' : ''}
           <div class="segmented" id="rp-floor-pills" role="group" aria-label="Select map floor">
             ${floorBands.map((f, idx) => `
               <button data-floor="${esc(f.id)}" class="${state.replay.floor === f.id ? 'active-def' : ''}" title="${esc(f.label)} (Key ${idx})">${esc(f.short || f.label)}</button>
@@ -395,6 +414,12 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
   const padX = Math.max(4.5, (maxX - minX) * 0.13);
   const padY = Math.max(6, (maxY - minY) * 0.17);
   minX -= padX; maxX += padX; minY -= padY; maxY += padY;
+
+  container.querySelector('#rp-spatial')?.addEventListener('click', () => {
+    state.replay.playing = false;
+    playBtn.textContent = 'Play';
+    closeSpatial = openSpatial(mapSpec, round, state.replay, deathAt, getDisplayName, drawFrame);
+  });
 
   function matchesFloor(z) {
     if (state.replay.floor === 'all') return true;
@@ -1151,6 +1176,7 @@ export function renderReplayView(container, { rounds, matches = [], preferredMat
   keysBtn?.addEventListener('click', toggleKeysHelp);
 
   activeKeyHandler = (e) => {
+    if (document.querySelector('#spatial-view')) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = (e.target?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;

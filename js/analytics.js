@@ -1523,7 +1523,7 @@ export function computeAnalytics(rounds, { sideFilter = 'all', playerFilter = 'a
       effectCounts.set(k, (effectCounts.get(k) || 0) + 1);
     }
 
-    const bombSite = detectBombSite(r, rounds);
+    const bombSite = Object.hasOwn(r, 'cachedSite') ? r.cachedSite : detectBombSite(r, rounds);
     if (bombSite) {
       const bKey = `${r.info.map}::${bombSite.floorLabel}::${bombSite.name}`;
       const bs = bombSiteMap.get(bKey) || {

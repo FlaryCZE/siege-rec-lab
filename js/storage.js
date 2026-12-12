@@ -378,7 +378,12 @@ export function mergeRpStores(localStore, remoteStore) {
 
 // ---- IndexedDB persistence for parsed match rounds ----
 const DB_NAME = 'siege-rec-lab-db-v2';
+import { detectBombSite } from './map-blueprints.js?v=25';
 const STORE_NAME = 'rounds';
+const INDEX = 'summaries';
+const deferred = new WeakMap();
+const pending = new WeakMap();
+export const isDeferred = r => deferred.has(r);
 let persistRequested = false;
 
 async function ensurePersistentStorage() {
@@ -397,9 +402,10 @@ function openDB() {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
+      db.createObjectStore(INDEX, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
@@ -410,11 +416,16 @@ function openDB() {
 }
 
 export function dehydrateRound(r) {
+  if (isDeferred(r)) throw Error('Replay data must be loaded before export');
+  return plainRound(r);
+}
+function plainRound(r) {
   const { playerMap, posByPlayer, ccRoundStats, ...plain } = r;
   return plain;
 }
 
 export function hydrateRound(plain) {
+  if (Object.prototype.propertyIsEnumerable.call(plain, "cachedSite")) delete plain.cachedSite;
   const playerMap = new Map();
   for (const p of plain.players || []) playerMap.set(p.player, p);
   const posByPlayer = new Map();
@@ -430,55 +441,146 @@ export function hydrateRound(plain) {
   return { ...plain, playerMap, posByPlayer };
 }
 
+// Keep event interpolation neighbours for kill distances and plant positions.
+const heavy = ['positions','object_states','impacts','hits','effects','actions','holes','panels','timer','shots'];
+export function summarizeRound(round, token) {
+  const row = plainRound(round);
+  const old = deferred.get(round);
+  if (old) return { id: row.id, row, token: old.token, site: old.site };
+  const tracks = round.posByPlayer || hydrateRound(row).posByPlayer;
+  const samples = new Set();
+  for (const event of row.events || []) {
+    for (const id of [event.player, event.target]) {
+      const track = tracks.get(id);
+      if (!track?.length) continue;
+      let a = 0, b = track.length;
+      while (a < b) {
+        const mid = (a+b) >>> 1;
+        if (track[mid].t <= event.t) a = mid+1;
+        else b = mid;
+      }
+      if (a) samples.add(track[a-1]);
+      if (a < track.length) samples.add(track[a]);
+    }
+  }
+  for (const k of heavy) if (Array.isArray(row[k])) row[k] = [];
+  row.positions = [...samples].sort((a,b) => a.t-b.t);
+  row.shots = (round.shots || []).map(({player}) => ({player}));
+  return { id: row.id, row, token, site: detectBombSite(round) };
+}
+
+function restoreSummary(entry) {
+  const round = hydrateRound(entry.row);
+  deferred.set(round, { token: entry.token, site: entry.site });
+  Object.defineProperty(round, 'cachedSite', { value: entry.site, configurable: true });
+  return round;
+}
+
+function request(req) {
+  return new Promise((resolve,reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function transaction(mode, run) {
+  const db = await openDB();
+  try {
+    const tx = db.transaction([STORE_NAME,INDEX],mode);
+    const done = new Promise((resolve,reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error || Error('Storage transaction aborted'));
+    });
+    try {
+      const result = await run(tx.objectStore(STORE_NAME),tx.objectStore(INDEX));
+      await done;
+      return result;
+    } catch (err) {
+      try { tx.abort(); } catch {}
+      await done.catch(() => {});
+      throw err;
+    }
+  } finally { db.close(); }
+}
+
 export async function saveRoundsToDB(rounds) {
-  const rawOnly = (rounds || []).filter((r) => r && !r.isStatsCcFill);
+  const raw = (rounds || []).filter(r => r && !r.isStatsCcFill);
   try {
     await ensurePersistentStorage();
-    const db = await openDB();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.clear();
-      for (const r of rawOnly) store.put(dehydrateRound(r));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
-      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    await transaction('readwrite',async (store,index) => {
+      const keep = new Set(raw.map(r => r.id));
+      for (const id of await request(store.getAllKeys())) {
+        if (!keep.has(id)) { store.delete(id); index.delete(id); }
+      }
+      for (const r of raw) {
+        if (isDeferred(r)) {
+          const prev = await request(index.get(r.id));
+          if (!prev || prev.token !== deferred.get(r).token) throw Error('Replay changed in another tab. Reload first.');
+        } else store.put(dehydrateRound(r));
+        index.put(summarizeRound(r,crypto.randomUUID()));
+      }
     });
-    db.close();
-    return { ok: true, count: rawOnly.length };
-  } catch (err) {
-    return { ok: false, count: 0, error: err?.message || String(err) };
-  }
+    return { ok:true, count:raw.length };
+  } catch (err) { return { ok:false, count:0, error:err.message }; }
 }
 
 export async function loadRoundsFromDB() {
   try {
-    const db = await openDB();
-    const rows = await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => reject(req.error);
+    return await transaction('readwrite', async (store,index) => {
+      // Migrate old installations one round at a time without rewriting full replays.
+      const keys = await request(store.getAllKeys());
+      const rows = new Map((await request(index.getAll())).map(item => [item.id,item]));
+      const result = [];
+      for (const id of keys) {
+        let entry = rows.get(id);
+        if (!entry) {
+          const full = await request(store.get(id));
+          if (full.isStatsCcFill) continue;
+          entry = summarizeRound(hydrateRound(full),crypto.randomUUID());
+          index.put(entry);
+        }
+        result.push(restoreSummary(entry));
+      }
+      return result;
     });
-    db.close();
-    return rows.filter((r) => r && !r.isStatsCcFill).map(hydrateRound);
-  } catch {
-    return [];
+  } catch (err) {
+    console.warn('Summary cache unavailable',err);
+    try { return (await transaction('readonly',store => request(store.getAll()))).map(hydrateRound); }
+    catch { return []; }
+  }
+}
+
+async function loadOne(round) {
+  const meta = deferred.get(round);
+  const [full,entry] = await transaction('readonly',(store,index) =>
+    Promise.all([request(store.get(round.id)),request(index.get(round.id))]));
+  if (!full || entry?.token !== meta.token) throw Error('Replay unavailable. Reload or import the match again.');
+  // organizeDataset renumbers player IDs across matches but keeps roster order.
+  const ids = new Map(full.players.map((p,i) => [p.player,round.players[i].player]));
+  for (const key of heavy) {
+    if (!Array.isArray(full[key])) continue;
+    for (const item of full[key]) {
+      if (ids.has(item?.player)) item.player = ids.get(item.player);
+      if (ids.has(item?.player_hit)) item.player_hit = ids.get(item.player_hit);
+    }
+    round[key] = full[key];
+  }
+  round.posByPlayer = hydrateRound(round).posByPlayer;
+  delete round.cachedSite;
+  deferred.delete(round);
+}
+
+export async function loadTelemetry(rounds) {
+  for (const r of rounds) {
+    if (!isDeferred(r)) continue;
+    if (!pending.has(r)) pending.set(r,loadOne(r).finally(() => pending.delete(r)));
+    await pending.get(r);
   }
 }
 
 export async function clearRoundsFromDB() {
   try {
-    const db = await openDB();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err?.message || String(err) };
-  }
+    await transaction('readwrite',(store,index) => { store.clear(); index.clear(); });
+    return { ok:true };
+  } catch (err) { return { ok:false, error:err.message }; }
 }

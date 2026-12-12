@@ -1,11 +1,11 @@
-import { localStore, configured, sharedStore, replayKey } from './team-store.js?v=25';
-import { beginDiscord, finishDiscord } from './team-discord.js?v=25';
+import { localStore, configured, sharedStore, replayKey } from './team-store.js?v=26';
+import { beginDiscord, discordSession } from './team-discord.js?v=26';
 import { teamConfig } from './team-config.js?v=25';
-import { selectGames } from './team-stats.js?v=25';
+import { selectGames } from './team-stats.js?v=26';
 import {
-  esc, button, options, overview, library, reviewHeader, reviewScoreboards,
+  esc, button, options, reportPanel, overview, library, reviewHeader, reviewScoreboards,
   details, members, welcomeHero, emptyLibraryHero, teamHero,
-} from './team-views.js?v=25';
+} from './team-views.js?v=26';
 import { collectDroppedFiles, ingestFiles, mergeDatasets } from './parser.js?v=25';
 import { RecExportWasmBridge } from './wasm-bridge.js?v=25';
 import { computeAnalytics, bindRatingPopoverDelegation } from './analytics.js?v=25';
@@ -22,7 +22,7 @@ const primary = 'btn-primary';
 const tabs = ['Overview', 'Replays', 'Map pool', 'Members'];
 
 let shared, account, workspaces = [], current, info, tab = tabs[0], filters = {};
-let selected, mode, state, pending = [], busy = false, timer;
+let reportDay, selected, mode, state, pending = [], busy = false, timer;
 
 const store = () => (current.local ? localStore : shared);
 const canWrite = () => Boolean(current && !current.demo && info?.role !== 'viewer');
@@ -102,6 +102,7 @@ async function switchTeam(next) {
 }
 
 function reset() {
+  reportDay = null;
   selected = null;
   filters = {};
   tab = tabs[0];
@@ -165,7 +166,7 @@ function updateChrome() {
   $('account').innerHTML = shared
     ? `<span class="account-pill mono" title="Signed in with Discord"><span class="account-dot"></span><span class="account-id-text">Discord · ${esc(account.discordId)}</span></span>${button('signout', 'Sign out', 'btn-sm btn-ghost')}`
     : configured
-      ? button('signin', 'Continue with Discord', 'btn-sm btn-primary')
+      ? (teamConfig.api === location.origin ? '<label class="remember-login"><input id="remember" type="checkbox" checked> Keep me signed in</label>' : '') + button('signin', 'Continue with Discord', 'btn-sm btn-primary')
       : '<span class="account-pill mono"><span class="account-dot local"></span>Local mode</span>';
 
   // 2. Workspace title & active layout width
@@ -322,7 +323,7 @@ function render() {
   let bodyHtml = '';
   if (tab === 'Map pool') bodyHtml = overview(filteredGames, '', true);
   else if (tab === 'Replays') bodyHtml = library(filteredGames, canWrite(), false);
-  else bodyHtml = overview(filteredGames, filters.side) + library(filteredGames, canWrite(), true);
+  else bodyHtml = reportPanel(filteredGames, reportDay, filters.side) + overview(filteredGames, filters.side) + library(filteredGames, canWrite(), true);
 
   root.innerHTML = hero + bodyHtml;
 }
@@ -455,11 +456,14 @@ async function saveGames(data, editing) {
   message(`Saved ${chosen.length} replay(s) to ${current.name}`);
 }
 
-async function click(action, id) {
+async function click(action, id, roundId) {
   const game = info?.games.find((g) => g.id === id);
   switch (action) {
-    case 'signin': return beginDiscord(teamConfig);
+    case 'signin': return beginDiscord(teamConfig, window, $('remember')?.checked);
     case 'signout':
+      await shared.logout();
+      stopReplayLoop();
+      try { localStorage.setItem('siege-teams:signed-out', String(Date.now())); } catch {}
       shared = account = null;
       current = selected = info = null;
       root.replaceChildren();
@@ -506,6 +510,9 @@ async function click(action, id) {
     case 'clear':
       filters = {};
       return render();
+    case 'focus-round':
+      if (game?.match.rounds.some(r => r.id === roundId)) return openReview(game, roundId);
+      return;
     case 'review':
       return openReview(game);
     case 'round':
@@ -598,7 +605,7 @@ document.querySelectorAll('[data-accent-pick]').forEach((btn) => {
 
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-action]');
-  if (btn) run(() => click(btn.dataset.action, btn.dataset.id));
+  if (btn) run(() => click(btn.dataset.action, btn.dataset.id, btn.dataset.round));
 });
 document.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -607,6 +614,7 @@ document.addEventListener('submit', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.hasAttribute('data-report-day')) { reportDay = el.value; render(); return; }
   if (el.dataset.filter) { filters[el.dataset.filter] = el.value; render(); }
   if (el.id === 'workspace') run(() => switchTeam(workspaces.find((t) => t.id === el.value)));
   if (el.id === 'folder' || el.id === 'recs') run(() => ingest(el.files));
@@ -621,10 +629,14 @@ document.addEventListener('drop', (e) => {
 dialog.addEventListener('cancel', (e) => { if (busy) e.preventDefault(); });
 dialog.addEventListener('close', () => { if (!dialog.open) { pending = []; dialog.replaceChildren(); } });
 
+window.addEventListener('storage', e => {
+  if (shared && e.key === 'siege-teams:signed-out') location.reload();
+});
+window.addEventListener('pageshow', e => { if (shared && e.persisted) location.reload(); });
 bindRatingPopoverDelegation();
 run(async () => {
   try {
-    const token = configured && await finishDiscord(teamConfig);
+    const token = configured && await discordSession(teamConfig);
     if (token) shared = sharedStore(token);
     await refresh();
   } catch (error) {

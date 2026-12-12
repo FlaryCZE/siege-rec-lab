@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { createDemoDataset } from '../js/sample-data.js';
-import { summarize, selectGames, lineup } from '../js/team-stats.js';
-import { overview, details, library, reviewHeader } from '../js/team-views.js';
+import { lateAttack, scrimReport, summarize, selectGames, lineup } from '../js/team-stats.js';
+import { reportPanel, overview, details, library, reviewHeader } from '../js/team-views.js';
 import { replayKey, pack, unpack, sharedStore } from '../js/team-store.js';
 import { beginDiscord, finishDiscord } from '../js/team-discord.js';
 import worker from '../worker/src/teams.js';
@@ -40,6 +40,75 @@ assert.doesNotMatch(library([{...a,opponent:'<bad>'}],false,false),/<bad>|data-a
 assert.match(details(a,0,false),/Ranked or unknown/);
 assert.doesNotMatch(details(a,0,false),/type="checkbox" checked/);
 console.log('✓ Perspective, side swaps, filters, gaps, ratings, views and compressed replay round trip');
+
+{
+  const report = scrimReport(games);
+  assert.equal(report.totals.played,4);
+  assert.equal(scrimReport([b]),null);
+  assert.equal(scrimReport([partial]).totals.played,2);
+  assert.equal(scrimReport(games,null,'defense').totals.attack,0);
+  assert.ok(report.picks.length);
+  assert.ok(report.picks.every(p => p.game === a && a.match.rounds.includes(p.round)));
+  assert.match(reportPanel(games),/data-action="focus-round"/);
+  const old = structuredClone(a);
+  old.match.timestamp = 1;
+  const recent = structuredClone(a);
+  recent.match.timestamp = Date.now();
+  assert.equal(scrimReport([old,recent]).picks[0].game,recent);
+  const round = {info:{phases:[{name:'action',t:45}]},events:[],duration:225,timer:[]};
+  assert.equal(lateAttack(round),false);
+  round.timer = [{t:20,seconds:20},{t:195,seconds:30},{t:210,seconds:15}];
+  assert.equal(lateAttack(round),true);
+  round.events.push({type:'defuser',target:'plant_started',t:203});
+  assert.equal(lateAttack(round),false);
+  round.events[0].t = 209;
+  assert.equal(lateAttack(round),true);
+  console.log('Report filters, review links, incomplete rounds and plant timing passed');
+}
+
+{
+  const original = globalThis.fetch;
+  const origin = 'https://test.example';
+  const env = {APP_ORIGIN:origin,SUPABASE_URL:'https://test.supabase.co',SUPABASE_PUBLISHABLE_KEY:'public'};
+  const call = (data,cookie='',method='POST',site=origin) => worker.fetch(new Request(origin+'/teams/session',{
+    method,headers:{Origin:site,Cookie:cookie,'X-Team-Session':'1',Authorization:'Bearer fake'},
+    body:JSON.stringify(data),
+  }),env);
+  try {
+    assert.equal((await call({},'','POST','https://other.example')).status,403);
+    assert.deepEqual(await (await call({})).json(),{});
+    globalThis.fetch = async (url,options) => {
+      if (url.endsWith('logout?scope=local')) return new Response(null,{status:204});
+      const data = JSON.parse(options.body);
+      if (url.endsWith('grant_type=refresh_token')) {
+        assert.equal(data.refresh_token,'first');
+        return Response.json({access_token:'new',refresh_token:'second'});
+      }
+      assert.equal(data.code_verifier,'verifier');
+      return Response.json({access_token:'access',refresh_token:'first',provider_token:'private'});
+    };
+    const start = await call({auth_code:'code',code_verifier:'verifier'});
+    assert.deepEqual(await start.json(),{access_token:'access'});
+    const cookie = start.headers.get('Set-Cookie');
+    assert.match(cookie,/Max-Age=2592000; HttpOnly; Secure; SameSite=Strict/);
+    const saved = cookie.split(';')[0];
+    const restore = await call({},saved);
+    assert.deepEqual(await restore.json(),{access_token:'new'});
+    assert.match(restore.headers.get('Set-Cookie'),/refresh=second/);
+    assert.match((await call({},saved,'DELETE')).headers.get('Set-Cookie'),/Max-Age=0/);
+    globalThis.fetch = async () => new Response(null,{status:400});
+    assert.match((await call({},saved)).headers.get('Set-Cookie'),/Max-Age=0/);
+    let attempts = 0;
+    globalThis.fetch = async (_,options) => {
+      attempts++;
+      return options.headers.Authorization === 'Bearer renewed' ? Response.json({teams:[]}) : Response.json({},{status:401});
+    };
+    const session = {token:'old',async renew(){this.token='renewed';return true;}};
+    assert.deepEqual(await sharedStore(session).list(),{teams:[]});
+    assert.equal(attempts,2);
+  } finally { globalThis.fetch = original; }
+  console.log('Remembered session exchange, rotation, logout, expiry, retry and origin checks passed');
+}
 
 // Simulate the round trip in one browser tab, including cancellation and stale callbacks.
 {

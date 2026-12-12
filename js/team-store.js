@@ -92,17 +92,22 @@ export const localStore = {
   },
 };
 
-// The access token stays in this closure. Reloading ends the local session.
+// A 401 occurs before any write. Retry once after a successful renewal.
 export function sharedStore(token) {
   const trialTeams = new Set();
   async function request(path, method = 'GET', data, version) {
-    const headers = { Authorization: 'Bearer ' + token };
+    const headers = {};
     if (version) headers['X-Version'] = version;
     const binary = data instanceof Blob;
     if (data) headers['Content-Type'] = binary ? data.type : 'application/json';
-    const response = await fetch(config.api + '/teams' + path, {
-      method, headers, body: binary ? data : JSON.stringify(data), cache: 'no-store', redirect: 'error',
-    });
+    const send = () => {
+      headers.Authorization = 'Bearer ' + (typeof token === 'string' ? token : token.token);
+      return fetch(config.api + '/teams' + path, {
+        method, headers, body: binary ? data : JSON.stringify(data), cache: 'no-store', redirect: 'error',
+      });
+    };
+    let response = await send();
+    if (response.status === 401 && token.renew && await token.renew()) response = await send();
     if (!response.ok) {
       const err = Error((await response.json().catch(() => null))?.error || 'Team request failed.');
       err.status = response.status;
@@ -111,6 +116,7 @@ export function sharedStore(token) {
     return response.headers.get('X-Version') ? response : response.json();
   }
   return {
+    logout: () => token.logout(),
     list: () => request(''),
     create: async name => (await request('', 'POST', { name })).id,
     join: id => request('/' + id + '/join', 'POST'),

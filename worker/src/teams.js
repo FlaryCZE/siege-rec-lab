@@ -209,6 +209,47 @@ async function route(req, env) {
   check(false, 404, 'Unknown route');
 }
 
+// Only the same-origin Pages app can exchange or rotate a remembered login.
+const cookieName = '__Host-siege-refresh';
+async function session(req, env) {
+  check(req.headers.get('Origin') === env.APP_ORIGIN &&
+    new URL(req.url).origin === env.APP_ORIGIN && req.headers.get('X-Team-Session') === '1', 403);
+  const cookie = (req.headers.get('Cookie') || '').split(/;\s*/)
+    .find(v => v.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+  function reply(data, token = '') {
+    return Response.json(data, { headers: {
+      'Set-Cookie': cookieName + '=' + encodeURIComponent(token) + '; Path=/; Max-Age=' +
+        (token ? 2592000 : 0) + '; HttpOnly; Secure; SameSite=Strict',
+    } });
+  }
+  const headers = { apikey: env.SUPABASE_PUBLISHABLE_KEY, 'Content-Type':'application/json' };
+  if (req.method === 'DELETE') {
+    const authorization = req.headers.get('Authorization');
+    if (authorization) {
+      await fetch(env.SUPABASE_URL + '/auth/v1/logout?scope=local', {
+        method:'POST', headers:{ ...headers, authorization }, redirect:'manual',
+      }).catch(() => null);
+    }
+    return reply({});
+  }
+  check(req.method === 'POST');
+  const data = await body(req);
+  const exchange = typeof data.auth_code === 'string';
+  if (!exchange && !cookie) return Response.json({});
+  if (exchange) check(typeof data.code_verifier === 'string');
+  const grant = exchange ? 'pkce' : 'refresh_token';
+  const payload = exchange ? {auth_code:data.auth_code, code_verifier:data.code_verifier}
+    : {refresh_token:decodeURIComponent(cookie)};
+  const res = await fetch(env.SUPABASE_URL + '/auth/v1/token?grant_type=' + grant, {
+    method:'POST', headers, redirect:'manual', body:JSON.stringify(payload),
+  }).catch(() => null);
+  if (!exchange && [400,401,403].includes(res?.status)) return reply({});
+  check(res?.ok, 503, 'Could not renew Discord sign-in. Please try again.');
+  const {access_token, refresh_token} = await res.json();
+  check(access_token && refresh_token, 503, 'Incomplete sign-in response.');
+  return reply({access_token}, refresh_token);
+}
+
 export default {
   async fetch(req, env) {
     const origin = req.headers.get('Origin');
@@ -223,7 +264,8 @@ export default {
     };
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     try {
-      const result = await route(req, env);
+      const result = new URL(req.url).pathname === '/teams/session'
+        ? await session(req, env) : await route(req, env);
       if (result instanceof Response) {
         for (const [k,v] of Object.entries(headers)) result.headers.set(k,v);
         return result;

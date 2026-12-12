@@ -75,7 +75,8 @@ export function summarize(games, sideFilter = '') {
       const win = [0, 1, '0', '1'].includes(winner) ? Number(winner) === team : null;
       const ours = board.filter(p => p.team === team);
       const first = ours.some(p => p.openingKills) ? 'FK' : ours.some(p => p.openingDeaths) ? 'FD' : '';
-      rounds.push({ round, win, side, site, first });
+      rounds.push({ round, win, side, site, first,
+        untraded: ours.some(p => p.untradedOpeningDeaths > 0) });
       count(totals, side, win);
       count(group(maps, match.map), side, win);
       count(group(sites, match.map + ' / ' + site), side, win);
@@ -97,4 +98,64 @@ export function summarize(games, sideFilter = '') {
   return { totals, entries, recoveries, rounds,
     maps: [...maps.values()], sites: [...sites.values()],
     players: [...roster.values()].sort((a, b) => b.rating.rating - a.rating.rating) };
+}
+
+// Require actual clock coverage. Short rounds need never reach 0:20.
+export function lateAttack(round) {
+  const phase = name => round.info.phases?.find(p => p.name === name)?.t ??
+    round.events.find(e => e.type === 'phase' && e.target === name)?.t;
+  const start = phase('action'), end = phase('end') ?? round.duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+  const ticks = (round.timer || []).filter(t => t.t >= start && t.t <= end && Number.isFinite(t.seconds));
+  const before = ticks.find(t => t.seconds > 20);
+  const after = ticks.find(t => t.t > before?.t && t.seconds <= 20 && t.seconds >= 0);
+  if (!after) return false;
+  const cutoff = after.t - (20 - after.seconds);
+  return cutoff >= before.t && !round.events.some(e => e.type === 'defuser' &&
+    ['plant_started','planted'].includes(e.target) && e.t <= cutoff);
+}
+
+export function scrimReport(games, day, side) {
+  const dates = new Map();
+  for (const game of games) {
+    if (game.kind !== 'Scrim') continue;
+    const time = game.match.timestamp;
+    const date = time ? new Date(time).toLocaleDateString('sv-SE') : 'Undated';
+    if (!dates.has(date)) dates.set(date, []);
+    dates.get(date).push(game);
+  }
+  if (!dates.size) return null;
+  const days = [...dates.keys()].sort().reverse().sort((a,b) => Number(a === 'Undated') - Number(b === 'Undated'));
+  const current = dates.has(day) ? day : days[0];
+  const block = dates.get(current);
+  const owner = new Map(block.flatMap(g => g.match.rounds.map(r => [r,g])));
+  const { totals, entries, rounds } = summarize(block, side);
+  const valid = rounds.filter(r => r.win !== null);
+  const findings = [], picks = new Map();
+  function note(label, text, rows) {
+    if (!rows.length) return;
+    findings.push({label, text});
+    const pick = rows.find(r => !r.win && !picks.has(r.round));
+    if (pick) picks.set(pick.round, { game:owner.get(pick.round), round:pick.round, label });
+  }
+  const deaths = valid.filter(r => r.first === 'FD');
+  const missed = deaths.filter(r => r.untraded);
+  note('Untraded opener', `${missed.length} of ${deaths.length} opening deaths went untraded.`, missed);
+  const late = valid.filter(r => r.side === 'attack' && lateAttack(r.round));
+  note('Late pressure', `${late.length} attack${late.length === 1 ? '' : 's'} reached 0:20 with no recorded plant attempt.`, late);
+  const dropped = valid.filter(r => r.first === 'FK' && !r.win);
+  note('Lead lost', `Lost ${dropped.length} of ${entries.played} rounds after getting the first kill.`, dropped);
+  const sites = new Map();
+  for (const r of valid) {
+    if (r.side !== 'defense' || r.site === 'Unknown site') continue;
+    const name = owner.get(r.round).match.map.replace(/Y\d+$/i,'') + ' / ' + r.site;
+    if (!sites.has(name)) sites.set(name, []);
+    sites.get(name).push(r);
+  }
+  const weak = [...sites].map(([name, rows]) => ({name, rows, losses:rows.filter(r => !r.win)}))
+    .filter(s => s.rows.length >= 3 && s.losses.length > s.rows.length / 2)
+    .sort((a,b) => b.losses.length - a.losses.length)[0];
+  if (weak) note('Site defence', `${weak.name} (estimated) · lost ${weak.losses.length} of ${weak.rows.length} defences.`, weak.losses);
+  return { days, current, maps:new Set(valid.map(r => owner.get(r.round))).size,
+    totals, entries, findings, picks:[...picks.values()] };
 }

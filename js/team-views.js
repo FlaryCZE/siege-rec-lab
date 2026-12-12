@@ -1,5 +1,5 @@
 import { renderRatingPill, computeMatchAwards, renderAwardBadge, computeAnalytics } from './analytics.js?v=25';
-import { lineup, summarize } from './team-stats.js?v=25';
+import { lineup, summarize, scrimReport } from './team-stats.js?v=26';
 
 export function esc(value) {
   return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -442,4 +442,36 @@ export function members(workspace, info) {
     </section>
     ${panelTable('Team access', 'Members and pending invitations', ['Discord User ID', 'Role & Status', 'Access'], rows)}
   `;
+}
+
+export function reportPanel(games, day, side) {
+  const report = scrimReport(games, day, side);
+  if (!report) return '';
+  const {days,current,maps,totals:t,entries,findings,picks} = report;
+  return `<section class="panel scrim-report">
+    <div class="panel-header"><div>
+      <h2 class="panel-title">Post-scrim report</h2>
+      <div class="panel-sub">${maps} map${maps === 1 ? '' : 's'} · ${t.played} completed rounds · ${side || 'both sides'}</div>
+    </div><select aria-label="Scrim date" data-report-day>${options(days.map(d => [d,d]), current)}</select></div>
+    <div class="report-grid">
+      <div>
+        <div class="report-metrics">
+          ${side === 'defense' ? '' : ribbonCell('Attack win rate', t.attackWon, t.attack, 'var(--atk)')}
+          ${side === 'attack' ? '' : ribbonCell('Defence win rate', t.defenseWon, t.defense, 'var(--def)')}
+          ${ribbonCell('Entry conversion', entries.won, entries.played, 'auto', 'first kills converted')}
+        </div>
+        <h3>Key findings</h3>
+        ${findings.map(f => `<p><strong>${esc(f.label)}</strong> ${esc(f.text)}</p>`).join('') ||
+          '<p>No matching patterns in these completed rounds.</p>'}
+      </div>
+      <div><h3>Recommended rounds</h3>
+      ${picks.map(({game,round,label}) => `<button type="button" class="report-pick" data-action="focus-round"
+        data-id="${esc(game.id)}" data-round="${esc(round.id)}">
+        <b class="mono">R${esc(String(round.roundNum).padStart(2,'0'))}</b>
+        <span>${esc(label)}<small>${esc(cleanMap(game.match.map))} · vs ${esc(game.opponent)}</small></span>
+        <span aria-hidden="true">▶</span></button>`).join('') ||
+        '<p>No losses flagged for review.</p>'}
+      </div>
+    </div>
+  </section>`;
 }
